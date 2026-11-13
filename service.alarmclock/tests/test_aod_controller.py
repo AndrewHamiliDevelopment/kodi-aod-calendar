@@ -235,7 +235,8 @@ def test_malformed_config_dict_does_not_crash():
 
 def test_view_shape():
     v = Ports().controller().view()
-    assert set(v) == {"background", "dim_level", "mode", "analog", "calendar", "alarms"}
+    assert set(v) == {"background", "dim_level", "mode", "analog", "calendar", "alarms", "digital", "custom",
+                      "show_next_alarm"}
     assert isinstance(v["dim_level"], float)
     assert set(v["background"]) == {"type", "value"}
 
@@ -350,3 +351,42 @@ def test_view_calendar_and_alarms_are_copies_not_the_live_config():
     c.view()["alarms"][0]["days"].append(2)
     assert c.view()["calendar"]["first_day"] == "mon"
     assert c.view()["alarms"][0]["days"] == [1]
+
+
+def test_view_carries_the_digital_and_custom_sections_and_the_next_alarm_flag():
+    v = Ports().controller().view()
+    assert v["digital"] == config.DEFAULT_CONFIG["aod"]["digital"]
+    assert v["custom"] == config.DEFAULT_CONFIG["aod"]["custom"]
+    assert v["show_next_alarm"] is True
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["mode"] = "custom"
+    cfg["aod"]["common"]["show_next_alarm"] = False
+    cfg["aod"]["digital"].update(style="bold", size="s", show_seconds=True)
+    cfg["aod"]["custom"].update(template="freeform", layers=[{"id": "t", "type": "text"}])
+    v = Ports(cfg=cfg).controller().view()
+    assert v["mode"] == "custom" and v["show_next_alarm"] is False
+    assert (v["digital"]["style"], v["digital"]["size"], v["digital"]["show_seconds"]) == ("bold", "s", True)
+    assert v["custom"]["template"] == "freeform" and v["custom"]["layers"] == [{"id": "t", "type": "text"}]
+
+
+def test_view_digital_and_custom_survive_a_malformed_config():
+    cfg = {"aod": {"digital": {"style": None, "size": "l"}, "custom": "oops", "common": {"show_next_alarm": None}}}
+    v = Ports(cfg=cfg).controller().view()
+    assert v["digital"]["style"] == config.DEFAULT_CONFIG["aod"]["digital"]["style"] and v["digital"]["size"] == "l"
+    assert v["custom"] == config.DEFAULT_CONFIG["aod"]["custom"]
+    assert v["show_next_alarm"] is True
+
+
+def test_view_digital_and_custom_are_deep_copies_not_the_live_config():
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["custom"].update(template="freeform", params={"k": {"n": 1}}, layers=[{"id": "t", "w": [1]}])
+    c = Ports(cfg=cfg).controller()
+    view = c.view()
+    view["digital"]["size"] = "s"
+    view["custom"]["layers"][0]["id"] = "changed"
+    view["custom"]["layers"].append({})
+    view["custom"]["params"]["k"]["n"] = 2
+    again = c.view()
+    assert again["digital"]["size"] == config.DEFAULT_CONFIG["aod"]["digital"]["size"]
+    assert again["custom"]["layers"] == [{"id": "t", "w": [1]}] and again["custom"]["params"] == {"k": {"n": 1}}
+    assert config.DEFAULT_CONFIG["aod"]["custom"]["layers"] == [] and config.DEFAULT_CONFIG["aod"]["custom"]["params"] == {}

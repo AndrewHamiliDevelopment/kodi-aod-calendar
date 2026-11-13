@@ -73,21 +73,19 @@ class AodController:
         value = _section(self._cfg, "aod", "common").get(key)
         return _default_common()[key] if value is None else value
 
-    def _analog(self) -> dict:
-        """The analog section over its defaults; a missing or null key falls back to the default."""
-        out = copy.deepcopy(config.DEFAULT_CONFIG["aod"]["analog"])
-        for key, value in _section(self._cfg, "aod", "analog").items():
+    def _merged(self, name: str) -> dict:
+        """An aod section over its defaults (deep copies, never the cached config); null/missing falls back."""
+        out = copy.deepcopy(config.DEFAULT_CONFIG["aod"][name])
+        for key, value in _section(self._cfg, "aod", name).items():
             if key in out and value is not None:
-                out[key] = value
+                out[key] = copy.deepcopy(value)
         return out
 
+    def _analog(self) -> dict:
+        return self._merged("analog")
+
     def _calendar(self) -> dict:
-        """The calendar section over its defaults; a missing or null key falls back to the default."""
-        out = copy.deepcopy(config.DEFAULT_CONFIG["aod"]["calendar"])
-        for key, value in _section(self._cfg, "aod", "calendar").items():
-            if key in out and value is not None:
-                out[key] = value
-        return out
+        return self._merged("calendar")
 
     def _alarms(self) -> list:
         alarms = self._cfg.get("alarms") if isinstance(self._cfg, dict) else None
@@ -105,7 +103,9 @@ class AodController:
                                "value": background.get("value", "#000000")},
                 "dim_level": dim,
                 "mode": _section(self._cfg, "aod").get("mode") or config.DEFAULT_CONFIG["aod"]["mode"],
-                "analog": self._analog(), "calendar": self._calendar(), "alarms": self._alarms()}
+                "analog": self._analog(), "calendar": self._calendar(), "alarms": self._alarms(),
+                "digital": self._merged("digital"), "custom": self._merged("custom"),
+                "show_next_alarm": bool(self._common("show_next_alarm"))}
 
     def _yield_to_playback(self) -> bool:
         value = _section(self._cfg, "playback").get("yield_aod_to_playback")

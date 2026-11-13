@@ -36,8 +36,9 @@ def test_parses_as_a_window():
 def test_ids_exist_and_are_unique():
     ids = [c.get("id") for c in controls() if c.get("id")]
     assert len(ids) == len(set(ids))
-    for cid in list(range(9000, 9005)) + list(range(9100, 9107)):
+    for cid in (9000, 9001, 9003, 9004) + tuple(range(9100, 9107)):
         assert str(cid) in ids
+    assert "9002" not in ids                                 # the Task 12 placeholder label is gone
 
 
 def test_top_level_is_one_group_9000_holding_everything():
@@ -46,15 +47,15 @@ def test_top_level_is_one_group_9000_holding_everything():
     assert len(children) == 1
     root = children[0]
     assert root.get("type") == "group" and root.get("id") == "9000"
-    assert {c.get("id") for c in root.iter("control") if c.get("id")} >= {"9001", "9002", "9003", "9004"}
+    assert {c.get("id") for c in root.iter("control") if c.get("id")} >= {"9001", "9003", "9004"}
 
 
-def test_document_order_background_placeholder_dim_ringing():
-    assert order(9001) < order(9002) < order(9004) < order(9003)
+def test_document_order_background_dim_ringing():
+    assert order(9001) < order(9004) < order(9003)
 
 
-def test_analog_group_sits_between_the_placeholder_and_the_dim_overlay_inside_the_root():
-    assert order(9002) < order(9100) < order(9101) < order(9102) < order(9103) < order(9104) \
+def test_analog_group_sits_between_the_background_and_the_dim_overlay_inside_the_root():
+    assert order(9001) < order(9100) < order(9101) < order(9102) < order(9103) < order(9104) \
         < order(9105) < order(9106) < order(9004)
     root = by_id(9000)
     assert "9100" in [c.get("id") for c in root.findall("control")]                       # shifted with the root by burn-in protection
@@ -68,9 +69,12 @@ def test_analog_group_is_conditional_on_the_analog_mode():
         "9100", "9101", "9102", "9103", "9104", "9105", "9106"}
 
 
-def test_placeholder_is_hidden_in_analog_and_calendar_mode():
-    assert by_id(9002).find("visible").text == (
-        "!String.IsEqual(Window.Property(mode),analog) + !String.IsEqual(Window.Property(mode),calendar)")
+def test_the_xml_holds_no_label_for_digital_or_custom_mode():
+    """Those modes are drawn by the layer renderer with addControl; the only XML labels belong to analog,
+    calendar and the ringing banner."""
+    root = by_id(9000)
+    top_level = [c.get("id") for c in root.findall("control")]
+    assert top_level == ["9001", "9100", "9200", "9004", "9003"]
 
 
 def test_analog_layers_are_centred_1080_squares():
@@ -110,7 +114,7 @@ def test_background_and_dim_are_oversize_and_have_no_texture():
 
 
 def test_window_constants_exist_in_the_xml():
-    for cid in (window.ID_ROOT, window.ID_BACKGROUND, window.ID_PLACEHOLDER, window.ID_DIM,
+    for cid in (window.ID_ROOT, window.ID_BACKGROUND, window.ID_DIM,
                 window.ID_RINGING, window.ID_ANALOG, window.ID_ANALOG_DIAL, window.ID_ANALOG_HOUR,
                 window.ID_ANALOG_MINUTE, window.ID_ANALOG_SECOND, window.ID_ANALOG_CAP,
                 window.ID_ANALOG_DATE):

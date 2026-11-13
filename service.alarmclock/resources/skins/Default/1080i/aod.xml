@@ -13,17 +13,6 @@
         <height>1112</height>
         <aspectratio>scale</aspectratio>
       </control>
-      <control type="label" id="9002">
-        <left>0</left>
-        <top>440</top>
-        <width>1920</width>
-        <height>200</height>
-        <align>center</align>
-        <aligny>center</aligny>
-        <textcolor>FFFFFFFF</textcolor>
-        <label></label>
-        <visible>!String.IsEqual(Window.Property(mode),analog) + !String.IsEqual(Window.Property(mode),calendar)</visible>
-      </control>
       <control type="group" id="9100">
         <visible>String.IsEqual(Window.Property(mode),analog)</visible>
         <control type="image" id="9101">

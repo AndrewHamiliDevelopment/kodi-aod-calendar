@@ -16,8 +16,8 @@ def test_window_class_and_runner_exist():
 
 
 def test_control_id_constants():
-    assert (window.ID_ROOT, window.ID_BACKGROUND, window.ID_PLACEHOLDER, window.ID_RINGING,
-            window.ID_DIM) == (9000, 9001, 9002, 9003, 9004)
+    assert (window.ID_ROOT, window.ID_BACKGROUND, window.ID_RINGING, window.ID_DIM) == (9000, 9001, 9003, 9004)
+    assert not hasattr(window, "ID_PLACEHOLDER")
 
 
 def test_constructor_accepts_auto_opened_keyword():
@@ -41,6 +41,8 @@ def test_window_module_has_no_player_api():
 import pytest
 
 from resources.lib import config, ipc
+from resources.lib.aod import formats, modes_custom
+from resources.lib.aod.modes_custom import make_resolver
 
 
 class FakeControl:
@@ -86,17 +88,44 @@ def published(monkeypatch):
 ANALOG_IDS = tuple(range(9100, 9107))
 
 
+class DynamicControl:
+    """What the layer renderer's controls look like to the tests (modes_custom.make_control is patched)."""
+
+    def __init__(self, spec, dx, dy):
+        self.spec = spec
+        self.position = (spec.x + dx, spec.y + dy)
+        self.calls = []
+
+    def setImage(self, path):
+        self.calls.append(("setImage", path))
+
+    def setLabel(self, label="", font=None, textColor=None, **kw):
+        self.calls.append(("setLabel", label, font, textColor))
+
+    def setColorDiffuse(self, color):
+        self.calls.append(("setColorDiffuse", color))
+
+    def setPosition(self, x, y):
+        self.position = (x, y)
+        self.calls.append(("setPosition", x, y))
+
+
 @pytest.fixture
 def win(monkeypatch, published):
     FakeThread.started = []
     monkeypatch.setattr(window.threading, "Thread", FakeThread)
     w = window.AodWindow("aod.xml", "/addon", "Default", "1080i")
-    controls = {cid: FakeControl() for cid in (window.ID_ROOT, window.ID_BACKGROUND,
-                                               window.ID_PLACEHOLDER, window.ID_DIM) + ANALOG_IDS}
+    controls = {cid: FakeControl() for cid in (window.ID_ROOT, window.ID_BACKGROUND, window.ID_DIM) + ANALOG_IDS}
     w.getControl = controls.__getitem__
     w.controls = controls
     w.props = {}
     w.setProperty = lambda key, value: w.props.__setitem__(key, value)
+    w.dynamic = []          # the controls the layer renderer added (and has not removed)
+    w.addControl = lambda control: w.dynamic.append(control)
+    w.removeControl = lambda control: w.dynamic.remove(control)
+    monkeypatch.setattr(modes_custom, "make_control", lambda spec, dx, dy: DynamicControl(spec, dx, dy))
+    monkeypatch.setattr(window, "make_resolver", lambda addon_dir, check_exists=False: make_resolver(addon_dir))
+    w._names = formats.ENGLISH
     native = []
     w._native_close = native
     monkeypatch.setattr(xbmcgui.WindowXML, "close", lambda self: native.append("close"))
@@ -339,7 +368,7 @@ def test_a_failing_analog_tick_does_not_stop_the_window_tick(analog_win, monkeyp
     win._controller._read_ringing = lambda: None
     win._tick_once()
     assert errors
-    assert win.controls[window.ID_PLACEHOLDER].calls                        # the base tick still applied
+    assert win.props["ringing"] == ""                                       # the base tick still applied
 
 
 def test_hot_swap_digital_to_analog_and_back(win, monkeypatch):
@@ -508,7 +537,7 @@ def test_a_failing_calendar_tick_does_not_stop_the_window_tick(cal_win, monkeypa
     idle(win)
     win._tick_once()
     assert errors
-    assert win.controls[window.ID_PLACEHOLDER].calls
+    assert win.props["ringing"] == ""                                       # the base tick still applied
 
 
 def test_hot_swap_calendar_analog_digital(cal_win):
@@ -562,3 +591,306 @@ def test_a_calendar_failure_in_apply_view_keeps_the_background_applied(cal_win, 
     assert any(c[0] == "setColorDiffuse" for c in win.controls[window.ID_BACKGROUND].calls)
     assert FakeThread.started
     assert published_is_open(win)
+
+
+# --- digital and custom modes (LayerRenderer) -------------------------------------------------
+
+from resources.lib.aod import templates  # noqa: E402
+from resources.lib.aod.controller import TickResult  # noqa: E402
+from resources.lib.aod.modes_custom import LayerRenderer, RenderContext, plan_controls  # noqa: E402
+from tests.helpers import T  # noqa: E402
+
+MON_6 = T(2026, 11, 16, 6, 0)
+
+
+def custom_config(template="clock", params=None, layers=None, **common):
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["mode"] = "custom"
+    cfg["aod"]["custom"].update(template=template, params=params or {}, layers=layers or [])
+    cfg["aod"]["common"].update(common)
+    return cfg
+
+
+@pytest.fixture
+def lwin(cal_win):
+    """The window with every control pool and a switchable config, starting in digital mode."""
+    cal_win.state["cfg"] = copy.deepcopy(config.DEFAULT_CONFIG)
+    cal_win.state["cfg"]["alarms"] = [{"id": "a1", "enabled": True, "time": "06:30", "days": [1, 2, 3, 4, 5],
+                                       "one_shot_date": None}]
+    return cal_win
+
+
+def texts(win):
+    return [s.text for s in win._layers.specs if s.kind == "label"]
+
+
+def glyphs(win):
+    return [s for s in win._layers.specs if s.kind == "image" and "digits" in s.texture]
+
+
+def test_digital_mode_draws_time_date_and_next_alarm_through_the_renderer(lwin):
+    win = lwin
+    win.onInit()
+    assert isinstance(win._layers, LayerRenderer)
+    assert len(glyphs(win)) == 5                                       # "06:30"-style row, no seconds by default
+    win._tick_layers(MON_6)
+    assert texts(win) == ["Monday, 16 November", "Alarm Mon 06:30"]
+    assert all(g.color == "#FFFFFF" for g in glyphs(win))
+
+
+def test_no_next_alarm_line_when_the_setting_is_off(lwin):
+    win = lwin
+    win.state["cfg"]["aod"]["common"]["show_next_alarm"] = False
+    win.onInit()
+    win._tick_layers(MON_6)
+    assert texts(win) == ["Monday, 16 November"]
+
+
+def test_the_next_alarm_line_reads_the_snooze(lwin, monkeypatch):
+    win = lwin
+    monkeypatch.setattr(window.ipc, "read_snooze", lambda: T(2026, 11, 16, 6, 39))
+    win.onInit()
+    win._tick_layers(MON_6)
+    assert texts(win)[-1] == "Snoozed until 06:39"
+
+
+def test_the_tick_thread_step_ticks_the_renderer(lwin, monkeypatch):
+    win = lwin
+    win.onInit()
+    idle(win)
+    seen = []
+    monkeypatch.setattr(win._layers, "tick", lambda now, ctx: seen.append((now, ctx)))
+    win._tick_once()
+    assert len(seen) == 1 and isinstance(seen[0][0], datetime) and isinstance(seen[0][1], RenderContext)
+
+
+def test_a_repeated_tick_changes_nothing_when_nothing_changed(lwin):
+    win = lwin
+    win.onInit()
+    win._tick_layers(MON_6)
+    before = [list(c.calls) for c in win.dynamic]
+    win._tick_layers(MON_6)
+    assert [list(c.calls) for c in win.dynamic] == before
+
+
+def test_custom_template_mode_draws_the_expanded_template(lwin):
+    win = lwin
+    win.state["cfg"] = custom_config("clock", {"size": "m"}, dim_level=0.0)
+    win.onInit()
+    assert win.props["mode"] == "custom"
+    win._tick_layers(MON_6)
+    expected = plan_controls(templates.expand("clock", {"size": "m"}), win._layers._resolve, MON_6,
+                             RenderContext(formats.ENGLISH, None, None))
+    assert win._layers.specs == expected
+
+
+def test_custom_freeform_mode_draws_the_stored_layers(lwin):
+    win = lwin
+    layer = {"id": "t", "type": "text", "x": 10, "y": 20, "w": 500, "h": 60, "opacity": 0.5, "text": "hello",
+             "size": 45, "color": "#00FF00", "align": "left"}
+    win.state["cfg"] = custom_config("freeform", layers=[layer])
+    win.onInit()
+    (label,) = [c for c in win.dynamic if c.spec.kind == "label"]
+    assert (label.spec.text, label.spec.color, label.spec.opacity, label.position) == ("hello", "#00FF00", 0.5,
+                                                                                         (10, 20))
+
+
+def test_a_stale_template_param_falls_back_to_digital_and_logs_once(lwin, monkeypatch):
+    win = lwin
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+    win.state["cfg"] = custom_config("clock", {"overlay": 0.5})               # a key of another template
+    win.onInit()
+    assert len(glyphs(win)) == 5                                              # never a blank screen
+    assert len(errors) == 1 and "overlay" in str(errors[0])
+    win.reload_view()
+    win.reload_view()
+    assert len(errors) == 1                                                   # rate limited
+    win.state["cfg"] = custom_config("clock", {"size": "s"})                  # fixed: the line is armed again
+    win.reload_view()
+    win.state["cfg"] = custom_config("clock", {"overlay": 0.5})
+    win.reload_view()
+    assert len(errors) == 2
+
+
+def test_the_valueerror_fallback_survives_a_tick(lwin, monkeypatch):
+    win = lwin
+    win.state["cfg"] = custom_config("clock", {"nope": 1})
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+    win.onInit()
+    del errors[:]
+    idle(win)
+    win._tick_once()
+    assert not errors and glyphs(win)
+
+
+def test_hot_swap_between_every_pair_of_modes(lwin):
+    win = lwin
+    cfgs = {"digital": copy.deepcopy(config.DEFAULT_CONFIG), "custom": custom_config("clock"),
+            "analog": analog_config(), "calendar": calendar_config()}
+    win.state["cfg"] = cfgs["digital"]
+    win.onInit()
+    for a in cfgs:
+        for b in cfgs:
+            win.state["cfg"] = copy.deepcopy(cfgs[a])
+            win.reload_view()
+            win.state["cfg"] = copy.deepcopy(cfgs[b])
+            win.reload_view()
+            assert win.props["mode"] == b
+            assert bool(win.dynamic) == (b in ("digital", "custom")), (a, b)
+            assert (win._layers is not None) == (b in ("digital", "custom"))
+            assert (win._analog is not None) == (b == "analog") and (win._calendar is not None) == (b == "calendar")
+            assert win._native_close == []
+    assert len(FakeThread.started) == 1
+
+
+def test_leaving_a_layer_mode_removes_every_dynamic_control(lwin):
+    win = lwin
+    win.onInit()
+    assert win.dynamic
+    win.state["cfg"] = analog_config()
+    win.reload_view()
+    assert win.dynamic == [] and win._layers is None
+
+
+def test_digital_to_custom_reuses_the_renderer_and_rebuilds_the_controls(lwin):
+    win = lwin
+    win.onInit()
+    renderer, first = win._layers, list(win.dynamic)
+    win.state["cfg"] = custom_config("clock")
+    win.reload_view()
+    assert win._layers is renderer
+    assert win.dynamic and all(c not in win.dynamic for c in first)
+
+
+def test_a_config_change_within_digital_redraws_immediately(lwin):
+    win = lwin
+    win.onInit()
+    win.state["cfg"]["aod"]["digital"]["show_seconds"] = True
+    win.reload_view()
+    assert len(glyphs(win)) == 8
+
+
+def test_oninit_reentry_redraws_the_layers_without_a_new_thread(lwin):
+    win = lwin
+    win.onInit()
+    old = list(win.dynamic)
+    assert old
+    win.onInit()
+    assert win.dynamic and all(c not in win.dynamic for c in old) and len(win.dynamic) == len(old)
+    assert len(FakeThread.started) == 1
+
+
+def test_oninit_reentry_uses_the_current_burn_in_offset(lwin):
+    win = lwin
+    win.onInit()
+    idle(win)
+    win._tick_once()
+    offset = win._controller.current_offset()
+    assert offset != (0, 0)
+    win.onInit()
+    assert all(c.position == (c.spec.x + offset[0], c.spec.y + offset[1]) for c in win.dynamic)
+
+
+def test_the_burn_in_shift_moves_the_root_and_every_dynamic_control_together(lwin):
+    win = lwin
+    win.onInit()
+    win._apply(TickResult(close=False, offset=(5, -3), reset_screensaver=False, ringing=False,
+                          placeholder_text=""))
+    assert ("setPosition", 5, -3) in win.controls[window.ID_ROOT].calls
+    assert win.dynamic and all(c.position == (c.spec.x + 5, c.spec.y - 3) for c in win.dynamic)
+    win._apply(TickResult(close=False, offset=(0, 0), reset_screensaver=False, ringing=False, placeholder_text=""))
+    assert all(c.position == (c.spec.x, c.spec.y) for c in win.dynamic)
+
+
+def test_a_rebuild_after_a_shift_uses_the_shift(lwin):
+    win = lwin
+    win.onInit()
+    win._apply(TickResult(False, (5, -3), False, False, ""))
+    win.state["cfg"]["aod"]["digital"]["show_seconds"] = True
+    win.reload_view()
+    assert len(glyphs(win)) == 8
+    assert all(c.position == (c.spec.x + 5, c.spec.y - 3) for c in win.dynamic)
+
+
+def test_no_offset_in_the_result_leaves_the_controls_alone(lwin):
+    win = lwin
+    win.onInit()
+    win._apply(TickResult(False, (5, -3), False, False, ""))
+    calls = [len(c.calls) for c in win.dynamic]
+    win._apply(TickResult(False, None, False, False, ""))
+    assert [len(c.calls) for c in win.dynamic] == calls
+
+
+def test_the_dim_overlay_is_drawn_last_with_the_configured_level(lwin):
+    win = lwin
+    win.state["cfg"]["aod"]["common"]["dim_level"] = 0.5
+    win.onInit()
+    top = win.dynamic[-1]
+    assert (top.spec.texture.endswith("black.png"), top.spec.opacity) == (True, 0.5)
+    win.state["cfg"]["aod"]["common"]["dim_level"] = 0.0
+    win.reload_view()
+    assert not any(c.spec.texture and c.spec.texture.endswith("black.png") for c in win.dynamic)
+
+
+def test_a_failing_control_does_not_stop_the_others_or_the_tick(lwin, monkeypatch):
+    win = lwin
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+    real = modes_custom.make_control
+
+    def flaky(spec, dx, dy):
+        if spec.kind == "label" and spec.text.startswith("Alarm"):
+            raise RuntimeError("no such font")
+        return real(spec, dx, dy)
+
+    monkeypatch.setattr(modes_custom, "make_control", flaky)
+    win.onInit()
+    idle(win)
+    win._tick_once()
+    win._tick_once()
+    assert len([c for c in win.dynamic if c.spec.kind == "image"]) == 6      # five glyphs and the dim overlay drew
+    assert len([c for c in win.dynamic if c.spec.kind == "label"]) == 1      # the date; the alarm line failed
+    assert len(errors) == 1
+    assert win.props["ringing"] == ""
+
+
+def test_a_failing_layer_tick_does_not_stop_the_window_tick(lwin, monkeypatch):
+    win = lwin
+    win.onInit()
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+
+    def boom(now, ctx):
+        raise RuntimeError("renderer broke")
+
+    monkeypatch.setattr(win._layers, "tick", boom)
+    idle(win)
+    win._tick_once()
+    assert errors and win.props["ringing"] == ""
+
+
+def test_a_renderer_failure_in_apply_view_keeps_the_background_applied(lwin, monkeypatch):
+    win = lwin
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+
+    class Broken(LayerRenderer):
+        def apply(self, layers):
+            raise RuntimeError("renderer broke")
+
+    monkeypatch.setattr(window, "LayerRenderer", Broken)
+    win.onInit()
+    assert any(c[0] == "setColorDiffuse" for c in win.controls[window.ID_BACKGROUND].calls)
+    assert FakeThread.started and published_is_open(win)
+
+
+def test_a_failing_next_alarm_lookup_still_draws_the_clock(lwin, monkeypatch):
+    win = lwin
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+    monkeypatch.setattr(window.scheduler, "next_alarm", lambda alarms, now: 1 / 0)
+    win.onInit()
+    win._tick_layers(MON_6)
+    win._tick_layers(MON_6)
+    assert len(glyphs(win)) == 5 and len(errors) == 1

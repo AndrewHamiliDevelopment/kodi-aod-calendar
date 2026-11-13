@@ -9,14 +9,15 @@ import os
 import threading
 import traceback
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Optional, Set
 
 import xbmc
 import xbmcaddon
 import xbmcgui
 import xbmcvfs
 
-from resources.lib import config, ipc, log
+from resources.lib import config, ipc, log, scheduler
+from resources.lib.aod import formats
 from resources.lib.aod.controller import AodController, TickResult, view_textures
 from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
                                             ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
@@ -28,15 +29,17 @@ from resources.lib.aod.modes_calendar import (CalendarMode, ID_DATE as ID_CALEND
                                               ID_TIME as ID_CALENDAR_TIME, ID_TODAY as ID_CALENDAR_TODAY,
                                               ID_WEEK_FIRST as ID_CALENDAR_WEEK_FIRST,
                                               ID_WEEKDAY_FIRST as ID_CALENDAR_WEEKDAY_FIRST)
+from resources.lib.aod.modes_custom import LayerRenderer, RenderContext, make_resolver, select_layers
 from resources.lib.playback import PlaybackReader
 
 ID_ROOT = 9000
 ID_BACKGROUND = 9001
-ID_PLACEHOLDER = 9002
 ID_RINGING = 9003
 ID_DIM = 9004
 ID_ANALOG = 9100          # group; the layers and the date label are ID_ANALOG_* (9101-9106)
 # ID_CALENDAR (9200) is the calendar group; its controls are ID_CALENDAR_* (9201-9332, see modes_calendar).
+# Digital and custom modes have no XML controls: LayerRenderer adds its own with addControl.
+LAYER_MODES = ("digital", "custom")
 
 ACTION_PREVIOUS_MENU = 10
 ACTION_STOP = 13
@@ -76,6 +79,10 @@ class AodWindow(xbmcgui.WindowXML):
         self._monitor: Optional[_AodMonitor] = None
         self._analog: Optional[AnalogMode] = None
         self._calendar: Optional[CalendarMode] = None
+        self._layers: Optional[LayerRenderer] = None   # digital and custom modes
+        self._layer_alarms: list = []                  # the alarms of the last view, for the next-alarm line
+        self._names: Optional[formats.Names] = None
+        self._failing: Set[str] = set()                # rate limit for the layer error lines
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._flag_cleared = False  # aod_open=False has been published
@@ -88,6 +95,7 @@ class AodWindow(xbmcgui.WindowXML):
             # Kodi can run onInit again (window re-activated); the controls may have been rebuilt
             # from the XML, so put the view and the current burn-in shift back. No new thread/monitor.
             try:
+                self._forget_layer_controls()   # the dynamic controls may be gone or stale: draw them afresh
                 self.apply_view()
                 x, y = self._controller.current_offset()
                 self.getControl(ID_ROOT).setPosition(x, y)
@@ -161,13 +169,15 @@ class AodWindow(xbmcgui.WindowXML):
         self._apply_mode(view)
 
     def _apply_mode(self, view: dict) -> None:
-        """Publish the mode property and (re)build or drop the analog and calendar modes; never raises."""
+        """Publish the mode property and (re)build or drop the analog, calendar and layer modes; never raises."""
         mode = view["mode"]
         self.setProperty("mode", mode)
         if mode != "analog":
             self._analog = None
         if mode != "calendar":
             self._calendar = None
+        if mode not in LAYER_MODES:
+            self._drop_layers()
         try:
             if mode == "analog":
                 if self._analog is None:
@@ -183,6 +193,79 @@ class AodWindow(xbmcgui.WindowXML):
                 self._calendar.apply(view["calendar"], view["alarms"])
         except Exception:
             log.error("AOD calendar mode failed: %s", traceback.format_exc())
+        if mode in LAYER_MODES:
+            self._apply_layers(view)
+
+    # --- digital and custom modes (LayerRenderer) ----------------------------------------
+
+    def _apply_layers(self, view: dict) -> None:
+        """Create the renderer if needed, hand it the layers of the view, and draw once; never raises."""
+        try:
+            if self._layers is None:
+                self._layers = LayerRenderer(self, make_resolver(self._addon_path, check_exists=True))
+                self._layers.set_offset(*self._controller.current_offset())
+            layers, error = select_layers(view["mode"], view["digital"], view["custom"],
+                                          bool(view["show_next_alarm"]))
+            self._note_layer_error("layers", error)
+            self._layers.set_dim(view["dim_level"])
+            self._layers.apply(layers)
+            self._layer_alarms = view["alarms"]
+        except Exception:
+            log.error("AOD layers failed: %s", traceback.format_exc())
+            return
+        self._tick_layers(datetime.now())
+
+    def _note_layer_error(self, key: str, error: Optional[str]) -> None:
+        """Log a fallback once until it clears (config reloads would otherwise repeat it)."""
+        if error is None:
+            self._failing.discard(key)
+        elif key not in self._failing:
+            self._failing.add(key)
+            log.error("AOD %s", error)
+
+    def _drop_layers(self) -> None:
+        renderer, self._layers = self._layers, None
+        if renderer is not None:
+            try:
+                renderer.clear()
+            except Exception:
+                log.error("AOD layers cleanup failed: %s", traceback.format_exc())
+
+    def _forget_layer_controls(self) -> None:
+        """Remove what the renderer added (kept for the next apply_view); used when the window is re-entered."""
+        renderer = self._layers
+        if renderer is not None:
+            try:
+                renderer.clear()
+            except Exception:
+                log.error("AOD layers cleanup failed: %s", traceback.format_exc())
+
+    def _safe(self, key: str, fn: Callable[[], object], default):
+        try:
+            value = fn()
+        except Exception:
+            if key not in self._failing:
+                self._failing.add(key)
+                log.error("AOD %s failed: %s", key, traceback.format_exc())
+            return default
+        self._failing.discard(key)
+        return value
+
+    def _render_context(self, now: datetime) -> RenderContext:
+        if self._names is None:
+            self._names = formats.KodiNames()
+        alarms = self._layer_alarms
+        return RenderContext(self._names, self._safe("next alarm", lambda: scheduler.next_alarm(alarms, now), None),
+                             self._safe("snooze", ipc.read_snooze, None))
+
+    def _tick_layers(self, now: datetime) -> None:
+        renderer = self._layers
+        if renderer is None:
+            return
+        try:
+            renderer.tick(now, self._render_context(now))
+        except Exception:
+            log.error("AOD layers tick failed: %s", traceback.format_exc())
 
     # --- tick thread ---------------------------------------------------------------
 
@@ -210,12 +293,18 @@ class AodWindow(xbmcgui.WindowXML):
                 calendar_mode.tick(datetime.now())
             except Exception:
                 log.error("AOD calendar tick failed: %s", traceback.format_exc())
+        self._tick_layers(datetime.now())
 
     def _apply(self, result: TickResult):
         if result.offset is not None:
             self.getControl(ID_ROOT).setPosition(result.offset[0], result.offset[1])
+            renderer = self._layers          # its controls are outside the root group: shift them too
+            if renderer is not None:
+                try:
+                    renderer.set_offset(result.offset[0], result.offset[1])
+                except Exception:
+                    log.error("AOD layers offset failed: %s", traceback.format_exc())
         self.setProperty("ringing", "true" if result.ringing else "")
-        self.getControl(ID_PLACEHOLDER).setLabel(result.placeholder_text)
         if result.reset_screensaver:  # releasing = simply not calling this any more
             xbmc.executebuiltin("ResetScreensaver")
         if result.close:
