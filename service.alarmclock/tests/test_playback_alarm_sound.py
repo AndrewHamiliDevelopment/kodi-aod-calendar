@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from resources.lib.playback import (
-    QUICK_END_LIMIT, QUICK_END_SECONDS, SFX_REPEAT_SECONDS, Playback, VolumeRamp,
+    QUICK_END_LIMIT, QUICK_END_SECONDS, SFX_REPEAT_SECONDS, STALE_EVENT_SECONDS, Playback,
+    VolumeRamp,
 )
 from tests.fakes import FakeKodi
 
@@ -246,8 +247,118 @@ def test_new_take_over_resets_previous_state():
     k.fail_play = {"s.wav", "d.wav"}
     take_over(p)  # sfx stage
     k.fail_play = set()
-    t[0] += 1
+    t[0] += 5  # past the stale-event window of the failed starts
     assert take_over(p)
     assert names(k, "stop_sfx")  # the old sfx was silenced
     k.fire_ended()
     assert names(k, "play_file")[-1] == ("play_file", "s.wav")  # back on the custom stage
+
+
+def first_index(k, name):
+    return next(i for i, c in enumerate(k.calls) if c[0] == name)
+
+
+def call_index(k, name, params):
+    return next(i for i, c in enumerate(k.calls) if c[0] == name and c[1] == params)
+
+
+def test_volume_and_mute_are_set_before_the_sound_starts():
+    k, p, t = make(volume=100, muted=True)
+    assert take_over(p, override_mute=True)
+    play = first_index(k, "play_file")
+    assert call_index(k, "Application.SetVolume", {"volume": RAMP.start}) < play
+    assert call_index(k, "Application.SetMute", {"mute": False}) < play
+    assert k.volume == RAMP.start and not k.muted
+
+
+def test_zero_ramp_sets_end_volume_before_the_sound_starts():
+    k, p, t = make(volume=100)
+    assert take_over(p, ramp=VolumeRamp(20, 80, 0))
+    assert call_index(k, "Application.SetVolume", {"volume": 80}) < first_index(k, "play_file")
+    assert not names(k, "Application.SetVolume")[1:]  # only the one call
+
+
+def test_volume_set_before_sfx_stage_too():
+    k, p, t = make(volume=100)
+    k.fail_play = {"s.wav", "d.wav"}
+    assert take_over(p)
+    assert call_index(k, "Application.SetVolume", {"volume": RAMP.start}) < first_index(k, "play_sfx")
+
+
+def test_total_failure_puts_volume_and_mute_back():
+    k, p, t = make(volume=33, muted=True, fail_sfx=True)
+    k.fail_play = {"s.wav", "d.wav"}
+    assert take_over(p, override_mute=True) is False
+    assert k.volume == 33 and k.muted
+    assert names(k, "Application.SetVolume")[-1] == ("Application.SetVolume", {"volume": 33})
+    assert names(k, "Application.SetMute")[-1] == ("Application.SetMute", {"mute": True})
+
+
+def test_total_failure_issues_no_revert_for_unchanged_values():
+    k, p, t = make(volume=RAMP.start, muted=False, fail_sfx=True)
+    k.fail_play = {"s.wav", "d.wav"}
+    assert take_over(p, override_mute=True) is False
+    assert len(names(k, "Application.SetVolume")) == 1  # only the forward call
+    assert len(names(k, "Application.SetMute")) == 1
+
+
+def test_total_failure_without_mute_override_leaves_mute_alone():
+    k, p, t = make(volume=33, muted=True, fail_sfx=True)
+    k.fail_play = {"s.wav", "d.wav"}
+    assert take_over(p) is False
+    assert not names(k, "Application.SetMute")
+    assert k.muted and k.volume == 33
+
+
+def plays(k):
+    return len(names(k, "play_file"))
+
+
+def test_stale_error_after_failed_start_is_ignored_once():
+    k, p, t = make()
+    k.fail_play = {"s.wav"}
+    assert take_over(p)  # custom failed, default plays
+    n = plays(k)
+    t[0] += 1
+    k.fire_ended()  # the failed custom start's error event
+    assert plays(k) == n and p._quick_ends == 0
+    k.fire_ended()  # the budget was one: a real ending now
+    assert plays(k) == n + 1 and names(k, "play_file")[-1] == ("play_file", "d.wav")
+    assert p._quick_ends == 1
+
+
+def test_stale_budget_expires_after_window():
+    k, p, t = make()
+    k.fail_play = {"s.wav"}
+    assert take_over(p)
+    n = plays(k)
+    t[0] += STALE_EVENT_SECONDS + 0.5
+    k.fire_ended()
+    assert plays(k) == n + 1
+
+
+def test_two_failed_starts_ignore_two_early_events():
+    k, p, t = make()
+    k.fail_play = {"s.wav"}
+    assert take_over(p)
+    assert take_over(p)  # a second alarm start, custom fails again
+    n = plays(k)
+    k.fire_ended()
+    k.fire_ended()
+    assert plays(k) == n
+    k.fire_ended()
+    assert plays(k) == n + 1
+
+
+def test_failed_replay_start_also_counts_as_stale_budget():
+    k, p, t = make()
+    take_over(p)
+    k.fail_play = {"s.wav"}
+    t[0] += 5
+    k.fire_ended()  # replay: custom fails, default plays
+    n = plays(k)
+    t[0] += 1
+    k.fire_ended()  # stale error for the failed replay
+    assert plays(k) == n
+    k.fire_ended()
+    assert plays(k) == n + 1

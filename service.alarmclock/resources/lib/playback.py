@@ -30,6 +30,7 @@ WAIT_MAX_SECONDS = 10.0
 SFX_REPEAT_SECONDS = 10.5  # playSFX plays a short clip once; repeat it a little after it ends
 QUICK_END_SECONDS = 2.0  # a sound that ends sooner than this after starting is "quick"
 QUICK_END_LIMIT = 3  # consecutive quick endings before falling back one stage
+STALE_EVENT_SECONDS = 3.0  # how long a failed start may still produce a stale error event
 
 STAGE_CUSTOM, STAGE_DEFAULT, STAGE_SFX = "custom", "default", "sfx"
 _STAGES = (STAGE_CUSTOM, STAGE_DEFAULT, STAGE_SFX)
@@ -203,6 +204,8 @@ class Playback(PlaybackReader):
     def __init__(self, kodi: KodiPort | None = None, clock: Callable[[], float] = time.monotonic):
         super().__init__(kodi)
         self._clock = clock
+        self._expected_stale = 0  # error events still due from starts that failed
+        self._last_failed_play = 0.0
         self._reset_alarm()
         self._kodi.set_ended_callback(self.on_playback_ended)
 
@@ -227,21 +230,23 @@ class Playback(PlaybackReader):
         _check_reason(reason)
         with self._lock:
             self._silence_alarm()
+            before = self._read_volume_mute()
             self._stop_all_players()
             self._sound_path, self._fallback_path = sound_path, fallback_path
             self._ramp_started = self._clock()
-            if not self._start_from(STAGE_CUSTOM):
-                self._reset_alarm()
-                return False
-            self._active = True
+            # volume and mute first: the alarm must never be audible at the old level
             if override_mute:
                 self._try_rpc("Application.SetMute", {"mute": False})
-            if ramp.ramp_seconds == 0:
-                self._try_rpc("Application.SetVolume", {"volume": ramp.end})
-            else:
+            first_volume = ramp.end if ramp.ramp_seconds == 0 else ramp.start
+            self._try_rpc("Application.SetVolume", {"volume": first_volume})
+            if not self._start_from(STAGE_CUSTOM):
+                self._reset_alarm()
+                self._revert_volume_mute(before, override_mute, first_volume)
+                return False
+            self._active = True
+            if ramp.ramp_seconds != 0:
                 self._ramp = ramp
                 self._last_volume = ramp.start
-                self._try_rpc("Application.SetVolume", {"volume": ramp.start})
             return True
 
     def stop_alarm_sound(self, *, reason: str) -> None:
@@ -263,6 +268,12 @@ class Playback(PlaybackReader):
         """Kodi's player callback: the alarm sound ended (or errored), so play it again."""
         with self._lock:
             if not self._active or self._stage == STAGE_SFX or self._replaying:
+                return
+            if self._expected_stale and self._clock() - self._last_failed_play > STALE_EVENT_SECONDS:
+                self._expected_stale = 0
+            if self._expected_stale > 0:
+                self._expected_stale -= 1
+                log.debug("ignoring a stale player event from a failed start")
                 return
             if self._clock() - self._last_start < QUICK_END_SECONDS:
                 self._quick_ends += 1
@@ -297,6 +308,24 @@ class Playback(PlaybackReader):
             self._kodi.stop_sfx()
         self._reset_alarm()
 
+    def _read_volume_mute(self) -> Optional[tuple]:
+        reply = self._try_rpc("Application.GetProperties", {"properties": ["volume", "muted"]})
+        app = (reply or {}).get("result") or {}
+        if "volume" not in app or "muted" not in app:
+            return None
+        return int(app["volume"]), bool(app["muted"])
+
+    def _revert_volume_mute(self, before: Optional[tuple], override_mute: bool,
+                            set_volume: int) -> None:
+        """The alarm never started: put back the volume and mute that take_over changed."""
+        if before is None:
+            return
+        volume, muted = before
+        if volume != set_volume:
+            self._try_rpc("Application.SetVolume", {"volume": volume})
+        if override_mute and muted:
+            self._try_rpc("Application.SetMute", {"mute": True})
+
     def _start_from(self, stage: str) -> bool:
         """Start the sound of `stage`, falling through to later stages while it fails."""
         if stage == STAGE_CUSTOM:
@@ -313,6 +342,10 @@ class Playback(PlaybackReader):
 
     def _start_file(self, stage: str, path: str) -> bool:
         if not self._kodi.play_file(path):
+            # Kodi may still deliver an error event for this failed start; do not mistake
+            # it for the next sound ending
+            self._expected_stale += 1
+            self._last_failed_play = self._clock()
             return False
         self._stage = stage
         self._last_start = self._clock()
