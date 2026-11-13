@@ -78,8 +78,7 @@ def _digit_paths(ch, width, sw):
         return [[(sx, top), (left, bar), (right, bar)], [(sx, top), (sx, bottom)]]
     if ch == "5":
         ry = 0.31 * h
-        bowl_top = cy - 0.06 * h
-        ccy = bowl_top + ry
+        ccy = bottom - ry                            # the bowl rests on the shared baseline
         bowl = _arc(cx, ccy, rx, ry, 225, 520)
         return [[(right, top), (left + 0.04 * w, top)] + bowl]
     if ch in ("6", "9"):

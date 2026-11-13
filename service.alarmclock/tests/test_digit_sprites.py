@@ -112,3 +112,24 @@ def test_generate_writes_every_sprite_with_the_right_size(tmp_path):
         for ch in digits.GLYPHS:
             img = Image.open(tmp_path / style / ("colon.png" if ch == ":" else ch + ".png"))
             assert img.size == (round(digits.ADVANCE[ch] * 480), 480) and img.mode == "RGBA"
+
+
+def _bbox_y(img):
+    box = img.getchannel("A").getbbox()
+    return box[1], box[3]            # top row, one past the last row
+
+
+def test_digits_share_the_baseline_and_cap_height():
+    """Every digit, in every style, sits on the generator's baseline and cap height.
+
+    Round glyphs may overshoot a few px (tolerance 4 px outside Y_TOP / Y_BOTTOM) and hooked
+    glyphs (6, 9) may stop a few px short (14 px inside); flat glyphs must match. The 5 is pinned
+    against the 4 (a flat-bottomed glyph) so it cannot hang below its neighbours again.
+    """
+    tool = _tool()
+    for style in digits.DIGIT_STYLES:
+        for ch in "0123456789":
+            top, bottom = _bbox_y(load(style, ch))
+            assert tool.Y_TOP - 4 <= top <= tool.Y_TOP + 14, (style, ch, top)
+            assert tool.Y_BOTTOM - 14 <= bottom <= tool.Y_BOTTOM + 4, (style, ch, bottom)
+        assert abs(_bbox_y(load(style, "5"))[1] - _bbox_y(load(style, "4"))[1]) <= 4, style
