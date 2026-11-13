@@ -627,9 +627,9 @@
           <label></label>
         </control>
         <control type="label" id="9260">
-          <left>90</left>
+          <left>96</left>
           <top>270</top>
-          <width>80</width>
+          <width>70</width>
           <height>80</height>
           <align>right</align>
           <aligny>center</aligny>
@@ -638,9 +638,9 @@
           <label></label>
         </control>
         <control type="label" id="9261">
-          <left>90</left>
+          <left>96</left>
           <top>380</top>
-          <width>80</width>
+          <width>70</width>
           <height>80</height>
           <align>right</align>
           <aligny>center</aligny>
@@ -649,9 +649,9 @@
           <label></label>
         </control>
         <control type="label" id="9262">
-          <left>90</left>
+          <left>96</left>
           <top>490</top>
-          <width>80</width>
+          <width>70</width>
           <height>80</height>
           <align>right</align>
           <aligny>center</aligny>
@@ -660,9 +660,9 @@
           <label></label>
         </control>
         <control type="label" id="9263">
-          <left>90</left>
+          <left>96</left>
           <top>600</top>
-          <width>80</width>
+          <width>70</width>
           <height>80</height>
           <align>right</align>
           <aligny>center</aligny>
@@ -671,9 +671,9 @@
           <label></label>
         </control>
         <control type="label" id="9264">
-          <left>90</left>
+          <left>96</left>
           <top>710</top>
-          <width>80</width>
+          <width>70</width>
           <height>80</height>
           <align>right</align>
           <aligny>center</aligny>
@@ -682,9 +682,9 @@
           <label></label>
         </control>
         <control type="label" id="9265">
-          <left>90</left>
+          <left>96</left>
           <top>820</top>
-          <width>80</width>
+          <width>70</width>
           <height>80</height>
           <align>right</align>
           <aligny>center</aligny>
@@ -1011,7 +1011,7 @@
           <height>70</height>
           <align>center</align>
           <aligny>center</aligny>
-          <font>font52_title</font>
+          <font>font45</font>
           <textcolor>FFFFFFFF</textcolor>
           <label></label>
         </control>

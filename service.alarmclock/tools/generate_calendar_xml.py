@@ -31,7 +31,7 @@ GREY = "88FFFFFF"
 SOFT = "CCFFFFFF"
 
 PANE_LEFT, PANE_WIDTH = 1260, 564     # right pane, right edge 1824
-WEEK_LEFT, WEEK_WIDTH = 90, 80
+WEEK_LEFT, WEEK_WIDTH = 96, 70
 MONTH_LEFT, MONTH_TOP, MONTH_WIDTH, MONTH_HEIGHT = 170, 110, 980, 80
 
 
@@ -77,7 +77,7 @@ def render_group() -> str:
         lines += _image(m.ID_MARKER_FIRST + i, (m.cell_left(column) + m.MARKER_DX, m.cell_top(row) + m.MARKER_DY,
                                                 m.MARKER_SIZE, m.MARKER_SIZE))
     lines += _label(m.ID_TIME, (PANE_LEFT, 340, PANE_WIDTH, 110), "font_clock", WHITE, "center")
-    lines += _label(m.ID_DATE, (PANE_LEFT, 470, PANE_WIDTH, 70), "font52_title", WHITE, "center")
+    lines += _label(m.ID_DATE, (PANE_LEFT, 470, PANE_WIDTH, 70), "font45", WHITE, "center")
     lines += _label(m.ID_NEXT, (PANE_LEFT, 560, PANE_WIDTH, 60), "font37", SOFT, "center")
     lines.append(INDENT + "</control>")
     return "\n".join(lines)

@@ -200,7 +200,7 @@ def test_calendar_headers_and_fonts():
     for i in range(7):
         c = by_id(9202 + i)
         assert c.get("type") == "label" and rect(c) == (170 + 140 * i, 200, 140, 60)
-    for cid, font in ((9330, "font_clock"), (9331, "font52_title"), (9332, "font37")):
+    for cid, font in ((9330, "font_clock"), (9331, "font45"), (9332, "font37")):
         assert by_id(cid).find("font").text == font and by_id(cid).find("align").text == "center"
     assert rect(by_id(9330)) == (1260, 340, 564, 110)
     assert rect(by_id(9331)) == (1260, 470, 564, 70)
@@ -220,23 +220,21 @@ def test_calendar_grid_geometry():
         assert modes_calendar.today_position(i) == (left + 10, top)
     for r in range(6):
         week = by_id(9260 + r)
-        assert rect(week) == (90, 270 + 110 * r, 80, 80)
+        assert rect(week) == (96, 270 + 110 * r, 70, 80)
         assert week.find("font").text == "font37" and week.find("align").text == "right"
         assert week.find("textcolor").text == "88FFFFFF"
     today = by_id(9270)
     assert today.get("type") == "image" and rect(today)[2:] == (120, 80)
 
 
-def test_calendar_controls_stay_inside_the_safe_area_with_the_burn_in_tolerance():
-    # Safe area x 96..1824, y 54..1026; the root group can shift +-8 px, so the rectangles must lie in the
-    # area widened by that tolerance (the text of the week numbers is right-aligned, well inside).
-    tol = 8
+def test_calendar_controls_stay_inside_the_strict_safe_area():
+    # Safe area x 96..1824, y 54..1026 in 1920x1080 coordinates, no burn-in tolerance.
     for c in by_id(9200).iter("control"):
         if c.get("id") == "9200":
             continue
         left, top, width, height = rect(c)
-        assert left >= 96 - tol and top >= 54 - tol, c.get("id")
-        assert left + width <= 1824 + tol and top + height <= 1026 + tol, c.get("id")
+        assert left >= 96 and top >= 54, c.get("id")
+        assert left + width <= 1824 and top + height <= 1026, c.get("id")
 
 
 def test_generator_output_is_embedded_verbatim_and_between_the_markers():

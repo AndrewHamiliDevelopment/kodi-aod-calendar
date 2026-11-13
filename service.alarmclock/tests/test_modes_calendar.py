@@ -548,3 +548,64 @@ def test_a_bad_time_format_does_not_raise(monkeypatch):
     mode, w = make(cal_cfg(time_format="bogus"))
     mode.tick(NOW)
     assert w.getControl(M.ID_DATE).named("setLabel")
+
+
+def week_state(w):
+    return [(w.getControl(c).last("setLabel")[0], w.getControl(c).last("setVisible")[0]) for c in WEEK_IDS]
+
+
+def test_week_numbers_of_unused_rows_are_blank_and_hidden_five_row_month():
+    mode, w = make(cal_cfg(week_numbers=True))
+    mode.tick(T(2026, 2, 10, 8, 0))                                     # Feb 2026 Mon-first: rows 0-4
+    state = week_state(w)
+    assert state[:5] == [("5", True), ("6", True), ("7", True), ("8", True), ("9", True)]
+    assert state[5] == ("", False)
+
+
+def test_week_numbers_of_unused_rows_are_blank_and_hidden_four_row_month():
+    mode, w = make(cal_cfg(week_numbers=True))
+    mode.tick(T(2027, 2, 10, 8, 0))                                     # Feb 2027 Mon-first: rows 0-3
+    state = week_state(w)
+    assert state[:4] == [("5", True), ("6", True), ("7", True), ("8", True)]
+    assert state[4:] == [("", False), ("", False)]
+
+
+def test_week_numbers_come_back_after_a_short_month():
+    mode, w = make(cal_cfg(week_numbers=True))
+    mode.tick(T(2027, 2, 28, 23, 59))
+    mode.tick(T(2027, 3, 1, 0, 0))                                      # Mar 2027 Mon-first: 5 rows
+    assert week_state(w)[4] == ("13", True) and week_state(w)[5] == ("", False)
+    mode.tick(T(2026, 11, 14, 8, 0))                                    # Nov 2026: six rows again
+    assert week_state(w) == [(str(n), True) for n in (44, 45, 46, 47, 48, 49)]
+
+
+def test_a_failing_grid_key_does_not_skip_the_right_pane(monkeypatch):
+    errors = []
+    monkeypatch.setattr(log, "error", lambda *a: errors.append(a))
+    mode, w = make()
+
+    def boom(now):
+        raise RuntimeError("key broke")
+
+    mode._grid_key = boom
+    mode.tick(NOW)
+    mode.tick(NOW)
+    assert w.getControl(M.ID_TIME).last("setLabel") == ("18:30",)
+    assert len(errors) == 1                                             # logged once, then rate-limited
+
+
+def test_each_weekday_header_has_its_own_failure_key(monkeypatch):
+    errors = []
+    monkeypatch.setattr(log, "error", lambda *a: errors.append(a))
+
+    class Names:
+        def weekday_short(self, i):
+            if i == 0:
+                raise RuntimeError("no name")
+            return "d%d" % i
+
+    w = FakeWindow()
+    mode = CalendarMode(w, cal_cfg(), alarms=[], names=Names(), addon_dir="/a")
+    mode.apply(cal_cfg(), [])
+    mode.apply(cal_cfg(), [])
+    assert len(errors) == 1                                             # column 1's success does not reset column 0

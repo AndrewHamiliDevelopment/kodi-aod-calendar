@@ -208,7 +208,7 @@ class CalendarMode:
         if order is None or names is None:
             return
         for column, weekday in enumerate(order):
-            text = self._call("weekday name", lambda weekday=weekday: names.weekday_short(weekday), "")
+            text = self._call("weekday name %d" % column, lambda weekday=weekday: names.weekday_short(weekday), "")
             self._label(ID_WEEKDAY_FIRST + column, text)
 
     # -- tick ------------------------------------------------------------------------------
@@ -223,10 +223,10 @@ class CalendarMode:
                 bool(cfg.get("mark_alarm_days")), tuple(_alarm_signature(a) for a in self._alarms))
 
     def _tick_grid(self, now: datetime) -> None:
-        key = self._grid_key(now)
-        if key == self._built_key:
+        key = self._call("grid key", lambda: self._grid_key(now), None)
+        if key is None or key == self._built_key:
             return
-        if self._rebuild_grid(now):
+        if self._call("grid rebuild", lambda: self._rebuild_grid(now), False):
             self._built_key = key
 
     def _rebuild_grid(self, now: datetime) -> bool:
@@ -246,10 +246,12 @@ class CalendarMode:
             ok &= self._label(ID_DAY_FIRST + i, "" if value is None else str(value))
 
         show_weeks = bool(self._cfg.get("week_numbers")) and first_day == "mon"
-        weeks = week_numbers(year, month) if show_weeks else [None] * ROWS
-        for row, number in enumerate(weeks):
+        weeks = self._call("week numbers", lambda: week_numbers(year, month), None) if show_weeks else None
+        for row in range(ROWS):
+            used = any(value is not None for value in cells[row * COLUMNS:(row + 1) * COLUMNS])
+            number = weeks[row] if weeks is not None and used else None
             ok &= self._label(ID_WEEK_FIRST + row, "" if number is None else str(number))
-            ok &= self._show(ID_WEEK_FIRST + row, show_weeks)
+            ok &= self._show(ID_WEEK_FIRST + row, number is not None)
 
         index = today_index(year, month, day, first_day)
         if index is None:
