@@ -91,7 +91,7 @@ def test_take_over_falls_back_when_sound_fails():
 
 
 def test_take_over_returns_false_when_nothing_plays():
-    k = FakeKodi(volume=33)
+    k = FakeKodi(volume=33, fail_sfx=True)
     k.fail_play = {"s.wav", "d.wav"}
     assert not take_over(Playback(k))
     assert k.now_playing is None and k.volume == 33

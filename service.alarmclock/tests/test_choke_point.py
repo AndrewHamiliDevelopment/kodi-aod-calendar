@@ -13,6 +13,7 @@ FORBIDDEN = [
     re.compile(r"Player\.(Open|Stop|PlayPause|Seek|GoTo|SetRepeat|SetShuffle|GetActivePlayers|GetProperties|GetItem)"),
     re.compile(r"Application\.(SetVolume|SetMute|GetProperties)"),
     re.compile(r"playSFX"),
+    re.compile(r"stopSFX"),
 ]
 
 
@@ -36,6 +37,7 @@ def find_violations(root: Path) -> list:
     "rpc('Player.Stop')\n",
     "rpc('Application.SetVolume')\n",
     "xbmc.playSFX('a.wav')\n",
+    "xbmc.stopSFX()\n",
 ])
 def test_guard_flags_violation(tmp_path, src):  # the guard itself works
     (tmp_path / "x.py").write_text(src)

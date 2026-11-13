@@ -23,8 +23,9 @@ def _seconds(t: dict) -> float:
 
 class FakeKodi:
     def __init__(self, now_playing: Optional[dict] = None, volume: int = 50, muted: bool = False,
-                 playlist_survives_open: bool = True):
+                 playlist_survives_open: bool = True, fail_sfx: bool = False):
         self.playlist_survives_open = playlist_survives_open
+        self.fail_sfx = fail_sfx
         self.calls: List[Tuple] = []
         self.volume = volume
         self.muted = muted
@@ -67,6 +68,11 @@ class FakeKodi:
 
     def play_sfx(self, path: str) -> None:
         self.calls.append(("play_sfx", path))
+        if self.fail_sfx:
+            raise KodiRpcError("play_sfx failed for %s" % path)
+
+    def stop_sfx(self) -> None:
+        self.calls.append(("stop_sfx",))
 
     def rpc(self, method: str, params: Optional[dict] = None) -> dict:
         params = params or {}

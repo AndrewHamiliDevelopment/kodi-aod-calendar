@@ -7,6 +7,7 @@ a reason of "scheduled" or "test", checked before the Kodi port is touched.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -26,6 +27,12 @@ STREAM_PREFIXES = ("pvr://", "http://", "https://", "rtsp://", "rtmp://", "udp:/
                    "rtp://", "mms://")
 WAIT_POLL_SECONDS = 0.2
 WAIT_MAX_SECONDS = 10.0
+SFX_REPEAT_SECONDS = 10.5  # playSFX plays a short clip once; repeat it a little after it ends
+QUICK_END_SECONDS = 2.0  # a sound that ends sooner than this after starting is "quick"
+QUICK_END_LIMIT = 3  # consecutive quick endings before falling back one stage
+
+STAGE_CUSTOM, STAGE_DEFAULT, STAGE_SFX = "custom", "default", "sfx"
+_STAGES = (STAGE_CUSTOM, STAGE_DEFAULT, STAGE_SFX)
 
 
 class PlaybackReasonError(ValueError):
@@ -41,7 +48,10 @@ class KodiPort(Protocol):
 
     def play_file(self, path: str) -> bool: ...
 
-    def play_sfx(self, path: str) -> None: ...
+    def play_sfx(self, path: str) -> None:
+        """Start a short sound; raises KodiRpcError when it cannot be started."""
+
+    def stop_sfx(self) -> None: ...
 
     def set_ended_callback(self, callback: Callable[[], None]) -> None: ...
 
@@ -96,7 +106,18 @@ class RealKodi:
         return bool(self._player.isPlaying())
 
     def play_sfx(self, path: str) -> None:
-        xbmc.playSFX(path)
+        if not os.path.isfile(path):
+            raise KodiRpcError("sfx file not found: %s" % path)
+        try:
+            xbmc.playSFX(path)
+        except Exception as exc:
+            raise KodiRpcError("playSFX failed for %s: %r" % (path, exc))
+
+    def stop_sfx(self) -> None:
+        try:
+            xbmc.stopSFX()
+        except Exception as exc:
+            log.warning("stopSFX failed: %r", exc)
 
     def set_ended_callback(self, callback: Callable[[], None]) -> None:
         self._player.callback = callback
@@ -182,6 +203,22 @@ class Playback(PlaybackReader):
     def __init__(self, kodi: KodiPort | None = None, clock: Callable[[], float] = time.monotonic):
         super().__init__(kodi)
         self._clock = clock
+        self._reset_alarm()
+        self._kodi.set_ended_callback(self.on_playback_ended)
+
+    def _reset_alarm(self) -> None:
+        self._active = False
+        self._stage = STAGE_CUSTOM
+        self._sound_path = ""
+        self._fallback_path = ""
+        self._sfx_used = False
+        self._ramp: Optional[VolumeRamp] = None
+        self._ramp_started = 0.0
+        self._last_volume: Optional[int] = None
+        self._last_start = 0.0
+        self._last_sfx = 0.0
+        self._quick_ends = 0
+        self._replaying = False
 
     # --- gated entry points ---------------------------------------------------------
 
@@ -189,20 +226,57 @@ class Playback(PlaybackReader):
                   override_mute: bool) -> bool:
         _check_reason(reason)
         with self._lock:
+            self._silence_alarm()
             self._stop_all_players()
-            started = self._kodi.play_file(sound_path)
-            if not started:
-                log.warning("alarm sound %s failed to start, trying fallback", sound_path)
-                started = self._kodi.play_file(fallback_path)
-            if not started:
+            self._sound_path, self._fallback_path = sound_path, fallback_path
+            self._ramp_started = self._clock()
+            if not self._start_from(STAGE_CUSTOM):
+                self._reset_alarm()
                 return False
-            self._try_rpc("Application.SetVolume", {"volume": ramp.start})
+            self._active = True
+            if override_mute:
+                self._try_rpc("Application.SetMute", {"mute": False})
+            if ramp.ramp_seconds == 0:
+                self._try_rpc("Application.SetVolume", {"volume": ramp.end})
+            else:
+                self._ramp = ramp
+                self._last_volume = ramp.start
+                self._try_rpc("Application.SetVolume", {"volume": ramp.start})
             return True
 
     def stop_alarm_sound(self, *, reason: str) -> None:
         _check_reason(reason)
         with self._lock:
+            self._silence_alarm()
             self._stop_all_players()
+
+    def tick(self) -> None:
+        """Once per second: advance the volume ramp and repeat the sfx fallback sound."""
+        with self._lock:
+            if not self._active:
+                return
+            self._tick_ramp()
+            if self._stage == STAGE_SFX and self._clock() - self._last_sfx >= SFX_REPEAT_SECONDS:
+                self._start_sfx()
+
+    def on_playback_ended(self) -> None:
+        """Kodi's player callback: the alarm sound ended (or errored), so play it again."""
+        with self._lock:
+            if not self._active or self._stage == STAGE_SFX or self._replaying:
+                return
+            if self._clock() - self._last_start < QUICK_END_SECONDS:
+                self._quick_ends += 1
+            else:
+                self._quick_ends = 0
+            stage = self._stage
+            if self._quick_ends >= QUICK_END_LIMIT:
+                stage = _STAGES[_STAGES.index(stage) + 1]
+                log.warning("alarm sound keeps ending at once, falling back to %s", stage)
+            self._replaying = True
+            try:
+                self._start_from(stage)
+            finally:
+                self._replaying = False
 
     def restore(self, snap: Snapshot, *, reason: str, resume_media: bool, restore_volume: bool,
                 restore_mute: bool) -> None:
@@ -216,6 +290,55 @@ class Playback(PlaybackReader):
                 self._try_rpc("Application.SetMute", {"mute": snap.muted})
 
     # --- internals ------------------------------------------------------------------
+
+    def _silence_alarm(self) -> None:
+        """Forget the running alarm sound (loop, ramp, sfx timer) and stop an sfx still playing."""
+        if self._sfx_used:
+            self._kodi.stop_sfx()
+        self._reset_alarm()
+
+    def _start_from(self, stage: str) -> bool:
+        """Start the sound of `stage`, falling through to later stages while it fails."""
+        if stage == STAGE_CUSTOM:
+            if self._start_file(STAGE_CUSTOM, self._sound_path):
+                return True
+            log.warning("alarm sound %s failed to start, trying fallback", self._sound_path)
+            stage = STAGE_DEFAULT
+        if stage == STAGE_DEFAULT:
+            if self._start_file(STAGE_DEFAULT, self._fallback_path):
+                return True
+            log.warning("fallback sound %s failed to start, trying sfx", self._fallback_path)
+        self._stage = STAGE_SFX
+        return self._start_sfx()
+
+    def _start_file(self, stage: str, path: str) -> bool:
+        if not self._kodi.play_file(path):
+            return False
+        self._stage = stage
+        self._last_start = self._clock()
+        return True
+
+    def _start_sfx(self) -> bool:
+        self._sfx_used = True
+        self._last_sfx = self._clock()  # also paces the retry after a failure
+        try:
+            self._kodi.play_sfx(self._fallback_path)
+        except KodiRpcError as exc:
+            log.warning("play_sfx failed: %s", exc)
+            return False
+        return True
+
+    def _tick_ramp(self) -> None:
+        ramp = self._ramp
+        if ramp is None:
+            return
+        fraction = min(1.0, (self._clock() - self._ramp_started) / ramp.ramp_seconds)
+        volume = int(round(ramp.start + (ramp.end - ramp.start) * fraction))
+        if fraction >= 1.0:
+            self._ramp = None
+        if volume != self._last_volume:
+            self._last_volume = volume
+            self._try_rpc("Application.SetVolume", {"volume": volume})
 
     def _try_rpc(self, method: str, params: dict | None = None) -> Optional[dict]:
         """Call Kodi; a failure is logged and swallowed (None) so callers can carry on."""
