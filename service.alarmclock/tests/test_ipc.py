@@ -197,3 +197,54 @@ def test_aod_open_only_true_for_true(window):
     window["alarmclock.aod_open"] = "true"
     assert ipc.is_aod_open() is True
 
+
+
+# --- hostile payloads ------------------------------------------------------------------
+
+def _parse(data):
+    return ipc.parse_notification("service.alarmclock", "Other.command", data)
+
+
+def test_parse_survives_deeply_nested_json():
+    assert _parse("[" * 100000) is None
+    assert _parse('["' + "[" * 100000 + '"]') is None
+
+
+def test_parse_survives_deep_nesting_within_size_cap():
+    assert _parse("[" * 3000 + "]" * 3000) is None
+    nested = "[" * 2000 + "]" * 2000  # 4000 bytes: under the cap, so only the RecursionError guard stops it
+    assert len(nested) <= ipc.MAX_NOTIFICATION_BYTES
+    assert _parse(nested) is None
+    # inner string holding deep nesting, outer under the cap
+    assert _parse(json.dumps(["[" * 1500 + "]" * 1500])) is None
+
+
+def test_parse_rejects_oversize_valid_payload():
+    pad = "x" * ipc.MAX_NOTIFICATION_BYTES
+    data = json.dumps({"cmd": "snooze", "pad": pad})
+    assert len(data) > ipc.MAX_NOTIFICATION_BYTES
+    assert _parse(data) is None
+
+
+def test_parse_accepts_valid_payload_exactly_at_cap():
+    base = json.dumps({"cmd": "snooze", "pad": ""})
+    data = json.dumps({"cmd": "snooze", "pad": "x" * (ipc.MAX_NOTIFICATION_BYTES - len(base))})
+    assert len(data) == ipc.MAX_NOTIFICATION_BYTES
+    assert _parse(data) == ("command", {"cmd": "snooze"})
+
+
+def test_parse_rejects_oversize_inner_string():
+    inner = json.dumps({"cmd": "snooze", "pad": "x" * ipc.MAX_NOTIFICATION_BYTES})
+    assert len(inner) > ipc.MAX_NOTIFICATION_BYTES
+    assert _parse(json.dumps([inner])) is None
+
+
+def test_parse_handles_bytes():
+    assert _parse(b'{"cmd": "dismiss"}') == ("command", {"cmd": "dismiss"})
+    assert _parse(b"x" * (ipc.MAX_NOTIFICATION_BYTES + 1)) is None
+    assert _parse(b"\xff\xfe") is None
+
+
+@pytest.mark.parametrize("data", [None, 5, [], {}, 1.5])
+def test_parse_rejects_non_text_data(data):
+    assert _parse(data) is None

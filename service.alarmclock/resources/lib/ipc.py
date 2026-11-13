@@ -15,6 +15,7 @@ import xbmcgui
 
 ADDON_ID = "service.alarmclock"
 COMMANDS = ("snooze", "dismiss", "close_aod")
+MAX_NOTIFICATION_BYTES = 4096  # real payloads are tiny; anything bigger is dropped unparsed
 
 PROP_RINGING = "alarmclock.ringing"
 PROP_PREVIEW = "alarmclock.preview"
@@ -40,19 +41,29 @@ def open_aod() -> None:
     xbmc.executebuiltin("RunScript(%s,aod)" % ADDON_ID)
 
 
+def _loads_capped(data):
+    """json.loads for notification data; None when it is oversize, not text, or not valid JSON."""
+    if not isinstance(data, (str, bytes, bytearray)) or len(data) > MAX_NOTIFICATION_BYTES:
+        return None
+    try:
+        return json.loads(data)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
 def _extract_object(data) -> Optional[dict]:
     """Pull the JSON object out of Kodi's notification data.
 
     Accepts a bare object string, a list whose first element is an object, or a list whose first
     element is a string holding a JSON object (how a script-sent builtin NotifyAll arrives).
     """
-    value = json.loads(data)
+    value = _loads_capped(data)
     if isinstance(value, list):
         if not value:
             return None
         value = value[0]
         if isinstance(value, str):
-            value = json.loads(value)
+            value = _loads_capped(value)
     return value if isinstance(value, dict) else None
 
 
@@ -63,10 +74,7 @@ def parse_notification(sender: str, method: str, data: str) -> Optional[Tuple[st
         return ("config_changed", {})
     if method != "Other.command":
         return None
-    try:
-        payload = _extract_object(data)
-    except (TypeError, ValueError):
-        return None
+    payload = _extract_object(data)
     if payload is None:
         return None
     cmd = payload.get("cmd")
