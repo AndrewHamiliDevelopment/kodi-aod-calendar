@@ -21,6 +21,8 @@ from resources.lib import log, scheduler
 from resources.lib.playback import Playback, Snapshot, VolumeRamp
 
 IDLE, RINGING, SNOOZED = "idle", "ringing", "snoozed"
+NEUTRAL_SNAPSHOT = Snapshot(None, None, 0.0, False, None, None, 0, False)
+SAFE_RAMP = VolumeRamp(20, 80, 60)  # used when an alarm's volume settings are unusable
 MAX_CATCH_UP = timedelta(days=7)  # how far back a persisted last tick may reach
 FIRED_KEEP = timedelta(days=1)  # how long a fired (alarm_id, fire_at) is remembered
 
@@ -73,6 +75,7 @@ class AlarmEngine:
         self._alarm_id: Optional[str] = None
         self._reason = "scheduled"
         self._snap: Optional[Snapshot] = None
+        self._volume_known = True  # False when the pre-alarm volume/mute could not be read
         self._snoozes_used = 0
         self._ring_started: Optional[datetime] = None
         self._snooze_until: Optional[datetime] = None
@@ -108,7 +111,8 @@ class AlarmEngine:
             reason, flags = self._reason, cfg["playback"]
             self._safe(self._playback.stop_alarm_sound, reason=reason)
             self._safe(self._playback.restore, self._snap, reason=reason, resume_media=False,
-                       restore_volume=flags["restore_volume"], restore_mute=flags["override_mute"])
+                       restore_volume=flags["restore_volume"] and self._volume_known,
+                       restore_mute=flags["override_mute"] and self._volume_known)
             self._snoozes_used += 1
             until = self._now() + timedelta(minutes=alarm["snooze_minutes"])
             self._state, self._snooze_until = SNOOZED, until
@@ -143,10 +147,11 @@ class AlarmEngine:
     def _tick(self) -> None:
         now = self._now()
         cfg = self._get_config()
-        self._playback.tick()
-        self._save_last_tick(now)
-        self._check_active(cfg, now)
-        self._check_scheduled(cfg, now)
+        # each phase is independent: one failing must not skip the others
+        self._safe(self._playback.tick)
+        self._safe(self._save_last_tick, now)
+        self._safe(self._check_active, cfg, now)
+        self._safe(self._check_scheduled, cfg, now)
 
     def _save_last_tick(self, now: datetime) -> None:
         minute = now.replace(second=0, microsecond=0)
@@ -175,16 +180,24 @@ class AlarmEngine:
         to_fire, skipped = self._unfired(to_fire), self._unfired(skipped)
         self._fired = {k for k in self._fired if k[1] >= now - FIRED_KEEP}
         for index, fire in enumerate(to_fire):
+            self._safe(self._handle_due, cfg, fire, index == 0)
+        for fire in skipped:
             self._fired.add((fire.alarm_id, fire.fire_at))
-            if index == 0 and self._state == IDLE:
-                self._begin_ring(cfg, _find(cfg, fire.alarm_id), "scheduled")
-            else:
-                log.info("ignoring alarm %s due at %s: another alarm is active or was first",
-                         fire.alarm_id, fire.fire_at.isoformat())
         if skipped:
-            for fire in skipped:
-                self._fired.add((fire.alarm_id, fire.fire_at))
-            self._notify_missed(cfg, skipped)
+            self._safe(self._notify_missed, cfg, skipped)
+
+    def _handle_due(self, cfg: dict, fire: scheduler.Fire, first: bool) -> None:
+        key = (fire.alarm_id, fire.fire_at)
+        if first and self._state == IDLE:
+            try:
+                self._begin_ring(cfg, _find(cfg, fire.alarm_id), "scheduled")
+            finally:
+                if self._state != IDLE:  # only an occurrence that really began counts as fired
+                    self._fired.add(key)
+        else:
+            self._fired.add(key)
+            log.info("ignoring alarm %s due at %s: another alarm is active or was first",
+                     fire.alarm_id, fire.fire_at.isoformat())
 
     def _unfired(self, fires: List[scheduler.Fire]) -> List[scheduler.Fire]:
         return [f for f in fires if (f.alarm_id, f.fire_at) not in self._fired]
@@ -202,16 +215,27 @@ class AlarmEngine:
     # --- ring lifecycle -------------------------------------------------------------
 
     def _begin_ring(self, cfg: dict, alarm: dict, reason: str) -> None:
-        snap = self._playback.snapshot()  # first: if Kodi cannot answer, stay idle
+        try:
+            snap, known = self._playback.snapshot(), True
+        except Exception:
+            # an alarm clock rings even if it cannot read the player; the old volume is unknown
+            log.error("snapshot failed, ringing anyway: %s", traceback.format_exc())
+            snap, known = NEUTRAL_SNAPSHOT, False
         self._reset_ring()
         self._state, self._alarm_id, self._reason, self._snap = RINGING, alarm["id"], reason, snap
+        self._volume_known = known
         self._start_sound(cfg, alarm)
 
     def _re_ring(self, cfg: dict, alarm: dict) -> None:
-        fresh = self._playback.snapshot()
-        if fresh.has_media:
+        try:
+            fresh: Optional[Snapshot] = self._playback.snapshot()
+        except Exception:
+            log.error("re-ring snapshot failed, keeping the previous one: %s",
+                      traceback.format_exc())
+            fresh = None
+        if fresh is not None and fresh.has_media:
             self._snap = fresh
-        else:  # keep the media to resume at dismiss, but track the volume as it is now
+        elif fresh is not None:  # keep the media to resume at dismiss, track the volume now
             self._snap = dataclasses.replace(self._snap, volume=fresh.volume, muted=fresh.muted)
         self._state, self._snooze_until = RINGING, None
         self._start_sound(cfg, alarm)
@@ -220,26 +244,47 @@ class AlarmEngine:
         self._ring_started = self._now()
         self._ui_call("show_ringing", alarm["label"], alarm["id"])
         self._ui_call("wake_screen")
-        volume = alarm["volume"]
-        started = self._playback.take_over(
-            reason=self._reason, sound_path=self._resolve_sound(alarm),
-            fallback_path=self._default_sound_path,
-            ramp=VolumeRamp(volume["start"], volume["end"], volume["ramp_seconds"]),
-            override_mute=cfg["playback"]["override_mute"])
+        try:
+            sound_path = self._resolve_sound(alarm)
+        except Exception:
+            log.error("cannot resolve the sound of %s, using the default: %s", alarm["id"],
+                      traceback.format_exc())
+            sound_path = self._default_sound_path
+        try:
+            volume = alarm["volume"]
+            ramp = VolumeRamp(volume["start"], volume["end"], volume["ramp_seconds"])
+        except Exception:
+            log.error("unusable volume settings for %s, using a default ramp: %s", alarm["id"],
+                      traceback.format_exc())
+            ramp = SAFE_RAMP
+        try:
+            started = self._playback.take_over(
+                reason=self._reason, sound_path=sound_path,
+                fallback_path=self._default_sound_path, ramp=ramp,
+                override_mute=cfg["playback"]["override_mute"])
+        except Exception:
+            log.error("take_over failed: %s", traceback.format_exc())
+            started = False
         if not started:
             log.error("alarm sound failed to start for %s", alarm["id"])
             self._ui_call("notify", "Alarm sound failed to start")
 
     def _end_ring(self, cfg: dict, alarm: Optional[dict]) -> None:
-        """Dismiss, auto-stop or cancel: stop the sound, restore, go idle."""
+        """Dismiss, auto-stop or cancel: stop the sound, restore, go idle.
+
+        A snoozed alarm already stopped its sound and restored volume and mute, and the user
+        may have started other media since, so cancelling it makes no playback call at all.
+        """
         reason, snap, flags = self._reason, self._snap, cfg["playback"]
         scheduled = reason == "scheduled"
-        alarm_id = self._alarm_id
+        alarm_id, snoozed, known = self._alarm_id, self._state == SNOOZED, self._volume_known
         self._reset_ring()
-        self._safe(self._playback.stop_alarm_sound, reason=reason)
-        self._safe(self._playback.restore, snap, reason=reason,
-                   resume_media=flags["resume_after_alarm"],
-                   restore_volume=flags["restore_volume"], restore_mute=flags["override_mute"])
+        if not snoozed:
+            self._safe(self._playback.stop_alarm_sound, reason=reason)
+            self._safe(self._playback.restore, snap, reason=reason,
+                       resume_media=flags["resume_after_alarm"],
+                       restore_volume=flags["restore_volume"] and known,
+                       restore_mute=flags["override_mute"] and known)
         self._ui_call("show_idle")
         if scheduled and alarm is not None and alarm.get("one_shot_date"):
             self._safe(self._on_one_shot_done, alarm_id)

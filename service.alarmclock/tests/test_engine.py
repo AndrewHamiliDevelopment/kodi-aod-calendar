@@ -82,12 +82,13 @@ class Rig:
         self.clock = start
         self.engine = self.new_engine(now=start)
 
-    def new_engine(self, now=None):
+    def new_engine(self, now=None, resolve_sound=None):
         if now is not None:
             self.clock = now
         return AlarmEngine(
             get_config=lambda: self.cfg, playback=self.pb, ui=self.ui,
-            resolve_sound=lambda alarm: "/s/custom.wav", default_sound_path="/s/default.wav",
+            resolve_sound=resolve_sound or (lambda alarm: "/s/custom.wav"),
+            default_sound_path="/s/default.wav",
             last_tick_store=self.store, on_one_shot_done=self.done.append,
             now=lambda: self.clock)
 
@@ -445,15 +446,43 @@ def test_alarm_deleted_or_disabled_while_ringing_dismisses():
     assert r.state == "idle" and r.restored()
 
 
-def test_alarm_deleted_while_snoozed_cancels():
+@pytest.mark.parametrize("how, one_shot, expected_done", [
+    ("deleted", None, []),
+    ("disabled", None, []),
+    ("deleted", "2026-11-16", []),
+    ("disabled", "2026-11-16", ["a1"]),
+])
+def test_alarm_removed_while_snoozed_cancels_without_touching_playback(how, one_shot,
+                                                                      expected_done):
+    r = Rig()
+    r.cfg["alarms"] = [make_alarm(one_shot_date=one_shot)]
+    r.ring()
+    r.engine.snooze()
+    r.k.start_playing(OTHER)  # the user starts something else during the snooze
+    r.k.volume = 33
+    calls_before = len(r.k.calls)
+    if how == "deleted":
+        r.cfg["alarms"] = []
+    else:
+        r.cfg["alarms"][0]["enabled"] = False
+    r.tick_at(6, 39, 10)
+    assert r.state == "idle"
+    assert r.k.calls[calls_before:] == []
+    assert r.k.now_playing["file"] == OTHER["file"] and r.k.volume == 33
+    assert r.ui.events[-1] == ("show_idle",)
+    assert r.done == expected_done
+
+
+def test_alarm_removed_while_snoozed_never_calls_stop_or_restore_or_retakes():
     pb = mock_playback()
     r = Rig(playback=pb)
     r.ring()
     r.engine.snooze()
+    stops, restores = pb.stop_alarm_sound.call_count, pb.restore.call_count
     r.cfg["alarms"][0]["enabled"] = False
     r.tick_at(6, 39, 10)
     assert r.state == "idle" and pb.take_over.call_count == 1
-    assert r.ui.events[-1] == ("show_idle",)
+    assert (pb.stop_alarm_sound.call_count, pb.restore.call_count) == (stops, restores)
 
 
 def test_config_is_read_fresh_on_every_call():
@@ -616,3 +645,117 @@ def test_calls_from_another_thread_are_serialised(name):
     t.start()
     t.join(5)
     assert results == [True]
+
+
+# --- the alarm rings even when the player state cannot be read ---------------------------
+
+def test_snapshot_failure_at_fire_still_rings_and_does_not_touch_volume_at_dismiss():
+    r = Rig()
+    r.k.fail_rpc = {"Application.GetProperties"}
+    r.ring()
+    assert ("play_file", "/s/custom.wav") in r.k.calls
+    r.k.fail_rpc = set()
+    r.k.volume, r.k.muted = 33, True
+    calls_before = len(r.k.calls)
+    assert r.engine.dismiss()
+    after = [c[0] for c in r.k.calls[calls_before:]]
+    assert "Application.SetVolume" not in after and "Application.SetMute" not in after
+    assert (r.k.volume, r.k.muted) == (33, True)
+    assert r.state == "idle"
+
+
+def test_unknown_volume_is_not_restored_at_snooze_or_dismiss():
+    pb = mock_playback()
+    pb.snapshot.side_effect = RuntimeError("no answer")
+    r = Rig(playback=pb)
+    r.ring()
+    r.engine.snooze()
+    kwargs = pb.restore.call_args.kwargs
+    assert kwargs["restore_volume"] is False and kwargs["restore_mute"] is False
+    pb.snapshot.side_effect = None
+    pb.snapshot.return_value = NO_MEDIA
+    r.refire()
+    r.engine.dismiss()  # still unknown: the re-ring snapshot was taken after the alarm changed it
+    kwargs = pb.restore.call_args.kwargs
+    assert kwargs["restore_volume"] is False and kwargs["restore_mute"] is False
+
+
+def test_fire_test_with_failing_snapshot_returns_true_and_rings():
+    r = Rig()
+    r.k.fail_rpc = {"Application.GetProperties"}
+    assert r.engine.fire_test("a1") is True
+    assert r.state == "ringing" and ("play_file", "/s/custom.wav") in r.k.calls
+
+
+def test_failing_snapshot_at_re_ring_still_re_rings_and_keeps_old_snapshot():
+    r = Rig()
+    r.ring()
+    r.engine.snooze()
+    r.k.fail_rpc = {"Application.GetProperties"}
+    plays = [c for c in r.k.calls if c[0] == "play_file"]
+    r.refire()
+    assert len([c for c in r.k.calls if c[0] == "play_file"]) == len(plays) + 1
+    r.k.fail_rpc = set()
+    r.engine.dismiss()
+    assert r.k.now_playing["file"] == "/m/a.mkv" and r.k.volume == 50
+
+
+def test_raising_resolve_sound_plays_the_default_sound():
+    r = Rig()
+
+    def broken(alarm):
+        raise RuntimeError("no such sound")
+
+    r.engine = r.new_engine(resolve_sound=broken)
+    r.ring()
+    assert [c for c in r.k.calls if c[0] == "play_file"][0] == ("play_file", "/s/default.wav")
+    assert r.ui.notifies == []
+
+
+def test_bad_volume_field_uses_default_ramp():
+    pb = mock_playback()
+    r = Rig(playback=pb)
+    r.cfg["alarms"][0]["volume"] = None
+    r.ring()
+    ramp = pb.take_over.call_args.kwargs["ramp"]
+    assert (ramp.start, ramp.end, ramp.ramp_seconds) == (20, 80, 60)
+
+
+def test_raising_take_over_notifies_and_stays_ringing():
+    pb = mock_playback()
+    pb.take_over.side_effect = RuntimeError("kodi gone")
+    r = Rig(playback=pb)
+    r.ring()
+    assert r.state == "ringing" and r.ui.notifies == ["Alarm sound failed to start"]
+    assert r.engine.dismiss() and r.state == "idle"
+
+
+def test_raising_playback_tick_does_not_stop_a_due_alarm():
+    pb = mock_playback()
+    pb.tick.side_effect = RuntimeError("boom")
+    r = Rig(playback=pb)
+    r.tick_at(6, 30, 0)
+    assert r.state == "ringing"
+    assert r.store.saves  # the last tick is still persisted
+
+
+def test_missed_notify_still_happens_when_playback_tick_fails():
+    pb = mock_playback()
+    pb.tick.side_effect = RuntimeError("boom")
+    r = Rig(playback=pb)
+    r.tick_at(6, 0, 0)
+    r.tick_at(9, 0, 0)
+    assert r.ui.notifies == ["Missed alarm: Weekday wake-up 06:30"]
+
+
+def test_failing_occurrence_does_not_drop_the_missed_notify_or_get_marked_fired():
+    r = Rig(alarms=[make_alarm(), make_alarm(id="a2", label="Second", time="06:20")])
+    r.tick_at(6, 0, 0)
+
+    def broken(cfg, alarm, reason):
+        raise RuntimeError("cannot ring")
+
+    r.engine._begin_ring = broken
+    r.tick_at(6, 33, 0)  # 06:30 is due (within grace), 06:20 is missed
+    assert r.ui.notifies == ["Missed alarm: Second 06:20"]
+    assert ("a1", D(6, 30, 0)) not in r.engine._fired
