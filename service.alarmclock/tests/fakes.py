@@ -6,7 +6,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 from resources.lib.playback import KodiRpcError
 
 READ_ONLY = {"Player.GetActivePlayers", "Player.GetProperties", "Player.GetItem",
-             "Application.GetProperties"}
+             "Playlist.GetItems", "Application.GetProperties"}
 
 
 def _time_dict(position_s: float) -> dict:
@@ -22,7 +22,9 @@ def _seconds(t: dict) -> float:
 
 
 class FakeKodi:
-    def __init__(self, now_playing: Optional[dict] = None, volume: int = 50, muted: bool = False):
+    def __init__(self, now_playing: Optional[dict] = None, volume: int = 50, muted: bool = False,
+                 playlist_survives_open: bool = True):
+        self.playlist_survives_open = playlist_survives_open
         self.calls: List[Tuple] = []
         self.volume = volume
         self.muted = muted
@@ -57,6 +59,8 @@ class FakeKodi:
         self.calls.append(("play_file", path))
         if path in self.fail_play:
             return False
+        if not self.playlist_survives_open:
+            self._playlists.clear()
         self.now_playing = {"type": "audio", "file": path, "position_s": 0.0, "paused": False,
                             "playlist_id": None, "playlist_position": None}
         return True
@@ -96,7 +100,22 @@ class FakeKodi:
     def _rpc_Player_GetItem(self, params: dict) -> dict:
         if self.now_playing is None:
             raise KodiRpcError("no active player")
-        return {"item": {"file": self.now_playing["file"], "label": self.now_playing["file"]}}
+        # like the real device: `file` is only present when it is requested
+        item = {"label": self.now_playing["file"],
+                "type": "song" if self.now_playing["type"] == "audio" else "movie"}
+        if "file" in params.get("properties", []):
+            item["file"] = self.now_playing["file"]
+        return {"item": item}
+
+    def _rpc_Playlist_GetItems(self, params: dict) -> dict:
+        positions = [pos for (pid, pos) in self._playlists if pid == params["playlistid"]]
+        if not positions:
+            return {}
+        items = []
+        for pos in range(max(positions) + 1):
+            entry = self._playlists.get((params["playlistid"], pos))
+            items.append({"file": entry[1] if entry else "", "label": "", "type": "unknown"})
+        return {"items": items}
 
     def _rpc_Player_Stop(self, params: dict) -> str:
         self.now_playing = None
@@ -105,6 +124,8 @@ class FakeKodi:
     def _rpc_Player_Open(self, params: dict) -> str:
         item = params["item"]
         if "file" in item:
+            if not self.playlist_survives_open:
+                self._playlists.clear()
             kind = "video" if item["file"].endswith((".mkv", ".mp4", ".avi")) else "audio"
             self.now_playing = {"type": kind, "file": item["file"], "position_s": 0.0,
                                 "paused": False, "playlist_id": None, "playlist_position": None}

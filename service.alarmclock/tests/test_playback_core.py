@@ -123,7 +123,8 @@ def test_restore_file_without_playlist_opens_file():  # snapshot with playlist_p
     assert abs(k.now_playing["position_s"] - 10.0) < 1 and not k.now_playing["paused"]
 
 
-@pytest.mark.parametrize("f", ["pvr://channels/tv/1.pvr", "http://x/stream", "rtsp://x/y"])
+@pytest.mark.parametrize("f", ["pvr://channels/tv/1.pvr", "http://x/stream", "rtsp://x/y",
+                               "rtp://127.0.0.1:23432", "mms://x/y"])
 def test_restore_live_or_stream_never_seeks(f):
     k = FakeKodi()
     snap = Snapshot("video", f, 99.0, False, None, None, 50, False)
@@ -191,3 +192,57 @@ def test_restore_volume_without_mute():
     k = FakeKodi(volume=80, muted=True)
     restore_all(Playback(k), SNAP, resume_media=False, restore_mute=False)
     assert k.volume == 55 and k.muted is True
+
+
+def test_snapshot_requests_file_property_from_get_item():
+    k = FakeKodi(VIDEO)
+    Playback(k).snapshot()
+    get_item = [c for c in k.calls if c[0] == "Player.GetItem"]
+    assert get_item and all("file" in c[1]["properties"] for c in get_item)
+
+
+def test_snapshot_item_without_file_is_not_resumable_media(monkeypatch):
+    k = FakeKodi(VIDEO)
+    monkeypatch.setattr(k, "_rpc_Player_GetItem",
+                        lambda params: {"item": {"label": "x", "type": "song"}}, raising=False)
+    snap = Playback(k).snapshot()  # must not raise
+    assert snap.file is None and not snap.has_media and snap.media_type == "video"
+
+
+def test_restore_by_playlist_position_when_playlist_survives():
+    k = FakeKodi(VIDEO, playlist_survives_open=True)
+    p = Playback(k)
+    snap = p.snapshot()
+    take_over(p)
+    p.stop_alarm_sound(reason="scheduled")
+    restore_all(p, snap)
+    opens = [c[1]["item"] for c in k.calls if c[0] == "Player.Open"]
+    assert opens == [{"playlistid": 1, "position": 2}]
+    assert ("Playlist.GetItems", {"playlistid": 1, "properties": ["file"]}) in k.calls
+    assert k.now_playing["playlist_position"] == 2
+
+
+def test_restore_falls_back_to_file_when_playlist_was_cleared():
+    k = FakeKodi(VIDEO, playlist_survives_open=False)
+    p = Playback(k)
+    snap = p.snapshot()
+    take_over(p)
+    p.stop_alarm_sound(reason="scheduled")
+    restore_all(p, snap)
+    opens = [c[1]["item"] for c in k.calls if c[0] == "Player.Open"]
+    assert opens == [{"file": "/m/a.mkv"}]
+    assert k.now_playing["file"] == "/m/a.mkv"
+    assert abs(k.now_playing["position_s"] - 123.4) < 1 and k.now_playing["paused"]
+
+
+def test_restore_falls_back_to_file_on_playlist_mismatch_or_rpc_error():
+    for mutate in ("mismatch", "error"):
+        k = FakeKodi(VIDEO)
+        snap = Playback(k).snapshot()
+        if mutate == "mismatch":
+            k._playlists[(1, 2)] = ("video", "/m/other.mkv")
+        else:
+            k.fail_rpc = {"Playlist.GetItems"}
+        restore_all(Playback(k), snap, restore_volume=False, restore_mute=False)
+        opens = [c[1]["item"] for c in k.calls if c[0] == "Player.Open"]
+        assert opens == [{"file": "/m/a.mkv"}], mutate

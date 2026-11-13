@@ -22,7 +22,8 @@ import xbmc
 from resources.lib import log
 
 ALLOWED_REASONS = frozenset({"scheduled", "test"})
-STREAM_PREFIXES = ("pvr://", "http://", "https://", "rtsp://", "rtmp://", "udp://")
+STREAM_PREFIXES = ("pvr://", "http://", "https://", "rtsp://", "rtmp://", "udp://",
+                   "rtp://", "mms://")
 WAIT_POLL_SECONDS = 0.2
 WAIT_MAX_SECONDS = 10.0
 
@@ -159,7 +160,7 @@ class PlaybackReader:
             pid = player["playerid"]
             props = _result(self._kodi.rpc("Player.GetProperties", {
                 "playerid": pid, "properties": ["time", "speed", "position", "playlistid"]}))
-            item = _result(self._kodi.rpc("Player.GetItem", {"playerid": pid, "properties": []}))
+            item = _result(self._kodi.rpc("Player.GetItem", {"playerid": pid, "properties": ["file"]}))
             t = props["time"]
             position_s = round(t["hours"] * 3600 + t["minutes"] * 60 + t["seconds"]
                                + t["milliseconds"] / 1000, 3)
@@ -167,7 +168,7 @@ class PlaybackReader:
             playlist_position = props.get("position", -1)
             return Snapshot(
                 media_type=player["type"],
-                file=item["item"]["file"],
+                file=(item.get("item") or {}).get("file") or None,
                 position_s=position_s,
                 paused=props["speed"] == 0,
                 playlist_id=None if playlist_id == -1 else playlist_id,
@@ -247,8 +248,19 @@ class Playback(PlaybackReader):
                 time.sleep(WAIT_POLL_SECONDS)
         return None
 
+    def _playlist_still_holds(self, snap: Snapshot) -> bool:
+        """True when the playlist still has the snapshot's file at the snapshot's position."""
+        if snap.playlist_position is None or snap.playlist_id is None:
+            return False
+        reply = self._try_rpc("Playlist.GetItems",
+                              {"playlistid": snap.playlist_id, "properties": ["file"]})
+        items = ((reply or {}).get("result") or {}).get("items") or []
+        if not 0 <= snap.playlist_position < len(items):
+            return False
+        return (items[snap.playlist_position] or {}).get("file") == snap.file
+
     def _resume_media(self, snap: Snapshot) -> None:
-        if snap.playlist_position is not None:
+        if self._playlist_still_holds(snap):
             item = {"playlistid": snap.playlist_id, "position": snap.playlist_position}
         else:
             item = {"file": snap.file}
