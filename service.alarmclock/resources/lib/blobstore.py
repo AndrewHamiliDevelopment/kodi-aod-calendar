@@ -1,0 +1,258 @@
+"""A small directory-backed store for uploaded files (custom sounds now, images later).
+
+Uploads come from an untrusted LAN client, so nothing the client sends ever reaches a path: files are stored
+as `<uuid4 hex><ext>` where the extension is a key of `kinds`, ids are validated before they touch the file
+system, and the client's file name only becomes a sanitized display name. An upload is checked (extension,
+length, quotas, magic bytes) before its body is read, is streamed into a `.part` temp file and is moved into
+place only when complete, so a failed or interrupted upload leaves nothing behind.
+
+Pure Python, no Kodi modules. Metadata lives in `<directory>/index.json` (written atomically).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import threading
+import unicodedata
+import uuid
+from dataclasses import dataclass, replace
+from typing import Any, BinaryIO, Callable, Dict, List, Optional
+
+from resources.lib import log
+from resources.lib.config import atomic_write_json
+
+INDEX_NAME = "index.json"
+MAX_NAME_CHARS = 100
+HEAD_BYTES = 16
+CHUNK_BYTES = 64 * 1024
+
+_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+class BlobError(ValueError):
+    """A refused blob operation. `code` is stable (the API layer maps it to an HTTP status)."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Blob:
+    id: str
+    display_name: str
+    ext: str
+    size: int
+
+
+def _clean_name(name: Any) -> str:
+    """Basename (both / and \\ separate), control and format characters removed, trimmed."""
+    text = str(name).replace("\\", "/").rsplit("/", 1)[-1]
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
+    return text.strip()
+
+
+def _ext_of(name: str) -> str:
+    dot = name.rfind(".")
+    return name[dot:].lower() if dot >= 0 else ""
+
+
+def _valid_id(blob_id: Any) -> bool:
+    return isinstance(blob_id, str) and _ID_RE.match(blob_id) is not None
+
+
+class BlobStore:
+    def __init__(self, directory: str, kinds: Dict[str, Callable[[bytes], bool]],
+                 max_file_bytes: int, max_total_bytes: int) -> None:
+        self._dir = directory
+        self._kinds = dict(kinds)
+        self._max_file = max_file_bytes
+        self._max_total = max_total_bytes
+        self._lock = threading.RLock()
+        self._blobs: Optional[List[Blob]] = None  # loaded on first use
+
+    # --- index ---------------------------------------------------------------------------
+
+    def _index_path(self) -> str:
+        return os.path.join(self._dir, INDEX_NAME)
+
+    def _file_path(self, blob: Blob) -> str:
+        return os.path.join(self._dir, blob.id + blob.ext)
+
+    def _entries(self) -> List[Blob]:
+        if self._blobs is None:
+            os.makedirs(self._dir, exist_ok=True)
+            self._blobs = self._load_index()
+        return self._blobs
+
+    def _load_index(self) -> List[Blob]:
+        path = self._index_path()
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            log.warning("blob index %s unreadable (%s); starting empty", path, exc)
+            return []
+        items = raw.get("blobs") if isinstance(raw, dict) else None
+        if not isinstance(items, list):
+            log.warning("blob index %s has the wrong shape; starting empty", path)
+            return []
+        blobs = []  # type: List[Blob]
+        for item in items:
+            blob = self._parse_entry(item)
+            if blob is None:
+                log.warning("dropping malformed blob index entry %r", item)
+            else:
+                blobs.append(blob)
+        return blobs
+
+    def _parse_entry(self, item: Any) -> Optional[Blob]:
+        if not isinstance(item, dict):
+            return None
+        blob_id, name, ext, size = (item.get(k) for k in ("id", "display_name", "ext", "size"))
+        if not _valid_id(blob_id) or not isinstance(name, str) or ext not in self._kinds:
+            return None
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            return None
+        return Blob(blob_id, name, ext, size)
+
+    def _write_index(self, blobs: List[Blob]) -> None:
+        atomic_write_json(self._index_path(), {"blobs": [
+            {"id": b.id, "display_name": b.display_name, "ext": b.ext, "size": b.size} for b in blobs]})
+
+    def _present(self) -> List[Blob]:
+        return [b for b in self._entries() if os.path.isfile(self._file_path(b))]
+
+    def _used(self) -> int:
+        return sum(b.size for b in self._present())
+
+    # --- reads ---------------------------------------------------------------------------
+
+    def used_bytes(self) -> int:
+        with self._lock:
+            return self._used()
+
+    def list(self) -> List[Blob]:
+        with self._lock:
+            return self._present()
+
+    def get(self, blob_id: str) -> Optional[Blob]:
+        if not _valid_id(blob_id):
+            return None
+        with self._lock:
+            for blob in self._present():
+                if blob.id == blob_id:
+                    return blob
+        return None
+
+    def path(self, blob_id: str) -> Optional[str]:
+        with self._lock:
+            blob = self.get(blob_id)
+            return self._file_path(blob) if blob is not None else None
+
+    # --- writes --------------------------------------------------------------------------
+
+    def _display_name(self, cleaned: str, ext: str) -> str:
+        """Cap at MAX_NAME_CHARS keeping the extension; an empty stem becomes "unnamed"."""
+        stem = cleaned[:-len(ext)] if cleaned.lower().endswith(ext) else cleaned
+        suffix = cleaned[len(stem):]
+        stem = stem[:max(MAX_NAME_CHARS - len(suffix), 0)].strip()
+        return (stem or "unnamed") + suffix
+
+    def save(self, filename: str, stream: BinaryIO, length: int) -> Blob:
+        cleaned = _clean_name(filename)
+        ext = _ext_of(cleaned)
+        check = self._kinds.get(ext)
+        if check is None:
+            raise BlobError("bad_extension", "unsupported file type %r" % ext)
+        if isinstance(length, bool) or not isinstance(length, int) or length < 1:
+            raise BlobError("bad_length", "a positive Content-Length is required")
+        if length > self._max_file:
+            raise BlobError("too_large", "file exceeds %d bytes" % self._max_file)
+        with self._lock:
+            if self._used() + length > self._max_total:
+                raise BlobError("quota", "storage quota of %d bytes exceeded" % self._max_total)
+            os.makedirs(self._dir, exist_ok=True)
+
+        try:
+            head = stream.read(min(HEAD_BYTES, length))
+        except OSError:
+            raise BlobError("incomplete", "upload was interrupted")
+        if not check(head):
+            raise BlobError("bad_magic", "file content does not match its extension")
+        if len(head) < min(HEAD_BYTES, length):
+            raise BlobError("incomplete", "upload ended early")
+
+        blob_id = uuid.uuid4().hex
+        fd, tmp = tempfile.mkstemp(dir=self._dir, suffix=".part")
+        final = os.path.join(self._dir, blob_id + ext)
+        placed = False
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(head)
+                remaining = length - len(head)
+                while remaining > 0:
+                    try:
+                        chunk = stream.read(min(CHUNK_BYTES, remaining))
+                    except OSError:
+                        raise BlobError("incomplete", "upload was interrupted")
+                    if not chunk:
+                        raise BlobError("incomplete", "upload ended early")
+                    chunk = chunk[:remaining]
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+                fh.flush()
+                os.fsync(fh.fileno())
+            blob = Blob(blob_id, self._display_name(cleaned, ext), ext, length)
+            with self._lock:
+                if self._used() + length > self._max_total:  # another upload may have won meanwhile
+                    raise BlobError("quota", "storage quota of %d bytes exceeded" % self._max_total)
+                os.replace(tmp, final)
+                placed = True
+                entries = self._entries()
+                self._write_index(entries + [blob])
+                entries.append(blob)
+            return blob
+        except BaseException:
+            for leftover in ((tmp, final) if placed else (tmp,)):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+            raise
+
+    def rename(self, blob_id: str, name: str) -> Blob:
+        cleaned = _clean_name(name)[:MAX_NAME_CHARS].strip()
+        if not cleaned:
+            raise BlobError("bad_name", "name is empty")
+        with self._lock:
+            entries = self._entries()
+            for i, blob in enumerate(entries):
+                if blob.id == blob_id and _valid_id(blob_id):
+                    renamed = replace(blob, display_name=cleaned)
+                    updated = entries[:i] + [renamed] + entries[i + 1:]
+                    self._write_index(updated)
+                    self._blobs = updated
+                    return renamed
+        raise BlobError("not_found", "no such file")
+
+    def delete(self, blob_id: str) -> bool:
+        if not _valid_id(blob_id):
+            return False
+        with self._lock:
+            entries = self._entries()
+            for i, blob in enumerate(entries):
+                if blob.id == blob_id:
+                    updated = entries[:i] + entries[i + 1:]
+                    self._write_index(updated)
+                    self._blobs = updated
+                    try:
+                        os.remove(self._file_path(blob))
+                    except OSError:
+                        pass
+                    return True
+        return False
