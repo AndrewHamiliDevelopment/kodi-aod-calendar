@@ -48,3 +48,28 @@ With a 90 s test tone playing (volume lowered to 15 for the test and restored to
 - **Time tokens:** `System.Time(...)` accepted `HH:mm`, `hh:mm`, `h:mm:ss` etc. but the 12/24-hour result follows the regional setting (`locale.use24hourclock` is `24hours` here), `xx` (AM/PM) only appeared with `h:mm:ss xx` / `H:mm:ss xx`, and unrecognised formats silently fall back to the regional default. The probe ran at 12:2x, where 12h and 24h look identical, so 12h/24h could not be separated.
 - **Localized names** are available from Python: `xbmc.getLocalizedString(n)` for n = 11-17 (Monday..Sunday), 41-47 (Mon..Sun), 21-32 (January..December), 51-62 (Jan..Dec). `$LOCALIZE[n]` is NOT expanded by `XBMC.GetInfoLabels`.
 - Decision: build time and date text in Python (deterministic 12h/24h, no comma problem). Use `System.Date(<single token>)` or `getLocalizedString` only to obtain localized names.
+
+## Task 8 milestone: alarm ring, dismiss, snooze on the device (2026-11-13) - PASS
+
+Setup: bootstrap alarm armed with the flag file `<addon_data>/bootstrap_alarm` (quiet ramp 5 -> 25 over 20 s), a 90 s test tone playing at volume 15 as "the user's music". Driven over HTTP JSON-RPC from the box (see the rules below).
+
+Cycle A (dismiss via `Addons.ExecuteAddon service.alarmclock ["dismiss"]`, i.e. the builtin `NotifyAll` path from a script):
+- The alarm rang at the armed minute; the tone stopped and the alarm played alone; volume was 5 at the first sample and ramped +1 per second to 25.
+- The notification toast "Alarm / Bootstrap alarm" was visible in a screenshot (Dialog notification works), with `default_alarm.wav` shown as playing.
+- Dismiss restored volume 15 immediately and resumed the tone at 4.5 s, exactly the position before the ring. Log: `restore: snapshot volume=15 ... resume_media=True`, `restore verify 0: wanted volume=15 got volume=15`.
+
+Cycle B (snooze via `JSONRPC.NotifyAll {"sender": "service.alarmclock", "message": "command", "data": {"cmd": "snooze"}}`):
+- The alarm stopped, volume went back to 15, nothing was resumed (`resume_media=False`), players empty afterwards.
+
+Findings made on the device, all fixed in commit `5d6e7dc`:
+- **`deactivatescreensaver` is not a Kodi builtin.** The Kodi 21 binary only has `activatescreensaver`, `resetscreensaver` and `wakeup`; the unknown builtin never raised. `wake_screen` now runs `WakeUp`.
+- **First version restored the volume AFTER resuming media and it stayed at the alarm's 25.** Cause not isolated; restoring volume and mute BEFORE the media resume (plus a read-back verification with up to 3 retries and INFO logging) fixed it on the device. The verify read matched on the first try in both cycles.
+- The builtin `NotifyAll(...)` sent from a script (`ipc.send_command`) is received by the service's `onNotification`, and `JSONRPC.NotifyAll` is parsed too (the tolerant `parse_notification` handles both).
+
+Not verified: video playback (the library on this box is empty), PVR/plugin items, the screensaver actually waking (the `WakeUp` builtin ran without an error), which thread Kodi delivers `onPlayBackEnded`/`onPlayBackError` on, `RealKodi.play_sfx`/`stop_sfx`, and the missing-custom-sound stale-event case.
+
+### INCIDENT and rules for driving this Kodi (read before any device test)
+On 2026-11-13 16:39:48 Kodi segfaulted in `JSONRPC::CTCPServer::Announce` (crash log `/storage/.kodi/temp/kodi_crashlog_20261113163948.log`). My probe scripts opened a new JSON-RPC TCP connection (port 9090) for every call and never closed it; a volume change broadcasts an announcement to every connected client, which hit the stale connections. systemd restarted Kodi within seconds and the user's TV session was lost.
+- **Never use the JSON-RPC TCP port (9090) for scripted tests.** Use HTTP JSON-RPC (`http://localhost:8080/jsonrpc`, Basic auth, `Connection: close`) from the box over SSH: HTTP has no persistent clients to announce to.
+- Check `Player.GetActivePlayers` first and never stop the user's playback without their explicit go-ahead; record the volume before and restore it afterwards (it was 77, not 100).
+- The service must never leave the bootstrap flag file behind: the bootstrap alarm would ring after every Kodi restart (the flag lives at `<addon_data>/bootstrap_alarm`; Task 11 removes the whole mechanism).
