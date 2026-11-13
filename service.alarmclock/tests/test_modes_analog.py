@@ -320,21 +320,61 @@ def test_apply_resets_the_remembered_rotations():
         assert len(w.ctl(name).named("setAnimations")) == 2
 
 
-def test_smooth_second_hand_glides_over_one_second():
+def test_smooth_second_hand_glides_to_the_angle_one_second_ahead():
     mode, w = make(analog_cfg(smooth_seconds=True))
-    mode.tick(at(3, 0, 0))
-    mode.tick(at(3, 0, 1))
+    mode.tick(at(0, 0, 0))
+    mode.tick(at(0, 0, 1))
     seconds = w.ctl("second").named("setAnimations")
-    assert seconds[0] == (anim(0.0, 0.0),)                       # nothing to glide from yet
-    assert seconds[1] == (anim(0.0, -6.0, 1000),)                # 0 -> 354 goes the short way, through 0
-    assert w.ctl("minute").named("setAnimations")[-1] == (anim(359.9, 359.9),)   # hands other than seconds jump
+    # 0:00:00.000 glides from 0 to the angle of 0:00:01 (6 degrees clockwise = Kodi 354, the short way is -6)
+    assert seconds[0] == (anim(0.0, -6.0, 1000),)
+    # the next tick continues from that end (354.0) towards the angle of 0:00:02 (Kodi 348)
+    assert seconds[1] == (anim(354.0, 348.0, 1000),)
+
+
+def test_after_a_smooth_tick_the_previous_end_is_the_rotation_at_now_plus_one_second():
+    mode, w = make(analog_cfg(smooth_seconds=True))
+    now = at(3, 7, 20, 400000)
+    mode.tick(now)
+    want = kodi_rotation(hand_angles(3, 7, 21.4, True)[2])
+    assert mode._last["second"] == pytest.approx(want)
+    (animation,) = w.ctl("second").named("setAnimations")[0]
+    assert "end=%.1f " % want in animation[0][1] or "end=%.1f " % (want - 360) in animation[0][1]
+
+
+def test_smooth_start_is_the_previous_end_not_the_clock_at_the_tick():
+    mode, w = make(analog_cfg(smooth_seconds=True))
+    mode.tick(at(3, 0, 10))
+    mode.tick(at(3, 0, 11, 250000))                        # late tick: start stays at the previous end
+    start = kodi_rotation(11 * 6)
+    end = kodi_rotation(hand_angles(3, 0, 12.25, True)[2])
+    assert w.ctl("second").named("setAnimations")[1] == (anim(start, end, 1000),)
+
+
+def test_smooth_tick_twice_in_the_same_instant_does_not_restart_the_glide():
+    mode, w = make(analog_cfg(smooth_seconds=True))
+    mode.tick(at(3, 0, 10))
+    mode.tick(at(3, 0, 10))
+    assert len(w.ctl("second").named("setAnimations")) == 1
 
 
 def test_smooth_glide_takes_the_shorter_way_round():
     mode, w = make(analog_cfg(smooth_seconds=True))
-    mode.tick(at(0, 59, 59, 666667))          # clockwise 358 deg -> kodi 2.0
-    mode.tick(at(1, 0, 1))                    # clockwise 6 deg   -> kodi 354.0
+    mode.tick(at(0, 59, 58, 666667))          # glides to 59.666667 s = clockwise 358 deg -> Kodi 2.0
+    mode.tick(at(1, 0, 0))                    # starts at 2.0, ends at clockwise 6 deg -> Kodi 354.0, via 0
     assert w.ctl("second").named("setAnimations")[-1] == (anim(2.0, -6.0, 1000),)
+
+
+def test_smooth_mode_leaves_hour_and_minute_hands_at_the_current_time():
+    mode, w = make(analog_cfg(smooth_seconds=True))
+    mode.tick(at(3, 0, 0))
+    mode.tick(at(3, 0, 1))
+    assert w.ctl("minute").named("setAnimations")[-1] == (anim(359.9, 359.9),)
+
+
+def test_smooth_without_show_seconds_has_no_second_hand():
+    mode, w = make(analog_cfg(smooth_seconds=True, show_seconds=False))
+    mode.tick(at(3, 0, 0))
+    assert w.ctl("second").named("setAnimations") == []
 
 
 def test_non_smooth_second_hand_never_glides():

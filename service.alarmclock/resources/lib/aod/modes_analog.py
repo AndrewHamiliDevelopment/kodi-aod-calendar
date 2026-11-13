@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import os
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable, Dict, Optional, Tuple
 
 from resources.lib import log
@@ -135,22 +135,37 @@ class AnalogMode:
                     lambda: self._window.getControl(ID_DATE).setVisible(bool(self._cfg.get("show_date"))))
 
     def tick(self, now: datetime) -> None:
+        show_seconds = bool(self._cfg.get("show_seconds"))
         smooth = bool(self._cfg.get("smooth_seconds"))
-        updates = plan_hand_updates(now, bool(self._cfg.get("show_seconds")), smooth, self._last)
+        glide = show_seconds and smooth
+        # A gliding second hand is planned separately (it targets now + 1 s), the others as usual.
+        updates = plan_hand_updates(now, show_seconds and not glide, smooth, self._last)
         for name, deg in updates.items():
-            previous = self._last.get(name)
-            if name == "second" and smooth and previous is not None:
-                animations = _animation(previous, _glide_end(previous, deg), GLIDE_MS)
-            else:
-                animations = _animation(deg, deg, 0)
-
-            def rotate(name=name, animations=animations):
-                self._window.getControl(_HAND_IDS[name]).setAnimations(animations)
-
-            if self._guard(name + " hand", rotate):
-                self._last[name] = deg
+            self._rotate(name, _animation(deg, deg, 0), deg)
+        if glide:
+            self._glide_second(now)
         if self._cfg.get("show_date"):
             self._tick_date(now)
+
+    def _rotate(self, name: str, animations, remember: float) -> None:
+        def rotate():
+            self._window.getControl(_HAND_IDS[name]).setAnimations(animations)
+
+        if self._guard(name + " hand", rotate):
+            self._last[name] = remember
+
+    def _glide_second(self, now: datetime) -> None:
+        """Glide the second hand from where the last glide ended to its angle one second from now."""
+        ahead = now + timedelta(seconds=GLIDE_MS / 1000.0)
+        target = kodi_rotation(hand_angles(ahead.hour, ahead.minute,
+                                           ahead.second + ahead.microsecond / 1e6, True)[2])
+        previous = self._last.get("second")
+        if previous is not None and _circular_diff(previous, target) < MIN_STEP_DEGREES:
+            return                                          # a repeated tick must not restart the glide
+        if previous is None:                                # first tick: start from the hand's current angle
+            previous = kodi_rotation(hand_angles(now.hour, now.minute,
+                                                 now.second + now.microsecond / 1e6, True)[2])
+        self._rotate("second", _animation(previous, _glide_end(previous, target), GLIDE_MS), target)
 
     def _tick_date(self, now: datetime) -> None:
         if self._names is None:

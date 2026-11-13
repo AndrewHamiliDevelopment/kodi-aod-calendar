@@ -83,7 +83,7 @@ def test_analog_layers_are_centred_1080_squares():
 def test_analog_date_label():
     c = by_id(9106)
     assert c.get("type") == "label"
-    assert [int(c.find(t).text) for t in ("left", "top", "width", "height")] == [0, 930, 1920, 80]
+    assert [int(c.find(t).text) for t in ("left", "top", "width", "height")] == [560, 650, 800, 70]
     assert c.find("align").text == "center"
     assert c.find("font").text == "font45"
     assert c.find("textcolor").text == "FFFFFFFF"
@@ -125,3 +125,14 @@ def test_solid_pngs():
         im = Image.open(MEDIA / name).convert("RGBA")
         assert im.size == (4, 4)
         assert im.tobytes() == bytes(rgb + (255,)) * 16
+
+
+def test_analog_date_label_is_clear_of_every_dial_mark():
+    label = by_id(9106)
+    dial = by_id(9101)
+    left, top, width, height = [int(label.find(t).text) for t in ("left", "top", "width", "height")]
+    left -= int(dial.find("left").text)                      # into the dial image's own coordinates
+    top -= int(dial.find("top").text)
+    for face in ("classic", "minimal", "bold"):
+        alpha = Image.open(MEDIA / "analog" / face / "dial.png").convert("RGBA").getchannel("A")
+        assert alpha.crop((left, top, left + width, top + height)).getbbox() is None, face

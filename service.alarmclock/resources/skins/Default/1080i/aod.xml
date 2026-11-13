@@ -62,10 +62,10 @@
           <aspectratio>keep</aspectratio>
         </control>
         <control type="label" id="9106">
-          <left>0</left>
-          <top>930</top>
-          <width>1920</width>
-          <height>80</height>
+          <left>560</left>
+          <top>650</top>
+          <width>800</width>
+          <height>70</height>
           <align>center</align>
           <aligny>center</aligny>
           <font>font45</font>
