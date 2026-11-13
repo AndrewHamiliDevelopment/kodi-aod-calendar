@@ -170,6 +170,21 @@ def test_burn_in_switched_back_on_shifts_again():
     assert c.tick().offset == policy.burn_in_offset(6 * 60)
 
 
+def test_current_offset_tracks_the_last_returned_offset():
+    p = Ports()
+    c = p.controller()
+    assert c.current_offset() == (0, 0)
+    first = c.tick().offset
+    assert c.current_offset() == first
+    p.clock.advance(1)
+    assert c.tick().offset is None
+    assert c.current_offset() == first
+    p.cfg["aod"]["common"]["burn_in_shift"] = False
+    c.reload()
+    assert c.tick().offset == (0, 0)
+    assert c.current_offset() == (0, 0)
+
+
 def test_config_is_cached_until_reload():
     p = Ports()
     c = p.controller()

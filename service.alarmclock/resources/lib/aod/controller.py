@@ -50,6 +50,7 @@ class AodController:
         self._cfg = self._fresh_config(None)
         self._last_minute: Optional[int] = None
         self._shifted = False  # the window is currently away from the origin
+        self._offset: Tuple[int, int] = (0, 0)  # the last offset handed out
         self._last_reset: Optional[datetime] = None
 
     def _fresh_config(self, previous: Optional[dict]) -> dict:
@@ -60,6 +61,10 @@ class AodController:
         except Exception as exc:
             log.warning("AOD config read failed: %r", exc)
         return previous if previous is not None else copy.deepcopy(config.DEFAULT_CONFIG)
+
+    def current_offset(self) -> Tuple[int, int]:
+        """The shift the window should be at now: the last offset returned by tick(), or (0, 0)."""
+        return self._offset
 
     def reload(self) -> None:
         self._cfg = self._fresh_config(self._cfg)
@@ -105,11 +110,13 @@ class AodController:
                 self._last_minute = minute
                 self._shifted = True
                 offset = policy.burn_in_offset(minute)
+                self._offset = offset
         else:
             self._last_minute = None
             if self._shifted:
                 self._shifted = False
                 offset = (0, 0)
+                self._offset = offset
 
         text = "AOD " + formats.format_time(now, "24h", True)[0]
         return TickResult(close=close, offset=offset, reset_screensaver=reset, ringing=ringing,

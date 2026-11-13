@@ -64,12 +64,22 @@ class AodWindow(xbmcgui.WindowXML):
         self._monitor: Optional[_AodMonitor] = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
-        self._closed = False
+        self._flag_cleared = False  # aod_open=False has been published
+        self._native_close_requested = False  # the native close() has been called
 
     # --- lifecycle -----------------------------------------------------------------
 
     def onInit(self):
-        if self._controller is not None:  # onInit can fire again; the shell is already running
+        if self._controller is not None:
+            # Kodi can run onInit again (window re-activated); the controls may have been rebuilt
+            # from the XML, so put the view and the current burn-in shift back. No new thread/monitor.
+            try:
+                self.apply_view()
+                x, y = self._controller.current_offset()
+                self.getControl(ID_ROOT).setPosition(x, y)
+                ipc.publish_aod_open(True)
+            except Exception:
+                log.error("AOD re-init failed: %s", traceback.format_exc())
             return
         try:
             addon = xbmcaddon.Addon()
@@ -90,16 +100,22 @@ class AodWindow(xbmcgui.WindowXML):
             log.error("AOD window failed to start: %s", traceback.format_exc())
             self.close()
 
-    def close(self):
-        """Idempotent: stop the tick thread, publish aod_open=False, close the native window."""
+    def _shutdown(self):
+        """Stop the tick thread and clear aod_open, once; never touches the native window."""
         self._stop.set()
-        if not self._closed:
-            self._closed = True
+        if not self._flag_cleared:
+            self._flag_cleared = True
             try:
                 ipc.publish_aod_open(False)
             except Exception:
                 log.error("cannot clear aod_open: %s", traceback.format_exc())
-        super().close()
+
+    def close(self):
+        """User, tick-thread or notification close: shut down, then close the native window once."""
+        self._shutdown()
+        if not self._native_close_requested:
+            self._native_close_requested = True
+            super().close()
 
     def onAction(self, action):
         try:
@@ -153,12 +169,11 @@ class AodWindow(xbmcgui.WindowXML):
 
 def run_aod(auto_opened: bool = False) -> None:
     addon_path = xbmcaddon.Addon().getAddonInfo("path")
-    win = AodWindow("aod.xml", addon_path, "Default", "1080i", auto_opened=auto_opened)
+    # Positional arguments only (the shape verified on the device); the flag is set before doModal.
+    win = AodWindow("aod.xml", addon_path, "Default", "1080i")
+    win._auto_opened = auto_opened
     try:
         win.doModal()
     finally:
-        try:
-            win.close()  # makes sure the flag is cleared and the thread stops, even after a crash
-        except Exception:
-            log.error("AOD window cleanup failed: %s", traceback.format_exc())
+        win._shutdown()  # clears the flag on every exit path; the native window is already gone
         del win
