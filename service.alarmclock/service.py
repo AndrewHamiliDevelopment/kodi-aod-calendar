@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -50,6 +50,27 @@ class Services:
     sounds: Sounds
     engine: AlarmEngine
     playback: Playback
+    ui: Optional[UiPort] = None
+    notified_error: Optional[str] = field(default=None, repr=False)  # the last config problem shown
+
+    def _notify(self, message: str) -> None:
+        try:
+            if self.ui is not None:
+                self.ui.notify(message)
+        except Exception:
+            log.error("cannot show the notice %r: %s", message, traceback.format_exc())
+
+    def _notice_config_problem(self) -> None:
+        """Tell the user once per distinct problem; a good file adopted later re-arms the notice."""
+        try:
+            error = self.store.last_error
+            if error is None:
+                self.notified_error = None
+            elif error != self.notified_error:
+                self.notified_error = error
+                self._notify("config.json changed but is invalid: keeping the last good settings")
+        except Exception:
+            log.error("config notice failed: %s", traceback.format_exc())
 
     def poll(self) -> None:
         """Once per second: pick up hand edits of config.json, then tick the engine.
@@ -63,6 +84,7 @@ class Services:
                 log.info("config reloaded: %d alarms", len(self.store.get()["alarms"]))
         except Exception:
             log.error("config reload failed: %s", traceback.format_exc())
+        self._notice_config_problem()
         try:
             self.engine.tick()
         except Exception:
@@ -73,6 +95,7 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
           ui: Optional[UiPort] = None) -> Services:
     store = ConfigStore(os.path.join(data_dir, "config.json"))
     store.load()
+    ui = ui if ui is not None else KodiUi()
     sounds = Sounds(data_dir, DEFAULT_SOUND_PATH)
     playback = Playback(kodi_port)
 
@@ -91,14 +114,19 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
     engine = AlarmEngine(
         get_config=store.get,
         playback=playback,
-        ui=ui if ui is not None else KodiUi(),
+        ui=ui,
         resolve_sound=sounds.resolve,
         default_sound_path=DEFAULT_SOUND_PATH,
         last_tick_store=FileTickStore(os.path.join(data_dir, "state.json")),
         on_one_shot_done=disable_one_shot,
         now=now,
     )
-    return Services(store=store, sounds=sounds, engine=engine, playback=playback)
+    services = Services(store=store, sounds=sounds, engine=engine, playback=playback, ui=ui)
+    if store.last_error is not None:  # the file was already invalid at startup
+        services.notified_error = store.last_error
+        services._notify("config.json is invalid: using the last saved copy" if store.using_last_good
+                         else "config.json is invalid: no alarms are active")
+    return services
 
 
 def handle_notification(engine, sender: str, method: str, data) -> None:

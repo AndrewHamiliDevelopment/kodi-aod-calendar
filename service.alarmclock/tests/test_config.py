@@ -770,3 +770,151 @@ def test_read_config_missing_file_writes_nothing(tmp_path):
 
 def test_read_config_directory_path_is_a_read_error(tmp_path):
     assert read_config(str(tmp_path)) == DEFAULT_CONFIG
+
+
+# --- last-good copy and fallback (Task 11b) ----------------------------------------------
+
+def last_good_path(tmp_path):
+    return tmp_path / "config.json.last_good"
+
+
+def read_last_good(tmp_path):
+    return json.loads(last_good_path(tmp_path).read_text())
+
+
+def test_last_good_written_after_loading_an_existing_valid_file(tmp_path):
+    path = tmp_path / "config.json"
+    cfg = cfg_with_alarm()
+    path.write_text(json.dumps(cfg))
+    s = ConfigStore(str(path))
+    got = s.load()
+    assert read_last_good(tmp_path) == got and not s.using_last_good
+
+
+def test_last_good_written_after_update(tmp_path):
+    s = loaded_store(tmp_path)
+    out = s.update(add_alarm)
+    assert read_last_good(tmp_path) == out
+
+
+def test_last_good_written_after_a_changed_reload(tmp_path):
+    s = loaded_store(tmp_path)
+    cfg = s.get()
+    cfg["aod"]["mode"] = "analog"
+    write_cfg(tmp_path / "config.json", cfg)
+    assert s.reload_if_changed() is True
+    assert read_last_good(tmp_path)["aod"]["mode"] == "analog"
+
+
+def test_last_good_not_rewritten_when_unchanged(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg_with_alarm()))
+    ConfigStore(str(path)).load()
+    st = os.stat(last_good_path(tmp_path))
+    writes = []
+    real = config_mod.atomic_write_json
+    monkeypatch.setattr(config_mod, "atomic_write_json", lambda p, d: writes.append(p) or real(p, d))
+    ConfigStore(str(path)).load()  # a normal reboot on the same file
+    assert writes == [] and os.stat(last_good_path(tmp_path)).st_mtime_ns == st.st_mtime_ns
+
+
+def test_last_good_write_failure_does_not_raise(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg_with_alarm()))
+    real = config_mod.atomic_write_json
+
+    def failing(p, data):
+        if p.endswith(".last_good"):
+            raise OSError("read-only")
+        real(p, data)
+
+    monkeypatch.setattr(config_mod, "atomic_write_json", failing)
+    warnings = []
+    monkeypatch.setattr(config_mod.log, "warning", lambda msg, *a: warnings.append(msg % a))
+    s = ConfigStore(str(path))
+    assert len(s.load()["alarms"]) == 1
+    assert len(s.update(add_alarm)["alarms"]) == 2
+    assert warnings and "read-only" in warnings[0]
+
+
+def test_invalid_main_with_valid_last_good_adopts_the_copy(tmp_path):
+    path = tmp_path / "config.json"
+    good = validate(cfg_with_alarm())
+    last_good_path(tmp_path).write_text(json.dumps(good))
+    path.write_text("{not json")
+    s = ConfigStore(str(path))
+    assert s.revision == 0
+    got = s.load()
+    assert got == good and s.get() == good and s.using_last_good is True
+    assert s.last_error and s.revision == 1
+    assert path.read_text() == "{not json" and not (tmp_path / "config.json.corrupt").exists()
+
+
+@pytest.mark.parametrize("last_good_text", [None, "{also broken", json.dumps({"version": 9})])
+def test_invalid_main_without_usable_last_good_gives_defaults(tmp_path, last_good_text):
+    path = tmp_path / "config.json"
+    path.write_text("{not json")
+    if last_good_text is not None:
+        last_good_path(tmp_path).write_text(last_good_text)
+    s = ConfigStore(str(path))
+    assert s.load() == DEFAULT_CONFIG
+    assert s.using_last_good is False and s.last_error
+    assert path.read_text() == "{not json"
+    if last_good_text is not None:
+        assert last_good_path(tmp_path).read_text() == last_good_text
+
+
+def test_update_after_last_good_boot_backs_up_broken_text_and_clears_flag(tmp_path):
+    path = tmp_path / "config.json"
+    last_good_path(tmp_path).write_text(json.dumps(validate(cfg_with_alarm())))
+    path.write_text("{not json")
+    s = ConfigStore(str(path))
+    s.load()
+    out = s.update(add_alarm)
+    assert len(out["alarms"]) == 2
+    assert (tmp_path / "config.json.corrupt").read_text() == "{not json"
+    assert len(json.loads(path.read_text())["alarms"]) == 2
+    assert s.using_last_good is False and s.last_error is None
+    assert len(read_last_good(tmp_path)["alarms"]) == 2
+
+
+def test_good_reload_after_last_good_boot_clears_flag(tmp_path):
+    path = tmp_path / "config.json"
+    last_good_path(tmp_path).write_text(json.dumps(validate(cfg_with_alarm())))
+    path.write_text("{not json")
+    s = ConfigStore(str(path))
+    s.load()
+    fixed = s.get()
+    fixed["aod"]["mode"] = "analog"
+    write_cfg(path, fixed)
+    assert s.reload_if_changed() is True
+    assert s.using_last_good is False and s.last_error is None
+
+
+def test_reload_to_content_identical_to_last_good_still_clears_flag(tmp_path):
+    path = tmp_path / "config.json"
+    good = validate(cfg_with_alarm())
+    last_good_path(tmp_path).write_text(json.dumps(good))
+    path.write_text("{not json")
+    s = ConfigStore(str(path))
+    s.load()
+    write_cfg(path, good)
+    assert s.reload_if_changed() is False
+    assert s.using_last_good is False and s.last_error is None
+
+
+def test_bad_file_while_running_keeps_config_and_last_good(tmp_path):
+    s = loaded_store(tmp_path)
+    s.update(add_alarm)
+    before = last_good_path(tmp_path).read_text()
+    path = tmp_path / "config.json"
+    path.write_text("{not json")
+    bump_mtime(path)
+    assert s.reload_if_changed() is False
+    assert len(s.get()["alarms"]) == 1 and s.using_last_good is False and s.last_error
+    assert last_good_path(tmp_path).read_text() == before
+
+
+def test_using_last_good_is_false_by_default(tmp_path):
+    assert ConfigStore(str(tmp_path / "config.json")).using_last_good is False
+    assert loaded_store(tmp_path).using_last_good is False

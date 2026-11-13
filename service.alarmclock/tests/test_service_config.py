@@ -333,3 +333,100 @@ def test_run_logs_startup_failure_and_reraises(monkeypatch, tmp_path, logged):
         service.run()
     assert any(level == xbmc.LOGERROR and "cannot start" in m for level, m in logged)
     assert (xbmc.LOGINFO, "[service.alarmclock] service stopped") in logged
+
+
+# --- invalid config.json notices and last-good fallback (Task 11b) -----------------------------
+
+STARTUP_LAST_GOOD = "config.json is invalid: using the last saved copy"
+STARTUP_NO_ALARMS = "config.json is invalid: no alarms are active"
+CHANGED_INVALID = "config.json changed but is invalid: keeping the last good settings"
+
+
+def notices(ui):
+    return [c[1] for c in ui.calls if c[0] == "notify"]
+
+
+def write_text_config(directory, text) -> None:
+    path = os.path.join(str(directory), "config.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    stat = os.stat(path)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+
+
+def test_corrupt_boot_with_last_good_notifies_once_and_rings_the_saved_alarm(tmp_path):
+    (tmp_path / "config.json.last_good").write_text(
+        json.dumps(make_cfg([make_alarm(days=EVERY_DAY)])))
+    (tmp_path / "config.json").write_text("{oops")
+    clock, ui, kodi = clock_at(6, 0, 0), FakeUi(), FakeKodi()
+    svc = service.build(str(tmp_path), kodi, now=clock, ui=ui)
+    assert notices(ui) == [STARTUP_LAST_GOOD]
+    ring(svc, clock)
+    svc.poll()
+    assert notices(ui) == [STARTUP_LAST_GOOD]
+    assert kodi.now_playing["file"].endswith("default_alarm.wav")
+
+
+def test_corrupt_boot_without_last_good_notifies_and_rings_nothing(tmp_path):
+    (tmp_path / "config.json").write_text("{oops")
+    clock, ui = clock_at(6, 0, 0), FakeUi()
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock, ui=ui)
+    assert notices(ui) == [STARTUP_NO_ALARMS]
+    clock.set(6, 30, 0)
+    svc.poll()
+    assert svc.engine.status()["state"] == "idle" and notices(ui) == [STARTUP_NO_ALARMS]
+
+
+def test_valid_boot_does_not_notify(tmp_path):
+    ui = FakeUi()
+    build_with_alarm(tmp_path, ui=ui)
+    assert notices(ui) == []
+
+
+def test_typo_while_running_notifies_once_and_a_distinct_typo_notifies_again(tmp_path):
+    ui = FakeUi()
+    svc = build_with_alarm(tmp_path, ui=ui)
+    write_text_config(tmp_path, "{oops")
+    for _ in range(3):
+        svc.poll()
+    assert notices(ui) == [CHANGED_INVALID]
+    write_text_config(tmp_path, "[]")
+    for _ in range(3):
+        svc.poll()
+    assert notices(ui) == [CHANGED_INVALID, CHANGED_INVALID]
+
+
+def test_fixing_the_file_resets_the_notice_memory(tmp_path):
+    ui = FakeUi()
+    svc = build_with_alarm(tmp_path, ui=ui)
+    write_text_config(tmp_path, "{oops")
+    svc.poll()
+    write_config(tmp_path, [make_alarm(days=EVERY_DAY, time="07:00")])
+    svc.poll()
+    assert svc.store.last_error is None
+    write_text_config(tmp_path, "{oops")
+    svc.poll()
+    assert notices(ui) == [CHANGED_INVALID, CHANGED_INVALID]
+
+
+def test_the_same_error_as_at_startup_is_not_notified_again_by_poll(tmp_path):
+    (tmp_path / "config.json").write_text("{oops")
+    ui = FakeUi()
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0), ui=ui)
+    svc.poll()
+    svc.poll()
+    assert notices(ui) == [STARTUP_NO_ALARMS]
+
+
+def test_failing_notify_never_raises_out_of_build_or_poll(tmp_path):
+    class BrokenUi(FakeUi):
+        def notify(self, message):
+            raise RuntimeError("ui gone")
+
+    (tmp_path / "config.json").write_text("{oops")
+    clock, ui = clock_at(6, 0, 0), BrokenUi()
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock, ui=ui)
+    write_text_config(tmp_path, "[]")
+    svc.poll()
+    svc.poll()
+    assert svc.engine.status()["state"] == "idle"

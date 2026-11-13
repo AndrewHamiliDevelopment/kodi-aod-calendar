@@ -394,6 +394,14 @@ class ConfigStore:
         self._revision = 0
         self._last_error: Optional[str] = None
         self._sig: Optional[Tuple[int, int, int]] = None
+        self._using_last_good = False
+        self._last_good_path = path + ".last_good"
+        self._last_good_saved: Optional[Dict[str, Any]] = None  # what <path>.last_good is known to hold
+
+    @property
+    def using_last_good(self) -> bool:
+        """True while the in-memory config came from <path>.last_good because the main file is invalid."""
+        return self._using_last_good
 
     @property
     def revision(self) -> int:
@@ -414,12 +422,35 @@ class ConfigStore:
         self._cfg = cfg
         self._revision += 1
 
+    def _save_last_good(self, cfg: Dict[str, Any]) -> None:
+        """Keep a copy of the config just adopted; skipped when it is already there. Never raises."""
+        if self._last_good_saved == cfg:
+            return
+        try:
+            with open(self._last_good_path, "r", encoding="utf-8") as fh:
+                on_disk = json.load(fh)
+        except Exception:
+            on_disk = None
+        if on_disk != cfg:
+            try:
+                atomic_write_json(self._last_good_path, cfg)
+            except Exception as exc:
+                log.warning("cannot save %s: %r", self._last_good_path, exc)
+                return
+        self._last_good_saved = copy.deepcopy(cfg)
+
     def load(self) -> Dict[str, Any]:
-        """Initial load. A missing file gets the defaults written; an invalid one is left untouched."""
+        """Initial load. A missing file gets the defaults written; an invalid one is left untouched.
+
+        An invalid main file falls back to <path>.last_good when that is usable, else to the defaults.
+        """
         with self._lock:
             self._sig = self._signature()
+            self._using_last_good = False
+            existed = True
             try:
                 if self._sig is None and not os.path.lexists(self._path):
+                    existed = False
                     cfg = copy.deepcopy(DEFAULT_CONFIG)
                     atomic_write_json(self._path, cfg)
                     self._sig = self._signature()
@@ -428,10 +459,19 @@ class ConfigStore:
                 self._last_error = None
             except Exception as exc:
                 self._last_error = str(exc)
-                log.error("config %s not usable, running on defaults and leaving the file alone: %s",
-                          self._path, exc)
-                cfg = copy.deepcopy(DEFAULT_CONFIG)
+                try:
+                    cfg = _load_validated(self._last_good_path)
+                    self._using_last_good = True
+                    self._last_good_saved = copy.deepcopy(cfg)
+                    log.error("config %s not usable, running on %s and leaving the file alone: %s",
+                              self._path, self._last_good_path, exc)
+                except Exception:
+                    log.error("config %s not usable, running on defaults and leaving the file alone: %s",
+                              self._path, exc)
+                    cfg = copy.deepcopy(DEFAULT_CONFIG)
             self._adopt(cfg)
+            if existed and self._last_error is None:
+                self._save_last_good(cfg)
             return copy.deepcopy(cfg)
 
     def get(self) -> Dict[str, Any]:
@@ -449,7 +489,9 @@ class ConfigStore:
             atomic_write_json(self._path, new)
             self._sig = self._signature()
             self._last_error = None
+            self._using_last_good = False
             self._adopt(new)
+            self._save_last_good(new)
             return copy.deepcopy(new)
 
     def reload_if_changed(self) -> bool:
@@ -466,7 +508,9 @@ class ConfigStore:
                 log.warning("config %s changed but is invalid, keeping the last good config: %s", self._path, exc)
                 return False
             self._last_error = None
+            self._using_last_good = False
             if new == self._cfg:
                 return False
             self._adopt(new)
+            self._save_last_good(new)
             return True
