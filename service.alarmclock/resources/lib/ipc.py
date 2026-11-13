@@ -37,8 +37,9 @@ def notify_config_changed() -> None:
     xbmc.executebuiltin("NotifyAll(%s,config_changed)" % ADDON_ID)
 
 
-def open_aod() -> None:
-    xbmc.executebuiltin("RunScript(%s,aod)" % ADDON_ID)
+def open_aod(auto: bool = False) -> None:
+    """Launch the AOD window script; `auto` tells it the service opened it by itself (it may yield)."""
+    xbmc.executebuiltin("RunScript(%s,aod,auto)" % ADDON_ID if auto else "RunScript(%s,aod)" % ADDON_ID)
 
 
 def _loads_capped(data):

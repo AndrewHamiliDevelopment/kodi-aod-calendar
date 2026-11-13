@@ -70,6 +70,16 @@ def test_open_aod(recorded):
     assert recorded == ["RunScript(service.alarmclock,aod)"]
 
 
+def test_open_aod_auto(recorded):
+    ipc.open_aod(auto=True)
+    assert recorded == ["RunScript(service.alarmclock,aod,auto)"]
+
+
+def test_open_aod_not_auto_is_the_plain_command(recorded):
+    ipc.open_aod(auto=False)
+    assert recorded == ["RunScript(service.alarmclock,aod)"]
+
+
 # --- parse_notification --------------------------------------------------------------
 
 def test_parse_notification():

@@ -89,9 +89,157 @@ def test_default_main_forwards_ipc_commands(monkeypatch, cmd):
     assert sent == [cmd]
 
 
-@pytest.mark.parametrize("argv", [["default.py"], ["default.py", "aod"], ["default.py", "bogus"]])
-def test_default_main_ignores_other_arguments(monkeypatch, argv):
+@pytest.fixture
+def launched(monkeypatch):
+    from resources.lib.aod import window
+    calls = []
+    monkeypatch.setattr(window, "run_aod", lambda auto_opened=False: calls.append(auto_opened))
+    return calls
+
+
+@pytest.mark.parametrize("argv,auto", [(["default.py"], False), (["default.py", "aod"], False),
+                                       (["default.py", "aod", "auto"], True)])
+def test_default_main_launches_the_window(monkeypatch, launched, argv, auto):
     sent = []
     monkeypatch.setattr(ipc, "send_command", sent.append)
     default.main(argv)
+    assert launched == [auto]
     assert sent == []
+
+
+@pytest.mark.parametrize("cmd", ipc.COMMANDS)
+def test_default_main_commands_do_not_launch_the_window(monkeypatch, launched, cmd):
+    monkeypatch.setattr(ipc, "send_command", lambda c: None)
+    default.main(["default.py", cmd])
+    assert launched == []
+
+
+def test_default_main_ignores_unknown_arguments(monkeypatch, launched):
+    sent = []
+    monkeypatch.setattr(ipc, "send_command", sent.append)
+    default.main(["default.py", "bogus"])
+    assert sent == [] and launched == []
+
+
+def test_default_main_survives_a_failing_window(monkeypatch):
+    from resources.lib.aod import window
+
+    def boom(auto_opened=False):
+        raise RuntimeError("no window")
+
+    monkeypatch.setattr(window, "run_aod", boom)
+    default.main(["default.py", "aod"])  # logged, never raised
+
+
+class SpyOpener:
+    def __init__(self, log, fail=False):
+        self.log = log
+        self.fail = fail
+
+    def tick(self):
+        self.log.append("auto_open")
+        if self.fail:
+            raise RuntimeError("opener broke")
+        return False
+
+
+class SpyEngine:
+    def __init__(self, log):
+        self.log = log
+
+    def tick(self):
+        self.log.append("engine")
+
+
+def make_services(tmp_path, opener):
+    return service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi(),
+                         auto_opener=opener)
+
+
+def test_poll_ticks_the_auto_opener_after_the_engine(tmp_path):
+    log = []
+    services = make_services(tmp_path, SpyOpener(log))
+    services.engine = SpyEngine(log)
+    services.poll()
+    assert log == ["engine", "auto_open"]
+
+
+def test_poll_survives_a_raising_auto_opener(tmp_path):
+    log = []
+    services = make_services(tmp_path, SpyOpener(log, fail=True))
+    services.engine = SpyEngine(log)
+    services.poll()
+    services.poll()
+    assert log == ["engine", "auto_open", "engine", "auto_open"]
+
+
+def test_poll_auto_opener_runs_even_if_the_engine_fails(tmp_path):
+    log = []
+    services = make_services(tmp_path, SpyOpener(log))
+
+    class BrokenEngine:
+        def tick(self):
+            raise RuntimeError("engine broke")
+
+    services.engine = BrokenEngine()
+    services.poll()
+    assert log == ["auto_open"]
+
+
+def test_build_makes_a_default_auto_opener(tmp_path):
+    services = service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi())
+    assert services.auto_opener is not None
+    assert services.auto_opener.tick() is False  # Kodistubs reports setting 0: never opens
+
+
+def test_default_auto_opener_reads_the_setting_fresh_each_time(monkeypatch):
+    import xbmcaddon
+    created = []
+    values = iter([0, 7])
+
+    class FreshAddon:
+        def __init__(self):
+            created.append(self)
+
+        def getSettingInt(self, key):
+            assert key == "auto_open_idle_minutes"
+            return next(values)
+
+    monkeypatch.setattr(xbmcaddon, "Addon", FreshAddon)
+    assert service.read_auto_open_minutes() == 0
+    assert service.read_auto_open_minutes() == 7
+    assert len(created) == 2
+
+
+def test_run_clears_a_stale_aod_open_flag_before_the_loop(monkeypatch, tmp_path):
+    import xbmc
+    import xbmcaddon
+    import xbmcvfs
+    events = []
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    monkeypatch.setattr(ipc, "publish_aod_open", lambda is_open: events.append(("aod_open", is_open)))
+
+    class OneShotMonitor:
+        def __init__(self, engine):
+            pass
+
+        def waitForAbort(self, t):
+            events.append(("wait",))
+            return len(events) > 3
+
+    class NoopServices:
+        class store:
+            @staticmethod
+            def get():
+                return {"alarms": []}
+
+        engine = None
+
+        def poll(self):
+            events.append(("poll",))
+
+    monkeypatch.setattr(service, "build", lambda data_dir: NoopServices())
+    monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
+    service.run()
+    assert events[0] == ("aod_open", False)
+    assert ("poll",) in events

@@ -1,0 +1,281 @@
+"""AodController: pure tick decisions for the AOD window."""
+from __future__ import annotations
+
+import copy
+from datetime import timedelta
+
+import pytest
+
+from resources.lib import config
+from resources.lib.aod import policy
+from resources.lib.aod.controller import AodController, TickResult, view_textures
+from tests.helpers import T
+
+
+class Clock:
+    def __init__(self, value=T(2026, 11, 16, 6, 0, 0)):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value = self.value + timedelta(seconds=seconds)
+
+
+class Ports:
+    """Recording fakes: the controller may call ONLY is_playing and read_ringing."""
+
+    def __init__(self, playing=False, ringing=False, cfg=None):
+        self.playing = playing
+        self.ringing = ringing
+        self.cfg = cfg if cfg is not None else copy.deepcopy(config.DEFAULT_CONFIG)
+        self.calls = []
+        self.clock = Clock()
+        self.config_error = None
+
+    def is_playing(self):
+        self.calls.append("is_playing")
+        return self.playing
+
+    def read_ringing(self):
+        self.calls.append("read_ringing")
+        return {"alarm_id": "a1"} if self.ringing else None
+
+    def read_config(self):
+        self.calls.append("read_config")
+        if self.config_error is not None:
+            raise self.config_error
+        return copy.deepcopy(self.cfg)
+
+    def controller(self, auto_opened=False):
+        return AodController(auto_opened=auto_opened, is_playing=self.is_playing,
+                             read_ringing=self.read_ringing, read_config=self.read_config,
+                             now=self.clock)
+
+
+def test_tick_result_is_frozen():
+    r = TickResult(False, None, False, False, "x")
+    with pytest.raises(Exception):
+        r.close = True  # type: ignore[misc]
+
+
+def test_auto_opened_closes_when_playback_starts():
+    p = Ports(playing=False)
+    c = p.controller(auto_opened=True)
+    assert c.tick().close is False
+    p.playing = True
+    assert c.tick().close is True
+
+
+def test_manually_opened_never_closes_on_playback():
+    p = Ports(playing=True)
+    assert p.controller(auto_opened=False).tick().close is False
+
+
+def test_yield_disabled_never_closes():
+    p = Ports(playing=True)
+    p.cfg["playback"]["yield_aod_to_playback"] = False
+    assert p.controller(auto_opened=True).tick().close is False
+
+
+def test_never_closes_while_ringing():
+    p = Ports(playing=True, ringing=True)
+    assert p.controller(auto_opened=True).tick().close is False
+
+
+def test_reset_screensaver_first_tick_then_every_20_seconds():
+    p = Ports()
+    c = p.controller()
+    assert c.tick().reset_screensaver is True
+    p.clock.advance(1)
+    assert c.tick().reset_screensaver is False
+    p.clock.advance(18)  # 19 s since the last True
+    assert c.tick().reset_screensaver is False
+    p.clock.advance(1)  # 20 s
+    assert c.tick().reset_screensaver is True
+    p.clock.advance(5)
+    assert c.tick().reset_screensaver is False
+
+
+def test_reset_screensaver_never_while_playing_without_ringing():
+    p = Ports(playing=True)
+    c = p.controller()
+    for _ in range(3):
+        assert c.tick().reset_screensaver is False
+        p.clock.advance(30)
+
+
+def test_reset_screensaver_true_again_while_ringing():
+    p = Ports(playing=True)
+    c = p.controller()
+    assert c.tick().reset_screensaver is False
+    p.ringing = True
+    p.clock.advance(1)
+    r = c.tick()
+    assert r.reset_screensaver is True
+    assert r.ringing is True
+
+
+def test_reset_screensaver_survives_a_clock_step_back():
+    p = Ports()
+    c = p.controller()
+    assert c.tick().reset_screensaver is True
+    p.clock.advance(-3600)
+    assert c.tick().reset_screensaver is True
+
+
+def test_offset_only_when_the_minute_changes():
+    p = Ports()
+    c = p.controller()
+    first = c.tick()
+    assert first.offset == policy.burn_in_offset(6 * 60)
+    p.clock.advance(30)
+    assert c.tick().offset is None
+    p.clock.advance(30)  # 06:01:00
+    assert c.tick().offset == policy.burn_in_offset(6 * 60 + 1)
+    p.clock.advance(1)
+    assert c.tick().offset is None
+
+
+def test_offset_none_when_burn_in_is_off_from_the_start():
+    p = Ports()
+    p.cfg["aod"]["common"]["burn_in_shift"] = False
+    c = p.controller()
+    assert c.tick().offset is None
+    p.clock.advance(60)
+    assert c.tick().offset is None
+
+
+def test_burn_in_switched_off_returns_to_origin_once():
+    p = Ports()
+    c = p.controller()
+    assert c.tick().offset is not None
+    p.cfg["aod"]["common"]["burn_in_shift"] = False
+    c.reload()
+    assert c.tick().offset == (0, 0)
+    p.clock.advance(60)
+    assert c.tick().offset is None
+
+
+def test_burn_in_switched_back_on_shifts_again():
+    p = Ports()
+    c = p.controller()
+    c.tick()
+    p.cfg["aod"]["common"]["burn_in_shift"] = False
+    c.reload()
+    c.tick()
+    p.cfg["aod"]["common"]["burn_in_shift"] = True
+    c.reload()
+    assert c.tick().offset == policy.burn_in_offset(6 * 60)
+
+
+def test_config_is_cached_until_reload():
+    p = Ports()
+    c = p.controller()
+    c.tick()
+    c.tick()
+    assert p.calls.count("read_config") == 1
+    c.reload()
+    assert p.calls.count("read_config") == 2
+
+
+def test_reload_picks_up_new_dim_and_background():
+    p = Ports()
+    c = p.controller()
+    assert c.view() == {"background": {"type": "solid", "value": "#000000"}, "dim_level": 0.6}
+    p.cfg["aod"]["common"]["dim_level"] = 0.25
+    p.cfg["aod"]["common"]["background"] = {"type": "solid", "value": "#112233"}
+    c.reload()
+    assert c.view() == {"background": {"type": "solid", "value": "#112233"}, "dim_level": 0.25}
+
+
+def test_reload_survives_a_failing_read_and_keeps_the_previous_config():
+    p = Ports()
+    p.cfg["aod"]["common"]["dim_level"] = 0.3
+    c = p.controller()
+    p.config_error = RuntimeError("disk gone")
+    c.reload()  # must not raise
+    assert c.view()["dim_level"] == 0.3
+    c.tick()
+
+
+def test_failing_first_read_falls_back_to_defaults():
+    p = Ports()
+    p.config_error = RuntimeError("disk gone")
+    c = p.controller()
+    assert c.view()["dim_level"] == config.DEFAULT_CONFIG["aod"]["common"]["dim_level"]
+    assert c.tick().close is False
+
+
+def test_malformed_config_dict_does_not_crash():
+    p = Ports(cfg={"aod": "nope", "playback": None})
+    c = p.controller(auto_opened=True)
+    p.playing = True
+    assert c.tick().close is True  # yield_aod_to_playback falls back to its default (True)
+    assert c.view()["dim_level"] == 0.6
+
+
+def test_view_shape():
+    v = Ports().controller().view()
+    assert set(v) == {"background", "dim_level"}
+    assert isinstance(v["dim_level"], float)
+    assert set(v["background"]) == {"type", "value"}
+
+
+def test_controller_calls_only_is_playing_and_read_ringing():
+    p = Ports(playing=True, ringing=True)
+    c = p.controller(auto_opened=True)
+    c.tick()
+    c.tick()
+    assert set(p.calls) <= {"is_playing", "read_ringing", "read_config"}
+    assert p.calls.count("is_playing") == 2 and p.calls.count("read_ringing") == 2
+
+
+def test_placeholder_text_format():
+    p = Ports()
+    p.clock.value = T(2026, 11, 16, 6, 5, 9)
+    assert p.controller().tick().placeholder_text == "AOD 06:05:09"  # the spec uses the seconds format
+
+
+def test_ringing_flag_follows_the_ringing_property():
+    p = Ports()
+    c = p.controller()
+    assert c.tick().ringing is False
+    p.ringing = True
+    assert c.tick().ringing is True
+
+
+# --- view_textures: what the window feeds to setImage / setColorDiffuse ------------------
+
+MEDIA = "/addon/resources/media"
+
+
+def test_view_textures_solid_background_and_dim():
+    t = view_textures({"background": {"type": "solid", "value": "#1A2B3C"}, "dim_level": 0.6}, MEDIA)
+    assert t["background_image"].replace("\\", "/") == MEDIA + "/white.png"
+    assert t["background_color"] == "FF1A2B3C"
+    assert t["dim_image"].replace("\\", "/") == MEDIA + "/black.png"
+    assert t["dim_color"] == "99000000"  # round(0.6 * 255) = 153 = 0x99
+
+
+@pytest.mark.parametrize("level,expected", [(0.0, "00000000"), (1.0, "FF000000"), (0.5, "80000000")])
+def test_view_textures_dim_levels(level, expected):
+    t = view_textures({"background": {"type": "solid", "value": "#000000"}, "dim_level": level}, MEDIA)
+    assert t["dim_color"] == expected
+
+
+def test_view_textures_image_background_uses_resolver():
+    view = {"background": {"type": "image", "value": "m1"}, "dim_level": 0.0}
+    t = view_textures(view, MEDIA, resolve_media=lambda mid: "/data/media/" + mid + ".jpg")
+    assert t["background_image"] == "/data/media/m1.jpg"
+    assert t["background_color"] == "FFFFFFFF"
+
+
+def test_view_textures_unresolvable_image_falls_back_to_black():
+    view = {"background": {"type": "image", "value": "m1"}, "dim_level": 0.0}
+    t = view_textures(view, MEDIA)
+    assert t["background_image"].replace("\\", "/") == MEDIA + "/white.png"
+    assert t["background_color"] == "FF000000"
+    t = view_textures(view, MEDIA, resolve_media=lambda mid: None)
+    assert t["background_color"] == "FF000000"

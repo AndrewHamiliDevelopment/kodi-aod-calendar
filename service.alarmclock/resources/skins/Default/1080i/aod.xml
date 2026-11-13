@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<window>
+  <controls>
+    <control type="group" id="9000">
+      <left>0</left>
+      <top>0</top>
+      <width>1920</width>
+      <height>1080</height>
+      <control type="image" id="9001">
+        <left>-16</left>
+        <top>-16</top>
+        <width>1952</width>
+        <height>1112</height>
+        <aspectratio>scale</aspectratio>
+      </control>
+      <control type="label" id="9002">
+        <left>0</left>
+        <top>440</top>
+        <width>1920</width>
+        <height>200</height>
+        <align>center</align>
+        <aligny>center</aligny>
+        <textcolor>FFFFFFFF</textcolor>
+        <label></label>
+      </control>
+      <control type="image" id="9004">
+        <left>-16</left>
+        <top>-16</top>
+        <width>1952</width>
+        <height>1112</height>
+        <aspectratio>scale</aspectratio>
+      </control>
+      <control type="group" id="9003">
+        <visible>String.IsEqual(Window.Property(ringing),true)</visible>
+        <control type="label">
+          <left>0</left>
+          <top>140</top>
+          <width>1920</width>
+          <height>120</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <textcolor>FFFFFFFF</textcolor>
+          <label>RINGING</label>
+        </control>
+      </control>
+    </control>
+  </controls>
+</window>

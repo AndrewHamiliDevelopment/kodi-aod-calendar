@@ -13,6 +13,7 @@ import xbmcaddon
 import xbmcvfs
 
 from resources.lib import config, ipc, log
+from resources.lib.aod.auto_open import AutoOpener
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine, UiPort
 from resources.lib.kodi_ui import KodiUi
@@ -52,6 +53,7 @@ class Services:
     playback: Playback
     ui: Optional[UiPort] = None
     notified_error: Optional[str] = field(default=None, repr=False)  # the last config problem shown
+    auto_opener: Optional[AutoOpener] = None
 
     def _notify(self, message: str) -> None:
         try:
@@ -89,10 +91,20 @@ class Services:
             self.engine.tick()
         except Exception:
             log.error("engine tick failed: %s", traceback.format_exc())
+        if self.auto_opener is not None:
+            try:
+                self.auto_opener.tick()
+            except Exception:
+                log.error("auto-open tick failed: %s", traceback.format_exc())
+
+
+def read_auto_open_minutes() -> int:
+    """The auto-open setting, read through a fresh Addon object (a long-lived one may cache)."""
+    return xbmcaddon.Addon().getSettingInt("auto_open_idle_minutes")
 
 
 def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.now,
-          ui: Optional[UiPort] = None) -> Services:
+          ui: Optional[UiPort] = None, auto_opener: Optional[AutoOpener] = None) -> Services:
     store = ConfigStore(os.path.join(data_dir, "config.json"))
     store.load()
     ui = ui if ui is not None else KodiUi()
@@ -121,7 +133,13 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
         on_one_shot_done=disable_one_shot,
         now=now,
     )
-    services = Services(store=store, sounds=sounds, engine=engine, playback=playback, ui=ui)
+    if auto_opener is None:
+        auto_opener = AutoOpener(
+            read_setting=read_auto_open_minutes, idle_seconds=xbmc.getGlobalIdleTime,
+            is_playing=playback.is_playing, window_open=ipc.is_aod_open,
+            open_window=lambda: ipc.open_aod(auto=True), now=now)
+    services = Services(store=store, sounds=sounds, engine=engine, playback=playback, ui=ui,
+                        auto_opener=auto_opener)
     if store.last_error is not None:  # the file was already invalid at startup
         services.notified_error = store.last_error
         services._notify("config.json is invalid: using the last saved copy" if store.using_last_good
@@ -161,6 +179,10 @@ def run() -> None:
         data_dir = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
         os.makedirs(data_dir, exist_ok=True)
         services = build(data_dir)
+        try:
+            ipc.publish_aod_open(False)  # clears a flag left behind by a killed AOD script
+        except Exception:
+            log.error("cannot clear a stale aod_open flag: %s", traceback.format_exc())
         monitor = AlarmMonitor(services.engine)
         log.info("service started with %d alarms", len(services.store.get()["alarms"]))
         while not monitor.waitForAbort(1):

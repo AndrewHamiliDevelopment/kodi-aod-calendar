@@ -1,0 +1,22 @@
+# Kodi Media Center language file
+# Addon Name: Alarm Clock and Always-On Display
+# Addon id: service.alarmclock
+msgid ""
+msgstr ""
+"Project-Id-Version: service.alarmclock\n"
+"Language: en_GB\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgctxt "#30000"
+msgid "General"
+msgstr ""
+
+msgctxt "#30001"
+msgid "Open the clock after this many idle minutes (0 = never)"
+msgstr ""
+
+msgctxt "#30002"
+msgid "Opens the always-on clock by itself when nothing is playing and nobody has used the device for this long. 0 turns it off."
+msgstr ""
