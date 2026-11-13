@@ -84,3 +84,15 @@ Driven over HTTP JSON-RPC from the box; the TV was idle (confirmed first), volum
 - `state.json` held `{"last_tick": "<iso>"}`.
 - Afterwards `config.json` was rewritten as valid defaults with no alarms and the volume restored to 100.
 Known gap, being fixed as a Task 11 follow-up: a `config.json` that is already invalid at Kodi boot runs on empty defaults (nothing rings); a `<config>.last_good` fallback plus an on-screen notice is being added.
+
+## Task 12 milestone: AOD window shell, auto-open and settings on the device (2026-11-14) - PASS
+
+Driven over HTTP JSON-RPC from the box; the TV was idle first, the user's volume (75) and screen (Videos) restored afterwards. Test media: a 90 s tone and a 60 s synthetic MJPEG AVI generated with Pillow (no use of the user's library).
+- **Over playing audio** (`Addons.ExecuteAddon service.alarmclock ["aod"]`): the window opened (property `alarmclock.aod_open` became `true`, current window "- Delay" id 13003), the tone kept playing (same file, speed 1, position advancing), and `close_aod` via `JSONRPC.NotifyAll` closed it and returned to the Videos screen with the tone still playing.
+- **Over video** (fullscreen video): the video kept playing underneath (speed 1, position advancing) and was not forced out of or into fullscreen; closing returned to the fullscreen video. A screenshot shows the AOD as a full-screen black layer with the placeholder label dimmed by the overlay (the dim sits above the content).
+- **Auto-open** with `auto_open_idle_minutes` = 1 (settings.xml in addon_data, read fresh each tick): the window opened by itself 58 s after the last input, closed itself within a few seconds when playback started (auto-opened windows yield), while a manually opened window stayed open during playback.
+- The `Monitor.onNotification` path works inside the script process (`close_aod` command, list-wrapped or bare data); the service restart cleared the stale `aod_open` flag; no errors from this add-on in `kodi.log`.
+- Window construction was done positionally (the `auto_opened` flag is set as an attribute); the keyword-through-`__new__` question was removed by that hedge, not tested.
+- Labels without a `<font>` render with the skin default font; textures set from Python (`setImage` + `setColorDiffuse`) render as expected.
+- Other add-ons on this box (`plugin.video.youtube`, `weather.multi`) log tracebacks unrelated to this add-on; the Spotify bridge (`librespot`) reacts to every playback start.
+Not verified here: the effect of the 20 s `ResetScreensaver` calls on the actual screensaver (needs a long idle run), the burn-in shift visually (offset <= 8 px, covered by unit tests), and how the bold digits look at TV size (Tasks 13/16).
