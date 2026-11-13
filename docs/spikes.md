@@ -73,3 +73,14 @@ On 2026-11-13 16:39:48 Kodi segfaulted in `JSONRPC::CTCPServer::Announce` (crash
 - **Never use the JSON-RPC TCP port (9090) for scripted tests.** Use HTTP JSON-RPC (`http://localhost:8080/jsonrpc`, Basic auth, `Connection: close`) from the box over SSH: HTTP has no persistent clients to announce to.
 - Check `Player.GetActivePlayers` first and never stop the user's playback without their explicit go-ahead; record the volume before and restore it afterwards (it was 77, not 100).
 - The service must never leave the bootstrap flag file behind: the bootstrap alarm would ring after every Kodi restart (the flag lives at `<addon_data>/bootstrap_alarm`; Task 11 removes the whole mechanism).
+
+## Task 11 milestone: real config store, hot reload and fallbacks on the device (2026-11-13) - PASS
+
+Driven over HTTP JSON-RPC from the box; the TV was idle (confirmed first), volume recorded (100) and restored.
+- Restarting the add-on on the Task 11 code logged `service started with 0 alarms` and created `config.json` with the defaults (`state.json` appears after the first minute tick).
+- A hand-edited `config.json` (one alarm, custom sound id that does not exist) was picked up in 0.9 s: `config reloaded: 1 alarms`.
+- Overwriting it with invalid JSON logged `config ... changed but is invalid, keeping the last good config: ...`; the alarm still rang at its minute from the last good copy.
+- The alarm rang with the default sound (the missing custom sound fell back), ramped from 5, and a script-sent dismiss restored the pre-alarm volume (`restore verify 0: wanted volume=15 got volume=15`).
+- `state.json` held `{"last_tick": "<iso>"}`.
+- Afterwards `config.json` was rewritten as valid defaults with no alarms and the volume restored to 100.
+Known gap, being fixed as a Task 11 follow-up: a `config.json` that is already invalid at Kodi boot runs on empty defaults (nothing rings); a `<config>.last_good` fallback plus an on-screen notice is being added.
