@@ -435,7 +435,7 @@ def test_corrupt_property_reads_as_none(): window["alarmclock.preview"] = "{bad"
 
 **Interfaces:**
 - Consumes: `AlarmEngine`, `Playback`/`RealKodi`, `ipc.parse_notification`.
-- Produces: `kodi_ui.KodiUi` implementing `UiPort` (for now `show_ringing` logs plus `xbmcgui.Dialog().notification`, `show_idle` and `show_snoozed` are no-ops, `wake_screen` runs `deactivatescreensaver`, `notify` shows a notification); `service.build(kodi_port: KodiPort | None = None, now=datetime.now) -> AlarmEngine` (temporary bootstrap config: one alarm at now + 1 minute, default sound; passes an in-memory `LastTickStore` and a no-op `on_one_shot_done`); `service.run() -> None` (loop `while not monitor.waitForAbort(1): engine.tick()`; a `Monitor` subclass maps `ipc` `command` notifications to `engine.snooze()` / `engine.dismiss()`).
+- Produces: `kodi_ui.KodiUi` implementing `UiPort` (for now `show_ringing` logs plus `xbmcgui.Dialog().notification`, `show_idle` and `show_snoozed` are no-ops, `wake_screen` runs the `WakeUp` builtin (the spec's `deactivatescreensaver` does not exist in Kodi 21: its binary only has `activatescreensaver`, `resetscreensaver` and `wakeup`), `notify` shows a notification); `service.build(kodi_port: KodiPort | None = None, now=datetime.now) -> AlarmEngine` (temporary bootstrap config: one alarm at now + 1 minute, default sound; passes an in-memory `LastTickStore` and a no-op `on_one_shot_done`); `service.run() -> None` (loop `while not monitor.waitForAbort(1): engine.tick()`; a `Monitor` subclass maps `ipc` `command` notifications to `engine.snooze()` / `engine.dismiss()`).
 
 - [ ] **Step 1: Write failing test**
 
@@ -1126,7 +1126,7 @@ test('fitWithin never upscales and keeps aspect', () => { assert.deepEqual(fitWi
 - [ ] **Step 1: Write failing tests**
 
 ```python
-def test_cec_wake_only_when_enabled(): ...   # KodiUi.wake_screen runs deactivatescreensaver always, CECActivateSource only with cec_wake
+def test_cec_wake_only_when_enabled(): ...   # KodiUi.wake_screen runs WakeUp always, CECActivateSource only with cec_wake
 def test_debug_logging_gated(): ...          # log.debug emits nothing unless enabled
 def test_renderer_skips_missing_media_and_logs(): ...      # media deleted after config references it: no exception
 def test_alarm_sound_file_deleted_between_save_and_fire(): ...   # engine falls back to default (resolve + fallback chain)
