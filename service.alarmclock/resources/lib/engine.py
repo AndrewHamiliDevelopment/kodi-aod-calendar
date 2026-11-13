@@ -1,0 +1,265 @@
+"""Alarm lifecycle: idle -> ringing -> snoozed -> ringing ... -> idle (SPEC section 6).
+
+The engine decides when an alarm rings, snoozes, auto-stops or is cancelled, and drives the
+playback module and a UiPort accordingly. It never touches Kodi directly and one RLock guards
+every public method, because snooze and dismiss arrive from other threads.
+"""
+from __future__ import annotations
+
+import dataclasses
+import threading
+import traceback
+from datetime import datetime, timedelta
+from typing import Callable, Dict, List, Optional, Set, Tuple
+
+try:  # typing.Protocol exists from Python 3.8
+    from typing import Protocol
+except ImportError:  # pragma: no cover
+    Protocol = object  # type: ignore
+
+from resources.lib import log, scheduler
+from resources.lib.playback import Playback, Snapshot, VolumeRamp
+
+IDLE, RINGING, SNOOZED = "idle", "ringing", "snoozed"
+MAX_CATCH_UP = timedelta(days=7)  # how far back a persisted last tick may reach
+FIRED_KEEP = timedelta(days=1)  # how long a fired (alarm_id, fire_at) is remembered
+
+
+class UiPort(Protocol):
+    def show_ringing(self, label: str, alarm_id: str) -> None: ...
+
+    def show_snoozed(self, until: datetime) -> None:
+        """Clear the ringing state and publish the snooze time."""
+
+    def show_idle(self) -> None: ...
+
+    def wake_screen(self) -> None: ...
+
+    def notify(self, message: str) -> None: ...
+
+
+class LastTickStore(Protocol):
+    def load(self) -> datetime | None: ...
+
+    def save(self, when: datetime) -> None: ...
+
+
+class AlarmEngine:
+    def __init__(self, get_config: Callable[[], dict], playback: Playback, ui: UiPort,
+                 resolve_sound: Callable[[dict], str], default_sound_path: str,
+                 last_tick_store: LastTickStore, on_one_shot_done: Callable[[str], None],
+                 now: Callable[[], datetime] = datetime.now):
+        self._get_config = get_config
+        self._playback = playback
+        self._ui = ui
+        self._resolve_sound = resolve_sound
+        self._default_sound_path = default_sound_path
+        self._store = last_tick_store
+        self._on_one_shot_done = on_one_shot_done
+        self._now = now
+        self._lock = threading.RLock()
+        self._fired: Set[Tuple[str, datetime]] = set()
+        self._reset_ring()
+        current = now()
+        stored = last_tick_store.load()
+        if stored is None or stored > current:
+            self._last_check = current
+        else:
+            self._last_check = max(stored, current - MAX_CATCH_UP)
+        self._last_saved_minute: Optional[datetime] = None
+
+    def _reset_ring(self) -> None:
+        self._state = IDLE
+        self._alarm_id: Optional[str] = None
+        self._reason = "scheduled"
+        self._snap: Optional[Snapshot] = None
+        self._snoozes_used = 0
+        self._ring_started: Optional[datetime] = None
+        self._snooze_until: Optional[datetime] = None
+
+    # --- public API -----------------------------------------------------------------
+
+    def tick(self) -> None:
+        """Once per second. Never raises, so the service loop survives any bug here."""
+        with self._lock:
+            try:
+                self._tick()
+            except Exception:
+                log.error("alarm engine tick failed: %s", traceback.format_exc())
+
+    def fire_test(self, alarm_id: str) -> bool:
+        with self._lock:
+            cfg = self._get_config()
+            alarm = _find(cfg, alarm_id)
+            if alarm is None or self._state != IDLE:
+                return False
+            self._begin_ring(cfg, alarm, "test")
+            return True
+
+    def snooze(self) -> bool:
+        with self._lock:
+            if self._state != RINGING:
+                return False
+            cfg = self._get_config()
+            alarm = _find(cfg, self._alarm_id)
+            if alarm is None or self._snoozes_used >= alarm["max_snoozes"]:
+                self._end_ring(cfg, alarm)
+                return True
+            reason, flags = self._reason, cfg["playback"]
+            self._safe(self._playback.stop_alarm_sound, reason=reason)
+            self._safe(self._playback.restore, self._snap, reason=reason, resume_media=False,
+                       restore_volume=flags["restore_volume"], restore_mute=flags["override_mute"])
+            self._snoozes_used += 1
+            until = self._now() + timedelta(minutes=alarm["snooze_minutes"])
+            self._state, self._snooze_until = SNOOZED, until
+            self._ui_call("show_snoozed", until)
+            return True
+
+    def dismiss(self) -> bool:
+        with self._lock:
+            if self._state != RINGING:
+                return False
+            cfg = self._get_config()
+            self._end_ring(cfg, _find(cfg, self._alarm_id))
+            return True
+
+    def status(self) -> Dict[str, object]:
+        with self._lock:
+            if self._state == SNOOZED and self._snooze_until is not None:
+                next_fire: Optional[datetime] = self._snooze_until
+            else:
+                upcoming = scheduler.next_alarm(self._get_config()["alarms"], self._now())
+                next_fire = upcoming[1] if upcoming else None
+            return {"state": self._state, "alarm_id": self._alarm_id,
+                    "snoozes_used": self._snoozes_used,
+                    "next_fire": next_fire.isoformat() if next_fire else None}
+
+    def next_alarm(self) -> Optional[Tuple[str, datetime]]:
+        with self._lock:
+            return scheduler.next_alarm(self._get_config()["alarms"], self._now())
+
+    # --- tick -----------------------------------------------------------------------
+
+    def _tick(self) -> None:
+        now = self._now()
+        cfg = self._get_config()
+        self._playback.tick()
+        self._save_last_tick(now)
+        self._check_active(cfg, now)
+        self._check_scheduled(cfg, now)
+
+    def _save_last_tick(self, now: datetime) -> None:
+        minute = now.replace(second=0, microsecond=0)
+        if minute != self._last_saved_minute:
+            self._last_saved_minute = minute
+            self._safe(self._store.save, now)
+
+    def _check_active(self, cfg: dict, now: datetime) -> None:
+        """End or re-ring the current alarm: deleted/disabled, auto-stop, snooze elapsed."""
+        if self._state == IDLE:
+            return
+        alarm = _find(cfg, self._alarm_id)
+        gone = alarm is None or (not alarm["enabled"] and self._reason == "scheduled")
+        if gone:
+            self._end_ring(cfg, alarm)
+        elif self._state == SNOOZED:
+            if now >= self._snooze_until:
+                self._re_ring(cfg, alarm)
+        elif now >= self._ring_started + timedelta(minutes=alarm["auto_stop_minutes"]):
+            self._end_ring(cfg, alarm)
+
+    def _check_scheduled(self, cfg: dict, now: datetime) -> None:
+        to_fire, skipped = scheduler.due_fires(cfg["alarms"], self._last_check, now,
+                                               cfg["playback"]["grace_minutes"])
+        self._last_check = now  # even if the clock stepped back: the fired set dedupes
+        to_fire, skipped = self._unfired(to_fire), self._unfired(skipped)
+        self._fired = {k for k in self._fired if k[1] >= now - FIRED_KEEP}
+        for index, fire in enumerate(to_fire):
+            self._fired.add((fire.alarm_id, fire.fire_at))
+            if index == 0 and self._state == IDLE:
+                self._begin_ring(cfg, _find(cfg, fire.alarm_id), "scheduled")
+            else:
+                log.info("ignoring alarm %s due at %s: another alarm is active or was first",
+                         fire.alarm_id, fire.fire_at.isoformat())
+        if skipped:
+            for fire in skipped:
+                self._fired.add((fire.alarm_id, fire.fire_at))
+            self._notify_missed(cfg, skipped)
+
+    def _unfired(self, fires: List[scheduler.Fire]) -> List[scheduler.Fire]:
+        return [f for f in fires if (f.alarm_id, f.fire_at) not in self._fired]
+
+    def _notify_missed(self, cfg: dict, skipped: List[scheduler.Fire]) -> None:
+        if len(skipped) == 1:
+            alarm = _find(cfg, skipped[0].alarm_id)
+            label = alarm["label"] if alarm else skipped[0].alarm_id
+            message = "Missed alarm: %s %s" % (label, skipped[0].fire_at.strftime("%H:%M"))
+        else:
+            message = "Missed %d alarms" % len(skipped)
+        log.info(message)
+        self._ui_call("notify", message)
+
+    # --- ring lifecycle -------------------------------------------------------------
+
+    def _begin_ring(self, cfg: dict, alarm: dict, reason: str) -> None:
+        snap = self._playback.snapshot()  # first: if Kodi cannot answer, stay idle
+        self._reset_ring()
+        self._state, self._alarm_id, self._reason, self._snap = RINGING, alarm["id"], reason, snap
+        self._start_sound(cfg, alarm)
+
+    def _re_ring(self, cfg: dict, alarm: dict) -> None:
+        fresh = self._playback.snapshot()
+        if fresh.has_media:
+            self._snap = fresh
+        else:  # keep the media to resume at dismiss, but track the volume as it is now
+            self._snap = dataclasses.replace(self._snap, volume=fresh.volume, muted=fresh.muted)
+        self._state, self._snooze_until = RINGING, None
+        self._start_sound(cfg, alarm)
+
+    def _start_sound(self, cfg: dict, alarm: dict) -> None:
+        self._ring_started = self._now()
+        self._ui_call("show_ringing", alarm["label"], alarm["id"])
+        self._ui_call("wake_screen")
+        volume = alarm["volume"]
+        started = self._playback.take_over(
+            reason=self._reason, sound_path=self._resolve_sound(alarm),
+            fallback_path=self._default_sound_path,
+            ramp=VolumeRamp(volume["start"], volume["end"], volume["ramp_seconds"]),
+            override_mute=cfg["playback"]["override_mute"])
+        if not started:
+            log.error("alarm sound failed to start for %s", alarm["id"])
+            self._ui_call("notify", "Alarm sound failed to start")
+
+    def _end_ring(self, cfg: dict, alarm: Optional[dict]) -> None:
+        """Dismiss, auto-stop or cancel: stop the sound, restore, go idle."""
+        reason, snap, flags = self._reason, self._snap, cfg["playback"]
+        scheduled = reason == "scheduled"
+        alarm_id = self._alarm_id
+        self._reset_ring()
+        self._safe(self._playback.stop_alarm_sound, reason=reason)
+        self._safe(self._playback.restore, snap, reason=reason,
+                   resume_media=flags["resume_after_alarm"],
+                   restore_volume=flags["restore_volume"], restore_mute=flags["override_mute"])
+        self._ui_call("show_idle")
+        if scheduled and alarm is not None and alarm.get("one_shot_date"):
+            self._safe(self._on_one_shot_done, alarm_id)
+
+    # --- helpers --------------------------------------------------------------------
+
+    def _ui_call(self, name: str, *args) -> None:
+        self._safe(getattr(self._ui, name), *args)
+
+    @staticmethod
+    def _safe(func: Callable, *args, **kwargs) -> None:
+        """Call something outside the engine; a failure is logged and never leaves state half-done."""
+        try:
+            func(*args, **kwargs)
+        except Exception:
+            log.error("%s failed: %s", getattr(func, "__name__", func), traceback.format_exc())
+
+
+def _find(cfg: dict, alarm_id: Optional[str]) -> Optional[dict]:
+    for alarm in cfg["alarms"]:
+        if alarm["id"] == alarm_id:
+            return alarm
+    return None
