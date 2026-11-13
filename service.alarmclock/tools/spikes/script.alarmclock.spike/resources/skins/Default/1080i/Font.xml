@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fonts>
+  <fontset id="Default">
+    <font>
+      <name>spike_xl</name>
+      <filename>arial.ttf</filename>
+      <size>200</size>
+    </font>
+    <font>
+      <name>spike_xxl</name>
+      <filename>arial.ttf</filename>
+      <size>480</size>
+    </font>
+  </fontset>
+</fonts>

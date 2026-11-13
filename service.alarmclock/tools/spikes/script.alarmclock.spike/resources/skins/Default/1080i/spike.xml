@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<window>
+  <controls>
+    <control type="image" id="1">
+      <left>0</left>
+      <top>0</top>
+      <width>1920</width>
+      <height>1080</height>
+      <texture>bg.png</texture>
+    </control>
+    <control type="image" id="200">
+      <left>420</left>
+      <top>0</top>
+      <width>1080</width>
+      <height>1080</height>
+      <texture>hand.png</texture>
+    </control>
+    <control type="label" id="300">
+      <left>0</left>
+      <top>40</top>
+      <width>1920</width>
+      <height>520</height>
+      <align>center</align>
+      <aligny>center</aligny>
+      <font>spike_xxl</font>
+      <textcolor>FFFFFFFF</textcolor>
+      <label>08:48</label>
+    </control>
+    <control type="label" id="301">
+      <left>0</left>
+      <top>600</top>
+      <width>1920</width>
+      <height>250</height>
+      <align>center</align>
+      <aligny>center</aligny>
+      <font>spike_xl</font>
+      <textcolor>FFFFFFFF</textcolor>
+      <label>08:48</label>
+    </control>
+    <control type="label" id="302">
+      <left>0</left>
+      <top>880</top>
+      <width>1920</width>
+      <height>160</height>
+      <align>center</align>
+      <aligny>center</aligny>
+      <font>spike_does_not_exist</font>
+      <textcolor>FFFFFFFF</textcolor>
+      <label>08:48</label>
+    </control>
+  </controls>
+</window>
