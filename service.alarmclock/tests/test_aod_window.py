@@ -1,6 +1,7 @@
 """Smoke tests: the Kodi window class is thin; its decisions are tested in test_aod_controller."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def test_window_module_has_no_player_api():
 
 import pytest
 
-from resources.lib import ipc
+from resources.lib import config, ipc
 
 
 class FakeControl:
@@ -57,6 +58,12 @@ class FakeControl:
 
     def setLabel(self, text):
         self.calls.append(("setLabel", text))
+
+    def setVisible(self, flag):
+        self.calls.append(("setVisible", flag))
+
+    def setAnimations(self, anims):
+        self.calls.append(("setAnimations", anims))
 
 
 class FakeThread:
@@ -76,15 +83,20 @@ def published(monkeypatch):
     return events
 
 
+ANALOG_IDS = tuple(range(9100, 9107))
+
+
 @pytest.fixture
 def win(monkeypatch, published):
     FakeThread.started = []
     monkeypatch.setattr(window.threading, "Thread", FakeThread)
     w = window.AodWindow("aod.xml", "/addon", "Default", "1080i")
     controls = {cid: FakeControl() for cid in (window.ID_ROOT, window.ID_BACKGROUND,
-                                               window.ID_PLACEHOLDER, window.ID_DIM)}
+                                               window.ID_PLACEHOLDER, window.ID_DIM) + ANALOG_IDS}
     w.getControl = controls.__getitem__
     w.controls = controls
+    w.props = {}
+    w.setProperty = lambda key, value: w.props.__setitem__(key, value)
     native = []
     w._native_close = native
     monkeypatch.setattr(xbmcgui.WindowXML, "close", lambda self: native.append("close"))
@@ -231,3 +243,158 @@ def test_oninit_failure_cleans_up(win, published, monkeypatch):
     assert published[-1] is False
     assert win._stop.is_set()
     assert win._native_close == ["close"]
+
+
+# --- analog mode ----------------------------------------------------------------------------
+
+import copy  # noqa: E402
+from datetime import datetime  # noqa: E402
+
+from resources.lib.aod import modes_analog  # noqa: E402
+
+
+def analog_config(**over):
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["mode"] = "analog"
+    cfg["aod"]["analog"].update(over)
+    return cfg
+
+
+@pytest.fixture
+def analog_win(win, monkeypatch):
+    state = {"cfg": analog_config()}
+    monkeypatch.setattr(window.config, "read_config", lambda path: copy.deepcopy(state["cfg"]))
+    win.state = state
+    return win
+
+
+def analog_calls(win, cid, name):
+    return [c for c in win.controls[cid].calls if c[0] == name]
+
+
+def test_control_ids_for_analog():
+    assert (window.ID_ANALOG, window.ID_ANALOG_DIAL, window.ID_ANALOG_HOUR, window.ID_ANALOG_MINUTE,
+            window.ID_ANALOG_SECOND, window.ID_ANALOG_CAP, window.ID_ANALOG_DATE) == (
+        9100, 9101, 9102, 9103, 9104, 9105, 9106)
+    assert (modes_analog.ID_DIAL, modes_analog.ID_HOUR, modes_analog.ID_MINUTE, modes_analog.ID_SECOND,
+            modes_analog.ID_CAP, modes_analog.ID_DATE) == tuple(range(9101, 9107))
+
+
+def test_digital_mode_sets_the_property_and_has_no_analog(win):
+    win.onInit()
+    assert win.props["mode"] == "digital"
+    assert win._analog is None
+    assert analog_calls(win, window.ID_ANALOG_DIAL, "setImage") == []
+
+
+def test_analog_mode_creates_and_applies_analog(analog_win):
+    win = analog_win
+    win.onInit()
+    assert win.props["mode"] == "analog"
+    assert isinstance(win._analog, modes_analog.AnalogMode)
+    (call,) = analog_calls(win, window.ID_ANALOG_DIAL, "setImage")
+    assert call[1].endswith(os.path.join("resources", "media", "analog", "classic", "dial.png"))
+    assert analog_calls(win, window.ID_ANALOG_HOUR, "setColorDiffuse") == [("setColorDiffuse", "FFFFFFFF")]
+
+
+def test_tick_drives_the_analog_hands(analog_win, monkeypatch):
+    win = analog_win
+    win.onInit()
+    seen = []
+    monkeypatch.setattr(win._analog, "tick", lambda now: seen.append(now))
+    win._controller._is_playing = lambda: False
+    win._controller._read_ringing = lambda: None
+    win._tick_once()
+    assert len(seen) == 1 and isinstance(seen[0], datetime)
+
+
+def test_tick_does_not_touch_analog_in_other_modes(win):
+    win.onInit()
+    win._controller._is_playing = lambda: False
+    win._controller._read_ringing = lambda: None
+    win._tick_once()
+    assert all(not analog_calls(win, cid, "setAnimations") for cid in ANALOG_IDS)
+
+
+def test_tick_really_rotates_a_hand(analog_win):
+    win = analog_win
+    win.onInit()
+    win._controller._is_playing = lambda: False
+    win._controller._read_ringing = lambda: None
+    win._tick_once()
+    assert len(analog_calls(win, window.ID_ANALOG_HOUR, "setAnimations")) == 1
+
+
+def test_a_failing_analog_tick_does_not_stop_the_window_tick(analog_win, monkeypatch):
+    win = analog_win
+    win.onInit()
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+
+    def boom(now):
+        raise RuntimeError("analog broke")
+
+    monkeypatch.setattr(win._analog, "tick", boom)
+    win._controller._is_playing = lambda: False
+    win._controller._read_ringing = lambda: None
+    win._tick_once()
+    assert errors
+    assert win.controls[window.ID_PLACEHOLDER].calls                        # the base tick still applied
+
+
+def test_hot_swap_digital_to_analog_and_back(win, monkeypatch):
+    state = {"cfg": copy.deepcopy(config.DEFAULT_CONFIG)}
+    monkeypatch.setattr(window.config, "read_config", lambda path: copy.deepcopy(state["cfg"]))
+    win.onInit()
+    assert win._analog is None
+    state["cfg"] = analog_config(face="bold")
+    win.reload_view()
+    assert win.props["mode"] == "analog"
+    assert win._analog is not None
+    assert analog_calls(win, window.ID_ANALOG_DIAL, "setImage")[-1][1].endswith(os.path.join("analog", "bold", "dial.png"))
+    state["cfg"] = copy.deepcopy(config.DEFAULT_CONFIG)
+    win.reload_view()
+    assert win.props["mode"] == "digital"
+    assert win._analog is None
+    assert win._native_close == []                                          # the window stays open
+
+
+def test_hot_swap_within_analog_reuses_the_mode_and_reapplies(analog_win):
+    win = analog_win
+    win.onInit()
+    mode = win._analog
+    win.state["cfg"] = analog_config(face="minimal", hand_color="#FF0000")
+    win.reload_view()
+    assert win._analog is mode
+    assert analog_calls(win, window.ID_ANALOG_DIAL, "setImage")[-1][1].endswith(os.path.join("analog", "minimal", "dial.png"))
+    assert analog_calls(win, window.ID_ANALOG_HOUR, "setColorDiffuse")[-1] == ("setColorDiffuse", "FFFF0000")
+
+
+def test_oninit_reentry_reapplies_analog(analog_win):
+    win = analog_win
+    win.onInit()
+    for cid in ANALOG_IDS:
+        win.controls[cid].calls.clear()
+    win.onInit()
+    assert analog_calls(win, window.ID_ANALOG_DIAL, "setImage")
+    assert analog_calls(win, window.ID_ANALOG_CAP, "setColorDiffuse")
+    assert len(FakeThread.started) == 1
+
+
+def test_an_analog_failure_in_apply_view_keeps_the_background_applied(analog_win, monkeypatch):
+    win = analog_win
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+
+    class Broken(modes_analog.AnalogMode):
+        def apply(self, cfg):
+            raise RuntimeError("analog broke")
+
+    monkeypatch.setattr(window, "AnalogMode", Broken)
+    win.onInit()
+    assert any(c[0] == "setColorDiffuse" for c in win.controls[window.ID_BACKGROUND].calls)
+    assert FakeThread.started                                               # the window started anyway
+    assert published_is_open(win)
+
+
+def published_is_open(win):
+    return not win._stop.is_set()

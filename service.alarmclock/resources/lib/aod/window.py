@@ -18,6 +18,9 @@ import xbmcvfs
 
 from resources.lib import config, ipc, log
 from resources.lib.aod.controller import AodController, TickResult, view_textures
+from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
+                                            ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
+                                            ID_MINUTE as ID_ANALOG_MINUTE, ID_SECOND as ID_ANALOG_SECOND)
 from resources.lib.playback import PlaybackReader
 
 ID_ROOT = 9000
@@ -25,6 +28,7 @@ ID_BACKGROUND = 9001
 ID_PLACEHOLDER = 9002
 ID_RINGING = 9003
 ID_DIM = 9004
+ID_ANALOG = 9100          # group; the layers and the date label are ID_ANALOG_* (9101-9106)
 
 ACTION_PREVIOUS_MENU = 10
 ACTION_STOP = 13
@@ -62,6 +66,7 @@ class AodWindow(xbmcgui.WindowXML):
         self._addon_path = ""
         self._controller: Optional[AodController] = None
         self._monitor: Optional[_AodMonitor] = None
+        self._analog: Optional[AnalogMode] = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._flag_cleared = False  # aod_open=False has been published
@@ -136,25 +141,50 @@ class AodWindow(xbmcgui.WindowXML):
         if self._controller is None:
             return
         media_dir = os.path.join(self._addon_path, "resources", "media")
-        textures = view_textures(self._controller.view(), media_dir)
+        view = self._controller.view()
+        textures = view_textures(view, media_dir)
         background = self.getControl(ID_BACKGROUND)
         background.setImage(textures["background_image"])
         background.setColorDiffuse(textures["background_color"])
         dim = self.getControl(ID_DIM)
         dim.setImage(textures["dim_image"])
         dim.setColorDiffuse(textures["dim_color"])
+        self._apply_mode(view)
+
+    def _apply_mode(self, view: dict) -> None:
+        """Publish the mode property and (re)build or drop the analog mode; never raises."""
+        mode = view["mode"]
+        self.setProperty("mode", mode)
+        if mode != "analog":
+            self._analog = None
+            return
+        try:
+            if self._analog is None:
+                self._analog = AnalogMode(self, view["analog"], addon_dir=self._addon_path)
+            self._analog.apply(view["analog"])
+        except Exception:
+            log.error("AOD analog mode failed: %s", traceback.format_exc())
 
     # --- tick thread ---------------------------------------------------------------
 
     def _run(self):
         monitor = xbmc.Monitor()
         while not self._stop.is_set() and not monitor.abortRequested():
-            try:
-                self._apply(self._controller.tick())
-            except Exception:
-                log.error("AOD tick failed: %s", traceback.format_exc())
+            self._tick_once()
             if self._stop.wait(TICK_SECONDS):
                 break
+
+    def _tick_once(self):
+        try:
+            self._apply(self._controller.tick())
+        except Exception:
+            log.error("AOD tick failed: %s", traceback.format_exc())
+        analog = self._analog
+        if analog is not None:
+            try:
+                analog.tick(datetime.now())
+            except Exception:
+                log.error("AOD analog tick failed: %s", traceback.format_exc())
 
     def _apply(self, result: TickResult):
         if result.offset is not None:

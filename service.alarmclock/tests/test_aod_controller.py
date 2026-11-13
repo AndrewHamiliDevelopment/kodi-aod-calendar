@@ -198,11 +198,13 @@ def test_config_is_cached_until_reload():
 def test_reload_picks_up_new_dim_and_background():
     p = Ports()
     c = p.controller()
-    assert c.view() == {"background": {"type": "solid", "value": "#000000"}, "dim_level": 0.6}
+    assert {k: c.view()[k] for k in ("background", "dim_level")} == {
+        "background": {"type": "solid", "value": "#000000"}, "dim_level": 0.6}
     p.cfg["aod"]["common"]["dim_level"] = 0.25
     p.cfg["aod"]["common"]["background"] = {"type": "solid", "value": "#112233"}
     c.reload()
-    assert c.view() == {"background": {"type": "solid", "value": "#112233"}, "dim_level": 0.25}
+    assert {k: c.view()[k] for k in ("background", "dim_level")} == {
+        "background": {"type": "solid", "value": "#112233"}, "dim_level": 0.25}
 
 
 def test_reload_survives_a_failing_read_and_keeps_the_previous_config():
@@ -233,9 +235,33 @@ def test_malformed_config_dict_does_not_crash():
 
 def test_view_shape():
     v = Ports().controller().view()
-    assert set(v) == {"background", "dim_level"}
+    assert set(v) == {"background", "dim_level", "mode", "analog"}
     assert isinstance(v["dim_level"], float)
     assert set(v["background"]) == {"type", "value"}
+
+
+def test_view_carries_the_mode_and_the_analog_section():
+    v = Ports().controller().view()
+    assert v["mode"] == "digital"
+    assert v["analog"] == config.DEFAULT_CONFIG["aod"]["analog"]
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["mode"] = "analog"
+    cfg["aod"]["analog"].update(face="bold", smooth_seconds=True)
+    v = Ports(cfg=cfg).controller().view()
+    assert v["mode"] == "analog"
+    assert v["analog"]["face"] == "bold" and v["analog"]["smooth_seconds"] is True
+
+
+def test_view_analog_survives_a_malformed_config():
+    v = Ports(cfg={"aod": {"mode": None, "analog": {"face": None, "show_date": False}}}).controller().view()
+    assert v["mode"] == "digital"
+    assert v["analog"]["face"] == "classic" and v["analog"]["show_date"] is False
+
+
+def test_view_analog_is_a_copy_not_the_live_config():
+    c = Ports().controller()
+    c.view()["analog"]["face"] = "bold"
+    assert c.view()["analog"]["face"] == "classic"
 
 
 def test_controller_calls_only_is_playing_and_read_ringing():

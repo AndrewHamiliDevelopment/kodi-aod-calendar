@@ -73,6 +73,14 @@ class AodController:
         value = _section(self._cfg, "aod", "common").get(key)
         return _default_common()[key] if value is None else value
 
+    def _analog(self) -> dict:
+        """The analog section over its defaults; a missing or null key falls back to the default."""
+        out = copy.deepcopy(config.DEFAULT_CONFIG["aod"]["analog"])
+        for key, value in _section(self._cfg, "aod", "analog").items():
+            if key in out and value is not None:
+                out[key] = value
+        return out
+
     def view(self) -> Dict[str, object]:
         background = self._common("background")
         if not isinstance(background, dict):
@@ -83,7 +91,9 @@ class AodController:
             dim = float(_default_common()["dim_level"])
         return {"background": {"type": background.get("type", "solid"),
                                "value": background.get("value", "#000000")},
-                "dim_level": dim}
+                "dim_level": dim,
+                "mode": _section(self._cfg, "aod").get("mode") or config.DEFAULT_CONFIG["aod"]["mode"],
+                "analog": self._analog()}
 
     def _yield_to_playback(self) -> bool:
         value = _section(self._cfg, "playback").get("yield_aod_to_playback")

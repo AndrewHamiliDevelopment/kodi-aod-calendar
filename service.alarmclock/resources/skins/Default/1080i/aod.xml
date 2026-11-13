@@ -22,6 +22,56 @@
         <aligny>center</aligny>
         <textcolor>FFFFFFFF</textcolor>
         <label></label>
+        <visible>!String.IsEqual(Window.Property(mode),analog)</visible>
+      </control>
+      <control type="group" id="9100">
+        <visible>String.IsEqual(Window.Property(mode),analog)</visible>
+        <control type="image" id="9101">
+          <left>420</left>
+          <top>0</top>
+          <width>1080</width>
+          <height>1080</height>
+          <aspectratio>keep</aspectratio>
+        </control>
+        <control type="image" id="9102">
+          <left>420</left>
+          <top>0</top>
+          <width>1080</width>
+          <height>1080</height>
+          <aspectratio>keep</aspectratio>
+        </control>
+        <control type="image" id="9103">
+          <left>420</left>
+          <top>0</top>
+          <width>1080</width>
+          <height>1080</height>
+          <aspectratio>keep</aspectratio>
+        </control>
+        <control type="image" id="9104">
+          <left>420</left>
+          <top>0</top>
+          <width>1080</width>
+          <height>1080</height>
+          <aspectratio>keep</aspectratio>
+        </control>
+        <control type="image" id="9105">
+          <left>420</left>
+          <top>0</top>
+          <width>1080</width>
+          <height>1080</height>
+          <aspectratio>keep</aspectratio>
+        </control>
+        <control type="label" id="9106">
+          <left>0</left>
+          <top>930</top>
+          <width>1920</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
       </control>
       <control type="image" id="9004">
         <left>-16</left>
