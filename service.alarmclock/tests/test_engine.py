@@ -87,7 +87,7 @@ class Rig:
             self.clock = now
         return AlarmEngine(
             get_config=lambda: self.cfg, playback=self.pb, ui=self.ui,
-            resolve_sound=resolve_sound or (lambda alarm: "/s/custom.wav"),
+            resolve_sound=resolve_sound or (lambda sound: "/s/custom.wav"),
             default_sound_path="/s/default.wav",
             last_tick_store=self.store, on_one_shot_done=self.done.append,
             now=lambda: self.clock)
@@ -703,13 +703,35 @@ def test_failing_snapshot_at_re_ring_still_re_rings_and_keeps_old_snapshot():
 def test_raising_resolve_sound_plays_the_default_sound():
     r = Rig()
 
-    def broken(alarm):
+    def broken(sound):
         raise RuntimeError("no such sound")
 
     r.engine = r.new_engine(resolve_sound=broken)
     r.ring()
     assert [c for c in r.k.calls if c[0] == "play_file"][0] == ("play_file", "/s/default.wav")
     assert r.ui.notifies == []
+
+
+def test_resolve_sound_receives_exactly_the_alarms_sound_dict():
+    seen = []
+
+    def resolver(sound):
+        seen.append(sound)
+        return "/s/custom.wav"
+
+    r = Rig()
+    r.cfg["alarms"][0]["sound"] = {"type": "custom", "id": "x"}
+    r.engine = r.new_engine(resolve_sound=resolver)
+    r.ring()
+    assert seen == [{"type": "custom", "id": "x"}]
+    assert [c for c in r.k.calls if c[0] == "play_file"][0] == ("play_file", "/s/custom.wav")
+
+
+def test_alarm_without_a_sound_key_plays_the_default_sound():
+    r = Rig()
+    del r.cfg["alarms"][0]["sound"]
+    r.ring()
+    assert [c for c in r.k.calls if c[0] == "play_file"][0] == ("play_file", "/s/default.wav")
 
 
 def test_bad_volume_field_uses_default_ramp():

@@ -92,7 +92,7 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
         get_config=store.get,
         playback=playback,
         ui=ui if ui is not None else KodiUi(),
-        resolve_sound=lambda alarm: sounds.resolve(alarm.get("sound")),  # the engine passes the whole alarm
+        resolve_sound=sounds.resolve,
         default_sound_path=DEFAULT_SOUND_PATH,
         last_tick_store=FileTickStore(os.path.join(data_dir, "state.json")),
         on_one_shot_done=disable_one_shot,

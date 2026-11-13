@@ -245,7 +245,8 @@ class AlarmEngine:
         self._ui_call("show_ringing", alarm["label"], alarm["id"])
         self._ui_call("wake_screen")
         try:
-            sound_path = self._resolve_sound(alarm)
+            sound = alarm.get("sound")
+            sound_path = self._resolve_sound(sound) if sound is not None else self._default_sound_path
         except Exception:
             log.error("cannot resolve the sound of %s, using the default: %s", alarm["id"],
                       traceback.format_exc())
