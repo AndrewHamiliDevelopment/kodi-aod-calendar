@@ -22,7 +22,7 @@
         <aligny>center</aligny>
         <textcolor>FFFFFFFF</textcolor>
         <label></label>
-        <visible>!String.IsEqual(Window.Property(mode),analog)</visible>
+        <visible>!String.IsEqual(Window.Property(mode),analog) + !String.IsEqual(Window.Property(mode),calendar)</visible>
       </control>
       <control type="group" id="9100">
         <visible>String.IsEqual(Window.Property(mode),analog)</visible>
@@ -73,6 +73,961 @@
           <label></label>
         </control>
       </control>
+      <!-- calendar:begin -->
+      <control type="group" id="9200">
+        <visible>String.IsEqual(Window.Property(mode),calendar)</visible>
+        <control type="label" id="9201">
+          <left>170</left>
+          <top>110</top>
+          <width>980</width>
+          <height>80</height>
+          <align>left</align>
+          <aligny>center</aligny>
+          <font>font60</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9202">
+          <left>170</left>
+          <top>200</top>
+          <width>140</width>
+          <height>60</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9203">
+          <left>310</left>
+          <top>200</top>
+          <width>140</width>
+          <height>60</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9204">
+          <left>450</left>
+          <top>200</top>
+          <width>140</width>
+          <height>60</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9205">
+          <left>590</left>
+          <top>200</top>
+          <width>140</width>
+          <height>60</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9206">
+          <left>730</left>
+          <top>200</top>
+          <width>140</width>
+          <height>60</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9207">
+          <left>870</left>
+          <top>200</top>
+          <width>140</width>
+          <height>60</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9208">
+          <left>1010</left>
+          <top>200</top>
+          <width>140</width>
+          <height>60</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9210">
+          <left>170</left>
+          <top>270</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9211">
+          <left>310</left>
+          <top>270</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9212">
+          <left>450</left>
+          <top>270</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9213">
+          <left>590</left>
+          <top>270</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9214">
+          <left>730</left>
+          <top>270</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9215">
+          <left>870</left>
+          <top>270</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9216">
+          <left>1010</left>
+          <top>270</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9217">
+          <left>170</left>
+          <top>380</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9218">
+          <left>310</left>
+          <top>380</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9219">
+          <left>450</left>
+          <top>380</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9220">
+          <left>590</left>
+          <top>380</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9221">
+          <left>730</left>
+          <top>380</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9222">
+          <left>870</left>
+          <top>380</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9223">
+          <left>1010</left>
+          <top>380</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9224">
+          <left>170</left>
+          <top>490</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9225">
+          <left>310</left>
+          <top>490</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9226">
+          <left>450</left>
+          <top>490</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9227">
+          <left>590</left>
+          <top>490</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9228">
+          <left>730</left>
+          <top>490</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9229">
+          <left>870</left>
+          <top>490</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9230">
+          <left>1010</left>
+          <top>490</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9231">
+          <left>170</left>
+          <top>600</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9232">
+          <left>310</left>
+          <top>600</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9233">
+          <left>450</left>
+          <top>600</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9234">
+          <left>590</left>
+          <top>600</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9235">
+          <left>730</left>
+          <top>600</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9236">
+          <left>870</left>
+          <top>600</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9237">
+          <left>1010</left>
+          <top>600</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9238">
+          <left>170</left>
+          <top>710</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9239">
+          <left>310</left>
+          <top>710</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9240">
+          <left>450</left>
+          <top>710</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9241">
+          <left>590</left>
+          <top>710</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9242">
+          <left>730</left>
+          <top>710</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9243">
+          <left>870</left>
+          <top>710</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9244">
+          <left>1010</left>
+          <top>710</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9245">
+          <left>170</left>
+          <top>820</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9246">
+          <left>310</left>
+          <top>820</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9247">
+          <left>450</left>
+          <top>820</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9248">
+          <left>590</left>
+          <top>820</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9249">
+          <left>730</left>
+          <top>820</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9250">
+          <left>870</left>
+          <top>820</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9251">
+          <left>1010</left>
+          <top>820</top>
+          <width>140</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9260">
+          <left>90</left>
+          <top>270</top>
+          <width>80</width>
+          <height>80</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>88FFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9261">
+          <left>90</left>
+          <top>380</top>
+          <width>80</width>
+          <height>80</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>88FFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9262">
+          <left>90</left>
+          <top>490</top>
+          <width>80</width>
+          <height>80</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>88FFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9263">
+          <left>90</left>
+          <top>600</top>
+          <width>80</width>
+          <height>80</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>88FFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9264">
+          <left>90</left>
+          <top>710</top>
+          <width>80</width>
+          <height>80</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>88FFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9265">
+          <left>90</left>
+          <top>820</top>
+          <width>80</width>
+          <height>80</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>88FFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="image" id="9270">
+          <left>180</left>
+          <top>270</top>
+          <width>120</width>
+          <height>80</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9280">
+          <left>234</left>
+          <top>352</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9281">
+          <left>374</left>
+          <top>352</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9282">
+          <left>514</left>
+          <top>352</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9283">
+          <left>654</left>
+          <top>352</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9284">
+          <left>794</left>
+          <top>352</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9285">
+          <left>934</left>
+          <top>352</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9286">
+          <left>1074</left>
+          <top>352</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9287">
+          <left>234</left>
+          <top>462</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9288">
+          <left>374</left>
+          <top>462</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9289">
+          <left>514</left>
+          <top>462</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9290">
+          <left>654</left>
+          <top>462</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9291">
+          <left>794</left>
+          <top>462</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9292">
+          <left>934</left>
+          <top>462</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9293">
+          <left>1074</left>
+          <top>462</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9294">
+          <left>234</left>
+          <top>572</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9295">
+          <left>374</left>
+          <top>572</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9296">
+          <left>514</left>
+          <top>572</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9297">
+          <left>654</left>
+          <top>572</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9298">
+          <left>794</left>
+          <top>572</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9299">
+          <left>934</left>
+          <top>572</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9300">
+          <left>1074</left>
+          <top>572</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9301">
+          <left>234</left>
+          <top>682</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9302">
+          <left>374</left>
+          <top>682</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9303">
+          <left>514</left>
+          <top>682</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9304">
+          <left>654</left>
+          <top>682</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9305">
+          <left>794</left>
+          <top>682</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9306">
+          <left>934</left>
+          <top>682</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9307">
+          <left>1074</left>
+          <top>682</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9308">
+          <left>234</left>
+          <top>792</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9309">
+          <left>374</left>
+          <top>792</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9310">
+          <left>514</left>
+          <top>792</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9311">
+          <left>654</left>
+          <top>792</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9312">
+          <left>794</left>
+          <top>792</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9313">
+          <left>934</left>
+          <top>792</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9314">
+          <left>1074</left>
+          <top>792</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9315">
+          <left>234</left>
+          <top>902</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9316">
+          <left>374</left>
+          <top>902</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9317">
+          <left>514</left>
+          <top>902</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9318">
+          <left>654</left>
+          <top>902</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9319">
+          <left>794</left>
+          <top>902</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9320">
+          <left>934</left>
+          <top>902</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="image" id="9321">
+          <left>1074</left>
+          <top>902</top>
+          <width>12</width>
+          <height>12</height>
+          <aspectratio>stretch</aspectratio>
+        </control>
+        <control type="label" id="9330">
+          <left>1260</left>
+          <top>340</top>
+          <width>564</width>
+          <height>110</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font_clock</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9331">
+          <left>1260</left>
+          <top>470</top>
+          <width>564</width>
+          <height>70</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font52_title</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9332">
+          <left>1260</left>
+          <top>560</top>
+          <width>564</width>
+          <height>60</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <label></label>
+        </control>
+      </control>
+      <!-- calendar:end -->
       <control type="image" id="9004">
         <left>-16</left>
         <top>-16</top>

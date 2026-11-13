@@ -81,6 +81,18 @@ class AodController:
                 out[key] = value
         return out
 
+    def _calendar(self) -> dict:
+        """The calendar section over its defaults; a missing or null key falls back to the default."""
+        out = copy.deepcopy(config.DEFAULT_CONFIG["aod"]["calendar"])
+        for key, value in _section(self._cfg, "aod", "calendar").items():
+            if key in out and value is not None:
+                out[key] = value
+        return out
+
+    def _alarms(self) -> list:
+        alarms = self._cfg.get("alarms") if isinstance(self._cfg, dict) else None
+        return copy.deepcopy(alarms) if isinstance(alarms, list) else []
+
     def view(self) -> Dict[str, object]:
         background = self._common("background")
         if not isinstance(background, dict):
@@ -93,7 +105,7 @@ class AodController:
                                "value": background.get("value", "#000000")},
                 "dim_level": dim,
                 "mode": _section(self._cfg, "aod").get("mode") or config.DEFAULT_CONFIG["aod"]["mode"],
-                "analog": self._analog()}
+                "analog": self._analog(), "calendar": self._calendar(), "alarms": self._alarms()}
 
     def _yield_to_playback(self) -> bool:
         value = _section(self._cfg, "playback").get("yield_aod_to_playback")

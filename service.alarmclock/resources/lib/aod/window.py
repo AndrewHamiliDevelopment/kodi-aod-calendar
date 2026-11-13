@@ -21,6 +21,13 @@ from resources.lib.aod.controller import AodController, TickResult, view_texture
 from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
                                             ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
                                             ID_MINUTE as ID_ANALOG_MINUTE, ID_SECOND as ID_ANALOG_SECOND)
+from resources.lib.aod.modes_calendar import (CalendarMode, ID_DATE as ID_CALENDAR_DATE,
+                                              ID_DAY_FIRST as ID_CALENDAR_DAY_FIRST, ID_GROUP as ID_CALENDAR,
+                                              ID_MARKER_FIRST as ID_CALENDAR_MARKER_FIRST,
+                                              ID_MONTH as ID_CALENDAR_MONTH, ID_NEXT as ID_CALENDAR_NEXT,
+                                              ID_TIME as ID_CALENDAR_TIME, ID_TODAY as ID_CALENDAR_TODAY,
+                                              ID_WEEK_FIRST as ID_CALENDAR_WEEK_FIRST,
+                                              ID_WEEKDAY_FIRST as ID_CALENDAR_WEEKDAY_FIRST)
 from resources.lib.playback import PlaybackReader
 
 ID_ROOT = 9000
@@ -29,6 +36,7 @@ ID_PLACEHOLDER = 9002
 ID_RINGING = 9003
 ID_DIM = 9004
 ID_ANALOG = 9100          # group; the layers and the date label are ID_ANALOG_* (9101-9106)
+# ID_CALENDAR (9200) is the calendar group; its controls are ID_CALENDAR_* (9201-9332, see modes_calendar).
 
 ACTION_PREVIOUS_MENU = 10
 ACTION_STOP = 13
@@ -67,6 +75,7 @@ class AodWindow(xbmcgui.WindowXML):
         self._controller: Optional[AodController] = None
         self._monitor: Optional[_AodMonitor] = None
         self._analog: Optional[AnalogMode] = None
+        self._calendar: Optional[CalendarMode] = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._flag_cleared = False  # aod_open=False has been published
@@ -152,18 +161,28 @@ class AodWindow(xbmcgui.WindowXML):
         self._apply_mode(view)
 
     def _apply_mode(self, view: dict) -> None:
-        """Publish the mode property and (re)build or drop the analog mode; never raises."""
+        """Publish the mode property and (re)build or drop the analog and calendar modes; never raises."""
         mode = view["mode"]
         self.setProperty("mode", mode)
         if mode != "analog":
             self._analog = None
-            return
+        if mode != "calendar":
+            self._calendar = None
         try:
-            if self._analog is None:
-                self._analog = AnalogMode(self, view["analog"], addon_dir=self._addon_path)
-            self._analog.apply(view["analog"])
+            if mode == "analog":
+                if self._analog is None:
+                    self._analog = AnalogMode(self, view["analog"], addon_dir=self._addon_path)
+                self._analog.apply(view["analog"])
         except Exception:
             log.error("AOD analog mode failed: %s", traceback.format_exc())
+        try:
+            if mode == "calendar":
+                if self._calendar is None:
+                    self._calendar = CalendarMode(self, view["calendar"], alarms=view["alarms"],
+                                                  read_snooze=ipc.read_snooze, addon_dir=self._addon_path)
+                self._calendar.apply(view["calendar"], view["alarms"])
+        except Exception:
+            log.error("AOD calendar mode failed: %s", traceback.format_exc())
 
     # --- tick thread ---------------------------------------------------------------
 
@@ -185,6 +204,12 @@ class AodWindow(xbmcgui.WindowXML):
                 analog.tick(datetime.now())
             except Exception:
                 log.error("AOD analog tick failed: %s", traceback.format_exc())
+        calendar_mode = self._calendar
+        if calendar_mode is not None:
+            try:
+                calendar_mode.tick(datetime.now())
+            except Exception:
+                log.error("AOD calendar tick failed: %s", traceback.format_exc())
 
     def _apply(self, result: TickResult):
         if result.offset is not None:

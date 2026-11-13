@@ -398,3 +398,167 @@ def test_an_analog_failure_in_apply_view_keeps_the_background_applied(analog_win
 
 def published_is_open(win):
     return not win._stop.is_set()
+
+
+# --- calendar mode ---------------------------------------------------------------------------
+
+from collections import defaultdict  # noqa: E402
+
+from resources.lib.aod import modes_calendar  # noqa: E402
+
+CALENDAR_IDS = tuple(range(9200, 9333))
+
+
+def calendar_config(**over):
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["mode"] = "calendar"
+    cfg["aod"]["calendar"].update(over)
+    return cfg
+
+
+@pytest.fixture
+def cal_win(win, monkeypatch):
+    state = {"cfg": calendar_config()}
+    monkeypatch.setattr(window.config, "read_config", lambda path: copy.deepcopy(state["cfg"]))
+    pool = defaultdict(FakeControl, win.controls)
+    win.getControl = pool.__getitem__
+    win.controls = pool
+    win.state = state
+    return win
+
+
+def cal_calls(win, cid, name):
+    return [c for c in win.controls[cid].calls if c[0] == name]
+
+
+def idle(win):
+    win._controller._is_playing = lambda: False
+    win._controller._read_ringing = lambda: None
+
+
+def test_control_ids_for_calendar():
+    assert (window.ID_CALENDAR, window.ID_CALENDAR_MONTH, window.ID_CALENDAR_WEEKDAY_FIRST,
+            window.ID_CALENDAR_DAY_FIRST, window.ID_CALENDAR_WEEK_FIRST, window.ID_CALENDAR_TODAY,
+            window.ID_CALENDAR_MARKER_FIRST, window.ID_CALENDAR_TIME, window.ID_CALENDAR_DATE,
+            window.ID_CALENDAR_NEXT) == (9200, 9201, 9202, 9210, 9260, 9270, 9280, 9330, 9331, 9332)
+
+
+def test_calendar_mode_creates_and_applies_calendar(cal_win):
+    win = cal_win
+    win.onInit()
+    assert win.props["mode"] == "calendar"
+    assert isinstance(win._calendar, modes_calendar.CalendarMode)
+    assert win._analog is None
+    assert cal_calls(win, window.ID_CALENDAR_WEEKDAY_FIRST, "setLabel")
+    (call,) = cal_calls(win, window.ID_CALENDAR_TODAY, "setImage")
+    assert call[1].endswith(os.path.join("resources", "media", "white.png"))
+
+
+def test_the_calendar_gets_the_snooze_reader_and_the_alarms(cal_win):
+    win = cal_win
+    win.state["cfg"]["alarms"] = [{"id": "a1", "enabled": True, "time": "06:30", "days": [1]}]
+    win.onInit()
+    assert win._calendar._read_snooze is ipc.read_snooze
+    assert win._calendar._alarms == win.state["cfg"]["alarms"]
+
+
+def test_other_modes_have_no_calendar(win):
+    win.onInit()
+    assert win._calendar is None
+
+
+def test_tick_drives_the_calendar(cal_win, monkeypatch):
+    win = cal_win
+    win.onInit()
+    seen = []
+    monkeypatch.setattr(win._calendar, "tick", lambda now: seen.append(now))
+    idle(win)
+    win._tick_once()
+    assert len(seen) == 1 and isinstance(seen[0], datetime)
+
+
+def test_tick_really_draws_the_calendar(cal_win):
+    win = cal_win
+    win.onInit()
+    idle(win)
+    win._tick_once()
+    assert cal_calls(win, window.ID_CALENDAR_TIME, "setLabel")
+    assert cal_calls(win, window.ID_CALENDAR_MONTH, "setLabel")
+
+
+def test_tick_does_not_touch_the_calendar_in_other_modes(win, monkeypatch):
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+    win.onInit()
+    idle(win)
+    win._tick_once()                    # the plain fixture has no calendar controls: touching one would log
+    assert win._calendar is None and not errors
+
+
+def test_a_failing_calendar_tick_does_not_stop_the_window_tick(cal_win, monkeypatch):
+    win = cal_win
+    win.onInit()
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+
+    def boom(now):
+        raise RuntimeError("calendar broke")
+
+    monkeypatch.setattr(win._calendar, "tick", boom)
+    idle(win)
+    win._tick_once()
+    assert errors
+    assert win.controls[window.ID_PLACEHOLDER].calls
+
+
+def test_hot_swap_calendar_analog_digital(cal_win):
+    win = cal_win
+    win.onInit()
+    calendar_mode = win._calendar
+    win.state["cfg"] = analog_config(face="bold")
+    win.reload_view()
+    assert win.props["mode"] == "analog" and win._analog is not None and win._calendar is None
+    win.state["cfg"] = calendar_config(first_day="sun")
+    win.reload_view()
+    assert win.props["mode"] == "calendar" and win._calendar is not None and win._analog is None
+    assert win._calendar is not calendar_mode
+    win.state["cfg"] = copy.deepcopy(config.DEFAULT_CONFIG)
+    win.reload_view()
+    assert win.props["mode"] == "digital" and win._calendar is None and win._analog is None
+    assert win._native_close == []                                          # the window stays open
+
+
+def test_hot_swap_within_calendar_reuses_the_mode_and_reapplies(cal_win):
+    win = cal_win
+    win.onInit()
+    mode = win._calendar
+    win.state["cfg"] = calendar_config(first_day="sat")
+    win.reload_view()
+    assert win._calendar is mode
+    assert cal_calls(win, window.ID_CALENDAR_WEEKDAY_FIRST, "setLabel")[-1][1] == modes_calendar.formats.KodiNames().weekday_short(5)
+
+
+def test_oninit_reentry_reapplies_calendar(cal_win):
+    win = cal_win
+    win.onInit()
+    for cid in (window.ID_CALENDAR_TODAY, window.ID_CALENDAR_WEEKDAY_FIRST):
+        win.controls[cid].calls.clear()
+    win.onInit()
+    assert cal_calls(win, window.ID_CALENDAR_TODAY, "setImage")
+    assert cal_calls(win, window.ID_CALENDAR_WEEKDAY_FIRST, "setLabel")
+    assert len(FakeThread.started) == 1
+
+
+def test_a_calendar_failure_in_apply_view_keeps_the_background_applied(cal_win, monkeypatch):
+    win = cal_win
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+
+    class Broken(modes_calendar.CalendarMode):
+        def apply(self, cfg, alarms):
+            raise RuntimeError("calendar broke")
+
+    monkeypatch.setattr(window, "CalendarMode", Broken)
+    win.onInit()
+    assert any(c[0] == "setColorDiffuse" for c in win.controls[window.ID_BACKGROUND].calls)
+    assert FakeThread.started
+    assert published_is_open(win)

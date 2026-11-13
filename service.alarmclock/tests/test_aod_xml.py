@@ -1,12 +1,13 @@
 """aod.xml structure and the solid-color PNG assets."""
 from __future__ import annotations
 
+import importlib.util
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from PIL import Image
 
-from resources.lib.aod import window
+from resources.lib.aod import modes_calendar, window
 
 ROOT = Path(__file__).resolve().parents[1]
 XML = ROOT / "resources" / "skins" / "Default" / "1080i" / "aod.xml"
@@ -67,8 +68,9 @@ def test_analog_group_is_conditional_on_the_analog_mode():
         "9100", "9101", "9102", "9103", "9104", "9105", "9106"}
 
 
-def test_placeholder_is_hidden_in_analog_mode():
-    assert by_id(9002).find("visible").text == "!String.IsEqual(Window.Property(mode),analog)"
+def test_placeholder_is_hidden_in_analog_and_calendar_mode():
+    assert by_id(9002).find("visible").text == (
+        "!String.IsEqual(Window.Property(mode),analog) + !String.IsEqual(Window.Property(mode),calendar)")
 
 
 def test_analog_layers_are_centred_1080_squares():
@@ -136,3 +138,116 @@ def test_analog_date_label_is_clear_of_every_dial_mark():
     for face in ("classic", "minimal", "bold"):
         alpha = Image.open(MEDIA / "analog" / face / "dial.png").convert("RGBA").getchannel("A")
         assert alpha.crop((left, top, left + width, top + height)).getbbox() is None, face
+
+
+# --- calendar group --------------------------------------------------------------------------
+
+TOOL = ROOT / "tools" / "generate_calendar_xml.py"
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("generate_calendar_xml", TOOL)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def rect(c):
+    return tuple(int(c.find(t).text) for t in ("left", "top", "width", "height"))
+
+
+def calendar_ids():
+    return [c.get("id") for c in by_id(9200).iter("control") if c.get("id")]
+
+
+def test_calendar_group_sits_after_analog_and_before_the_dim_overlay_inside_the_root():
+    assert order(9100) < order(9106) < order(9200) < order(9201) < order(9332) < order(9004)
+    assert "9200" in [c.get("id") for c in by_id(9000).findall("control")]
+
+
+def test_calendar_group_is_conditional_on_the_calendar_mode():
+    group = by_id(9200)
+    assert group.get("type") == "group"
+    assert group.find("visible").text == "String.IsEqual(Window.Property(mode),calendar)"
+
+
+def test_calendar_group_holds_exactly_the_expected_ids():
+    expected = ({9200, 9201, 9270, 9330, 9331, 9332} | set(range(9202, 9209)) | set(range(9210, 9252))
+                | set(range(9260, 9266)) | set(range(9280, 9322)))
+    ids = calendar_ids()
+    assert len(ids) == len(set(ids))
+    assert {int(i) for i in ids} == expected
+
+
+def test_calendar_id_constants_match_the_xml_and_window():
+    m = modes_calendar
+    assert (window.ID_CALENDAR, window.ID_CALENDAR_MONTH, window.ID_CALENDAR_WEEKDAY_FIRST,
+            window.ID_CALENDAR_DAY_FIRST, window.ID_CALENDAR_WEEK_FIRST, window.ID_CALENDAR_TODAY,
+            window.ID_CALENDAR_MARKER_FIRST, window.ID_CALENDAR_TIME, window.ID_CALENDAR_DATE,
+            window.ID_CALENDAR_NEXT) == (m.ID_GROUP, m.ID_MONTH, m.ID_WEEKDAY_FIRST, m.ID_DAY_FIRST,
+                                         m.ID_WEEK_FIRST, m.ID_TODAY, m.ID_MARKER_FIRST, m.ID_TIME, m.ID_DATE,
+                                         m.ID_NEXT)
+    for cid in (m.ID_GROUP, m.ID_MONTH, m.ID_WEEKDAY_FIRST, m.ID_WEEKDAY_FIRST + 6, m.ID_DAY_FIRST,
+                m.ID_DAY_FIRST + 41, m.ID_WEEK_FIRST, m.ID_WEEK_FIRST + 5, m.ID_TODAY, m.ID_MARKER_FIRST,
+                m.ID_MARKER_FIRST + 41, m.ID_TIME, m.ID_DATE, m.ID_NEXT):
+        by_id(cid)
+
+
+def test_calendar_headers_and_fonts():
+    month = by_id(9201)
+    assert month.get("type") == "label" and rect(month) == (170, 110, 980, 80)
+    assert month.find("font").text == "font60" and month.find("align").text == "left"
+    for i in range(7):
+        c = by_id(9202 + i)
+        assert c.get("type") == "label" and rect(c) == (170 + 140 * i, 200, 140, 60)
+    for cid, font in ((9330, "font_clock"), (9331, "font52_title"), (9332, "font37")):
+        assert by_id(cid).find("font").text == font and by_id(cid).find("align").text == "center"
+    assert rect(by_id(9330)) == (1260, 340, 564, 110)
+    assert rect(by_id(9331)) == (1260, 470, 564, 70)
+    assert rect(by_id(9332)) == (1260, 560, 564, 60)
+
+
+def test_calendar_grid_geometry():
+    for i in range(42):
+        row, col = divmod(i, 7)
+        left, top = 170 + 140 * col, 270 + 110 * row
+        day = by_id(9210 + i)
+        assert day.get("type") == "label" and rect(day) == (left, top, 140, 80)
+        assert day.find("align").text == "center" and day.find("aligny").text == "center"
+        assert day.find("font").text == "font45" and day.find("textcolor").text == "FFFFFFFF"
+        marker = by_id(9280 + i)
+        assert marker.get("type") == "image" and rect(marker) == (left + 64, top + 82, 12, 12)
+        assert modes_calendar.today_position(i) == (left + 10, top)
+    for r in range(6):
+        week = by_id(9260 + r)
+        assert rect(week) == (90, 270 + 110 * r, 80, 80)
+        assert week.find("font").text == "font37" and week.find("align").text == "right"
+        assert week.find("textcolor").text == "88FFFFFF"
+    today = by_id(9270)
+    assert today.get("type") == "image" and rect(today)[2:] == (120, 80)
+
+
+def test_calendar_controls_stay_inside_the_safe_area_with_the_burn_in_tolerance():
+    # Safe area x 96..1824, y 54..1026; the root group can shift +-8 px, so the rectangles must lie in the
+    # area widened by that tolerance (the text of the week numbers is right-aligned, well inside).
+    tol = 8
+    for c in by_id(9200).iter("control"):
+        if c.get("id") == "9200":
+            continue
+        left, top, width, height = rect(c)
+        assert left >= 96 - tol and top >= 54 - tol, c.get("id")
+        assert left + width <= 1824 + tol and top + height <= 1026 + tol, c.get("id")
+
+
+def test_generator_output_is_embedded_verbatim_and_between_the_markers():
+    text = XML.read_text(encoding="utf-8")
+    group = load_tool().render_group()
+    assert group in text
+    begin, end = text.index("<!-- calendar:begin -->"), text.index("<!-- calendar:end -->")
+    assert begin < text.index(group) < end
+
+
+def test_generator_rewrite_is_idempotent():
+    tool = load_tool()
+    text = XML.read_text(encoding="utf-8")
+    assert tool.rewrite(text) == text

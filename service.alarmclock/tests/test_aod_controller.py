@@ -235,7 +235,7 @@ def test_malformed_config_dict_does_not_crash():
 
 def test_view_shape():
     v = Ports().controller().view()
-    assert set(v) == {"background", "dim_level", "mode", "analog"}
+    assert set(v) == {"background", "dim_level", "mode", "analog", "calendar", "alarms"}
     assert isinstance(v["dim_level"], float)
     assert set(v["background"]) == {"type", "value"}
 
@@ -320,3 +320,33 @@ def test_view_textures_unresolvable_image_falls_back_to_black():
     assert t["background_color"] == "FF000000"
     t = view_textures(view, MEDIA, resolve_media=lambda mid: None)
     assert t["background_color"] == "FF000000"
+
+
+def test_view_carries_the_calendar_section_and_the_alarms():
+    v = Ports().controller().view()
+    assert v["calendar"] == config.DEFAULT_CONFIG["aod"]["calendar"]
+    assert v["alarms"] == []
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["mode"] = "calendar"
+    cfg["aod"]["calendar"].update(first_day="sun", week_numbers=True)
+    cfg["alarms"] = [{"id": "a1", "enabled": True, "time": "06:30", "days": [1]}]
+    v = Ports(cfg=cfg).controller().view()
+    assert v["mode"] == "calendar"
+    assert v["calendar"]["first_day"] == "sun" and v["calendar"]["week_numbers"] is True
+    assert v["alarms"] == cfg["alarms"]
+
+
+def test_view_calendar_and_alarms_survive_a_malformed_config():
+    v = Ports(cfg={"aod": {"calendar": {"first_day": None, "week_numbers": True}}, "alarms": "oops"}).controller().view()
+    assert v["calendar"]["first_day"] == "mon" and v["calendar"]["week_numbers"] is True
+    assert v["alarms"] == []
+
+
+def test_view_calendar_and_alarms_are_copies_not_the_live_config():
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["alarms"] = [{"id": "a1", "days": [1]}]
+    c = Ports(cfg=cfg).controller()
+    c.view()["calendar"]["first_day"] = "sat"
+    c.view()["alarms"][0]["days"].append(2)
+    assert c.view()["calendar"]["first_day"] == "mon"
+    assert c.view()["alarms"][0]["days"] == [1]
