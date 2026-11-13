@@ -12,8 +12,6 @@ from typing import List, Optional, Tuple
 
 # A loop that has not ticked for longer than this is considered to have been asleep.
 ASLEEP_GAP = timedelta(seconds=120)
-# A forward DST change makes the wall clock jump by one hour between two ticks of a running loop.
-DST_JUMP = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -32,6 +30,12 @@ def _one_shot_date(alarm: dict) -> Optional[date]:
     if not value:
         return None
     return date.fromisoformat(value)
+
+
+def _real_elapsed(earlier: datetime, later: datetime) -> timedelta:
+    """Wall-clock difference minus the change in local UTC offset (the local zone, naive inputs)."""
+    offset_change = later.astimezone().utcoffset() - earlier.astimezone().utcoffset()
+    return (later - earlier) - offset_change
 
 
 def fires_on(alarm: dict, day: date) -> bool:
@@ -76,15 +80,13 @@ def due_fires(alarms: List[dict], last_check: datetime, now: datetime,
     """Occurrences in (last_check, now] split into (to_fire, skipped_late).
 
     An occurrence is skipped-late only if it is more than `grace_minutes` old and the gap
-    since `last_check` exceeds 120 s. A gap of one hour (plus up to 120 s) is read as a
-    forward DST jump of a running loop, not as sleep, so an alarm inside the lost hour fires.
+    since `last_check` exceeds 120 s, measured as real elapsed time (wall-clock difference
+    corrected for any UTC-offset change), so a DST jump of a running loop is not "asleep".
     """
     if now <= last_check:
         return [], []
     grace = timedelta(minutes=grace_minutes)
-    gap = now - last_check
-    dst_jump = DST_JUMP <= gap <= DST_JUMP + ASLEEP_GAP
-    was_asleep = gap > ASLEEP_GAP and not dst_jump
+    was_asleep = _real_elapsed(last_check, now) > ASLEEP_GAP
     to_fire: List[Fire] = []
     skipped: List[Fire] = []
     for alarm in alarms:

@@ -53,7 +53,7 @@ def test_woke_within_grace_still_fires():
     assert len(to_fire) == 1
 
 
-def test_dst_spring_forward_gap_still_fires():  # wall clock jumps 01:59:59 -> 03:00:00 while running
+def test_dst_spring_forward_gap_still_fires(us_eastern):  # wall clock jumps 01:59:59 -> 03:00:00 while running
     a = make_alarm(time="02:30", days=EVERY_DAY)
     to_fire, skipped = due_fires([a], T(2026, 3, 8, 1, 59, 59), T(2026, 3, 8, 3, 0, 0), 5)
     assert len(to_fire) == 1 and skipped == []
@@ -67,3 +67,15 @@ def test_clock_goes_backwards_returns_nothing():  # DST fall-back / NTP step
 def test_next_alarm_picks_earliest():
     a, b = make_alarm(id="a", time="08:00"), make_alarm(id="b", time="07:00")
     assert next_alarm([a, b], T(2026, 11, 16, 6, 0))[0] == "b"
+
+
+def test_one_hour_sleep_is_not_mistaken_for_dst(us_eastern):
+    a = make_alarm(time="06:30", days=EVERY_DAY)
+    to_fire, skipped = due_fires([a], T(2026, 11, 14, 5, 39, 59), T(2026, 11, 14, 6, 40, 0), 5)
+    assert to_fire == [] and len(skipped) == 1
+
+
+def test_sleep_across_spring_forward_is_still_asleep(us_eastern):
+    a = make_alarm(time="02:30", days=EVERY_DAY)
+    to_fire, skipped = due_fires([a], T(2026, 3, 8, 0, 59, 59), T(2026, 3, 8, 4, 0, 0), 5)
+    assert to_fire == [] and len(skipped) == 1
