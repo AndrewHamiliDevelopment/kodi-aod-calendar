@@ -128,7 +128,7 @@ This needs a real Kodi (symlink `service.alarmclock/` into the Kodi `addons` dir
 ## Task 3: Scheduler (pure Python)
 
 **Files:**
-- Create: `resources/lib/scheduler.py`, `tests/helpers.py`
+- Create: `resources/lib/scheduler.py`, `tests/helpers.py`, `tests/conftest.py` (fixture `us_eastern`: sets `TZ=EST5EDT,M3.2.0,M11.1.0`, calls `time.tzset()`, restores both afterwards)
 - Test: `tests/test_scheduler.py`
 
 **Interfaces:**
@@ -166,10 +166,18 @@ def test_woke_within_grace_still_fires():
     a = make_alarm(time="06:30", days=[1,2,3,4,5,6,7])
     to_fire, _ = due_fires([a], T(2026,11,14,3,0), T(2026,11,14,6,33), 5)
     assert len(to_fire) == 1
-def test_dst_spring_forward_gap_still_fires():      # wall clock jumps 01:59:59 -> 03:00:00 while running
+def test_dst_spring_forward_gap_still_fires(us_eastern):   # wall clock jumps 01:59:59 -> 03:00:00 while running (1 s of real time)
     a = make_alarm(time="02:30", days=[1,2,3,4,5,6,7])
     to_fire, skipped = due_fires([a], T(2026,3,8,1,59,59), T(2026,3,8,3,0,0), 5)
     assert len(to_fire) == 1 and skipped == []
+def test_one_hour_sleep_is_not_mistaken_for_dst(us_eastern):   # same UTC offset, 3601 s gap: the device was asleep
+    a = make_alarm(time="06:30", days=[1,2,3,4,5,6,7])
+    to_fire, skipped = due_fires([a], T(2026,11,14,5,39,59), T(2026,11,14,6,40,0), 5)
+    assert to_fire == [] and len(skipped) == 1
+def test_sleep_across_spring_forward_is_still_asleep(us_eastern):   # 00:59:59 -> 04:00:00 wall clock is 2 h real
+    a = make_alarm(time="02:30", days=[1,2,3,4,5,6,7])
+    to_fire, skipped = due_fires([a], T(2026,3,8,0,59,59), T(2026,3,8,4,0,0), 5)
+    assert to_fire == [] and len(skipped) == 1
 def test_clock_goes_backwards_returns_nothing():    # DST fall-back / NTP step
     a = make_alarm(time="01:30", days=[1,2,3,4,5,6,7])
     assert due_fires([a], T(2026,11,1,1,59,59), T(2026,11,1,1,0,0), 5) == ([], [])
@@ -178,7 +186,7 @@ def test_next_alarm_picks_earliest():
     assert next_alarm([a, b], T(2026,11,16,6,0))[0] == "b"
 ```
 
-Rule for lateness: a candidate in `(last_check, now]` is skipped-late only if `now - fire_at > grace_minutes` **and** `now - last_check > 120 s` (a continuously running loop whose wall clock jumped is not "asleep").
+Rule for lateness: a candidate in `(last_check, now]` is skipped-late only if `now - fire_at > grace_minutes` **and** the real time elapsed since `last_check` exceeds 120 s, where real elapsed = `(now - last_check)` minus the change in local UTC offset between the two instants (`dt.astimezone().utcoffset()` on the naive datetimes, which works on Python 3.8). A forward DST jump of a running loop is then about 1 s of real time (not asleep), while a one-hour sleep stays 3,600 s (asleep). Do not special-case gap lengths.
 - [ ] **Step 2: Run `pytest tests/test_scheduler.py -q`; expect FAIL** (ImportError).
 - [ ] **Step 3: Implement** the four functions with `datetime.combine` / `timedelta(days=1)` stepping on dates (never adding 24 h to a datetime); `due_fires` loops `next_fire` from `last_check` until past `now`.
 - [ ] **Step 4: Run; expect all pass.**
