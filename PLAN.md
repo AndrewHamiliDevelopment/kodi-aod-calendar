@@ -326,7 +326,8 @@ def test_stop_cancels_loop_and_ramp():
 def test_scheduled_fire_sequence():          # video playing, alarm due 06:30:00
     tick_at(6,30,0)
     assert engine.status()["state"] == "ringing" and ui.events[:2] == [("show_ringing","Weekday wake-up","a1"), ("wake_screen",)]
-    assert [c[0] for c in k.mutating_calls][:2] == ["Player.Stop", "play_file"]
+    names = [c[0] for c in k.mutating_calls]       # Task 5: volume and mute are set before the sound starts
+    assert names[0] == "Player.Stop" and names.index("Application.SetVolume") < names.index("play_file")
 def test_late_fire_beyond_grace_is_skipped():
     tick_at(5,0,0); tick_at(6,40,0); assert engine.status()["state"] == "idle" and k.mutating_calls == []
 def test_dismiss_restores_and_idles():
