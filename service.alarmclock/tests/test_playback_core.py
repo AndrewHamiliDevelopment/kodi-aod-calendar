@@ -246,3 +246,105 @@ def test_restore_falls_back_to_file_on_playlist_mismatch_or_rpc_error():
         restore_all(Playback(k), snap, restore_volume=False, restore_mute=False)
         opens = [c[1]["item"] for c in k.calls if c[0] == "Player.Open"]
         assert opens == [{"file": "/m/a.mkv"}], mutate
+
+
+# --- restore order and verification (device finding: Kodi ignored the volume restore) ---------
+
+def _names(k):
+    return [c[0] for c in k.calls]
+
+
+def _sleeps(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr("resources.lib.playback.time.sleep", sleeps.append)
+    return sleeps
+
+
+def test_restore_sets_volume_and_mute_before_resuming_media(monkeypatch):
+    sleeps = _sleeps(monkeypatch)
+    k = FakeKodi(volume=25, muted=False)
+    snap = Snapshot("video", "/m/a.mkv", 10.0, False, None, None, 15, True)
+    restore_all(Playback(k), snap)
+    names = _names(k)
+    assert names.index("Application.SetVolume") < names.index("Player.Open")
+    assert names.index("Application.SetMute") < names.index("Player.Open")
+    assert (k.volume, k.muted) == (15, True) and sleeps == []
+
+
+def test_restore_retries_once_when_kodi_ignores_the_first_set_volume(monkeypatch):
+    sleeps = _sleeps(monkeypatch)
+    k = FakeKodi(volume=25, ignore_set_volume=1)
+    snap = Snapshot(None, None, 0.0, False, None, None, 15, False)
+    restore_all(Playback(k), snap)
+    assert k.volume == 15
+    assert sleeps == [0.3]
+    assert _names(k).count("Application.SetVolume") == 2
+
+
+def test_restore_retry_also_covers_media_resume(monkeypatch):
+    sleeps = _sleeps(monkeypatch)
+    k = FakeKodi(volume=25, ignore_set_volume=1)
+    snap = Snapshot("video", "/m/a.mkv", 10.0, False, None, None, 15, False)
+    restore_all(Playback(k), snap)
+    names = _names(k)
+    assert k.volume == 15 and sleeps == [0.3]
+    # verified after the media step: the verification read comes after Player.Open
+    assert names.index("Application.GetProperties", names.index("Player.Open")) > names.index("Player.Open")
+
+
+def test_restore_gives_up_after_three_retries_and_warns(monkeypatch):
+    sleeps = _sleeps(monkeypatch)
+    warnings = []
+    monkeypatch.setattr("resources.lib.playback.log.warning", lambda m, *a: warnings.append(m % a))
+    k = FakeKodi(volume=25, ignore_set_volume=10)
+    snap = Snapshot(None, None, 0.0, False, None, None, 15, False)
+    restore_all(Playback(k), snap, restore_mute=False)  # must not raise or loop forever
+    assert k.volume == 25
+    assert sleeps == [0.3, 0.3, 0.3]
+    assert _names(k).count("Application.SetVolume") == 4
+    assert any("volume" in w.lower() for w in warnings)
+
+
+def test_restore_verifies_mute_and_reapplies_it(monkeypatch):
+    sleeps = _sleeps(monkeypatch)
+    k = FakeKodi(volume=15, muted=False)
+    real_rpc = k.rpc
+    state = {"ignored": False}
+
+    def rpc(method, params=None):
+        if method == "Application.SetMute" and not state["ignored"]:
+            state["ignored"] = True
+            k.calls.append((method, params or {}))
+            return {"result": "OK"}
+        return real_rpc(method, params)
+
+    monkeypatch.setattr(k, "rpc", rpc)
+    snap = Snapshot(None, None, 0.0, False, None, None, 15, True)
+    restore_all(Playback(k), snap)
+    assert k.muted is True and sleeps == [0.3]
+
+
+def test_restore_does_not_sleep_when_first_read_matches(monkeypatch):
+    sleeps = _sleeps(monkeypatch)
+    k = FakeKodi(volume=25)
+    restore_all(Playback(k), Snapshot(None, None, 0.0, False, None, None, 15, False),
+                restore_mute=False)
+    assert sleeps == [] and k.volume == 15
+    assert _names(k).count("Application.GetProperties") == 1
+
+
+def test_restore_with_all_flags_false_makes_no_calls_and_no_verification_read():
+    k = FakeKodi(VIDEO)
+    restore_all(Playback(k), SNAP, resume_media=False, restore_volume=False, restore_mute=False)
+    assert k.mutating_calls == []
+    assert "Application.GetProperties" not in _names(k)
+
+
+def test_restore_logs_diagnostics_at_info(monkeypatch):
+    _sleeps(monkeypatch)
+    lines = []
+    monkeypatch.setattr("resources.lib.playback.log.info", lambda m, *a: lines.append(m % a))
+    k = FakeKodi(volume=25, ignore_set_volume=1)
+    restore_all(Playback(k), Snapshot(None, None, 0.0, False, None, None, 15, False))
+    text = "\n".join(lines)
+    assert "restore" in text and "wanted" in text and "got" in text and "retry" in text

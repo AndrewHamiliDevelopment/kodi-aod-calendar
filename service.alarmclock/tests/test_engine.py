@@ -759,3 +759,18 @@ def test_failing_occurrence_does_not_drop_the_missed_notify_or_get_marked_fired(
     r.tick_at(6, 33, 0)  # 06:30 is due (within grace), 06:20 is missed
     assert r.ui.notifies == ["Missed alarm: Second 06:20"]
     assert ("a1", D(6, 30, 0)) not in r.engine._fired
+
+
+def test_dismiss_over_fake_kodi_ends_at_the_pre_alarm_volume(monkeypatch):
+    monkeypatch.setattr("resources.lib.playback.time.sleep", lambda s: None)
+    k = FakeKodi(VIDEO, volume=15)
+    clock = [D(6, 0)]
+    cfg = make_cfg([make_alarm(time="06:01", days=[1], volume={"start": 5, "end": 25, "ramp_seconds": 20})])
+    engine = AlarmEngine(lambda: cfg, Playback(k), FakeUi(), lambda s: "/s/a.wav", "/s/d.wav",
+                         MemoryStore(), lambda i: None, now=lambda: clock[0])
+    engine.tick()
+    clock[0] = D(6, 1, 1)
+    engine.tick()
+    assert engine.status()["state"] == "ringing" and k.volume != 15
+    assert engine.dismiss()
+    assert k.volume == 15 and k.now_playing["file"] == "/m/a.mkv"

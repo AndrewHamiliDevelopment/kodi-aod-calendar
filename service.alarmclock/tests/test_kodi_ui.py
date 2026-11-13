@@ -19,11 +19,11 @@ def test_show_ringing_posts_a_notification_without_sound(monkeypatch):
     assert calls == [("Alarm", "Wake up", xbmcgui.NOTIFICATION_INFO, 5000, False)]
 
 
-def test_wake_screen_deactivates_the_screensaver(monkeypatch):
+def test_wake_screen_runs_the_wakeup_builtin(monkeypatch):
     builtins = []
     monkeypatch.setattr(xbmc, "executebuiltin", lambda b, *a, **k: builtins.append(b))
     KodiUi().wake_screen()
-    assert builtins == ["deactivatescreensaver"]
+    assert builtins == ["WakeUp"]
 
 
 def test_notify_shows_a_warning_notification(monkeypatch):

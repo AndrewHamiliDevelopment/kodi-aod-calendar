@@ -27,6 +27,8 @@ STREAM_PREFIXES = ("pvr://", "http://", "https://", "rtsp://", "rtmp://", "udp:/
                    "rtp://", "mms://")
 WAIT_POLL_SECONDS = 0.2
 WAIT_MAX_SECONDS = 10.0
+RESTORE_RETRIES = 3  # re-applications of volume/mute when the read-back does not match
+RESTORE_RETRY_SECONDS = 0.3
 SFX_REPEAT_SECONDS = 10.5  # playSFX plays a short clip once; repeat it a little after it ends
 QUICK_END_SECONDS = 2.0  # a sound that ends sooner than this after starting is "quick"
 QUICK_END_LIMIT = 3  # consecutive quick endings before falling back one stage
@@ -293,12 +295,46 @@ class Playback(PlaybackReader):
                 restore_mute: bool) -> None:
         _check_reason(reason)
         with self._lock:
+            log.info("restore: snapshot volume=%s muted=%s restore_volume=%s restore_mute=%s "
+                     "resume_media=%s", snap.volume, snap.muted, restore_volume, restore_mute,
+                     resume_media and snap.has_media)
+            # volume and mute first so resumed media never plays at the alarm's level
+            self._apply_volume_mute(snap, restore_volume, restore_mute)
             if resume_media and snap.has_media:
                 self._resume_media(snap)
-            if restore_volume:
-                self._try_rpc("Application.SetVolume", {"volume": snap.volume})
-            if restore_mute:
-                self._try_rpc("Application.SetMute", {"mute": snap.muted})
+            if restore_volume or restore_mute:
+                self._verify_volume_mute(snap, restore_volume, restore_mute)
+
+    def _apply_volume_mute(self, snap: Snapshot, volume: bool, mute: bool) -> None:
+        if volume:
+            self._try_rpc("Application.SetVolume", {"volume": snap.volume})
+        if mute:
+            self._try_rpc("Application.SetMute", {"mute": snap.muted})
+
+    def _verify_volume_mute(self, snap: Snapshot, volume: bool, mute: bool) -> None:
+        """Read back volume/mute and re-apply what Kodi did not take (it can ignore a call while
+        a stream is starting). At most RESTORE_RETRIES retries; never raises."""
+        for attempt in range(RESTORE_RETRIES + 1):
+            got = self._read_volume_mute()
+            wanted = (snap.volume if volume else None, snap.muted if mute else None)
+            if got is None:
+                log.warning("restore: could not read volume/mute to verify")
+                return
+            bad_volume = volume and got[0] != snap.volume
+            bad_mute = mute and got[1] != snap.muted
+            log.info("restore verify %d: wanted volume=%s muted=%s got volume=%s muted=%s",
+                     attempt, wanted[0], wanted[1], got[0], got[1])
+            if not (bad_volume or bad_mute):
+                return
+            if attempt == RESTORE_RETRIES:
+                log.warning("restore: volume/mute still wrong after %d retries (wanted volume=%s "
+                            "muted=%s, got volume=%s muted=%s)", RESTORE_RETRIES, wanted[0],
+                            wanted[1], got[0], got[1])
+                return
+            log.info("restore retry %d: re-applying volume=%s mute=%s", attempt + 1, bad_volume,
+                     bad_mute)
+            time.sleep(RESTORE_RETRY_SECONDS)
+            self._apply_volume_mute(snap, bad_volume, bad_mute)
 
     # --- internals ------------------------------------------------------------------
 

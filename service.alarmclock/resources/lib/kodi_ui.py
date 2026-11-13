@@ -28,7 +28,7 @@ class KodiUi:
         log.debug("alarm idle")
 
     def wake_screen(self) -> None:
-        xbmc.executebuiltin("deactivatescreensaver")
+        xbmc.executebuiltin("WakeUp")
 
     def notify(self, message: str) -> None:
         xbmcgui.Dialog().notification("Alarm Clock", message, xbmcgui.NOTIFICATION_WARNING,

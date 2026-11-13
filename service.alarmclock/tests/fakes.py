@@ -23,9 +23,11 @@ def _seconds(t: dict) -> float:
 
 class FakeKodi:
     def __init__(self, now_playing: Optional[dict] = None, volume: int = 50, muted: bool = False,
-                 playlist_survives_open: bool = True, fail_sfx: bool = False):
+                 playlist_survives_open: bool = True, fail_sfx: bool = False,
+                 ignore_set_volume: int = 0):
         self.playlist_survives_open = playlist_survives_open
         self.fail_sfx = fail_sfx
+        self.ignore_set_volume = ignore_set_volume  # first N SetVolume calls are recorded but ignored
         self.calls: List[Tuple] = []
         self.volume = volume
         self.muted = muted
@@ -168,6 +170,9 @@ class FakeKodi:
         return {"volume": self.volume, "muted": self.muted}
 
     def _rpc_Application_SetVolume(self, params: dict) -> str:
+        if self.ignore_set_volume > 0:
+            self.ignore_set_volume -= 1
+            return "OK"
         self.volume = params["volume"]
         return "OK"
 
