@@ -1,0 +1,143 @@
+"""IPC between the service, the AOD window and the web server.
+
+The AOD window and the service are separate Kodi script instances, so they share state only through
+Window(10000) properties and talk through NotifyAll notifications. xbmc and xbmcgui are resolved at
+call time (not import time) so tests can monkeypatch them.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Optional, Tuple
+
+import xbmc
+import xbmcgui
+
+ADDON_ID = "service.alarmclock"
+COMMANDS = ("snooze", "dismiss", "close_aod")
+
+PROP_RINGING = "alarmclock.ringing"
+PROP_PREVIEW = "alarmclock.preview"
+PROP_SNOOZE_UNTIL = "alarmclock.snooze_until"
+PROP_AOD_OPEN = "alarmclock.aod_open"
+
+_HOME_WINDOW = 10000
+
+
+# --- notifications -------------------------------------------------------------------
+
+def send_command(cmd: str) -> None:
+    if cmd not in COMMANDS:
+        raise ValueError("unknown command: %r" % (cmd,))
+    xbmc.executebuiltin("NotifyAll(%s,command,%s)" % (ADDON_ID, json.dumps({"cmd": cmd})))
+
+
+def notify_config_changed() -> None:
+    xbmc.executebuiltin("NotifyAll(%s,config_changed)" % ADDON_ID)
+
+
+def open_aod() -> None:
+    xbmc.executebuiltin("RunScript(%s,aod)" % ADDON_ID)
+
+
+def _extract_object(data) -> Optional[dict]:
+    """Pull the JSON object out of Kodi's notification data.
+
+    Accepts a bare object string, a list whose first element is an object, or a list whose first
+    element is a string holding a JSON object (how a script-sent builtin NotifyAll arrives).
+    """
+    value = json.loads(data)
+    if isinstance(value, list):
+        if not value:
+            return None
+        value = value[0]
+        if isinstance(value, str):
+            value = json.loads(value)
+    return value if isinstance(value, dict) else None
+
+
+def parse_notification(sender: str, method: str, data: str) -> Optional[Tuple[str, dict]]:
+    if sender != ADDON_ID:
+        return None
+    if method == "Other.config_changed":
+        return ("config_changed", {})
+    if method != "Other.command":
+        return None
+    try:
+        payload = _extract_object(data)
+    except (TypeError, ValueError):
+        return None
+    if payload is None:
+        return None
+    cmd = payload.get("cmd")
+    if not isinstance(cmd, str) or cmd not in COMMANDS:
+        return None
+    return ("command", {"cmd": cmd})
+
+
+# --- window properties ---------------------------------------------------------------
+
+def _window():
+    return xbmcgui.Window(_HOME_WINDOW)
+
+
+def _publish_json(name: str, value: Optional[dict]) -> None:
+    if value is None:
+        _window().clearProperty(name)
+    else:
+        _window().setProperty(name, json.dumps(value))
+
+
+def _read_json(name: str) -> Optional[dict]:
+    raw = _window().getProperty(name)
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def publish_ringing(info: Optional[dict]) -> None:
+    _publish_json(PROP_RINGING, info)
+
+
+def read_ringing() -> Optional[dict]:
+    return _read_json(PROP_RINGING)
+
+
+def publish_preview(aod_cfg: Optional[dict]) -> None:
+    _publish_json(PROP_PREVIEW, aod_cfg)
+
+
+def read_preview() -> Optional[dict]:
+    return _read_json(PROP_PREVIEW)
+
+
+def publish_snooze(until: Optional[datetime]) -> None:
+    if until is None:
+        _window().clearProperty(PROP_SNOOZE_UNTIL)
+    else:
+        _window().setProperty(PROP_SNOOZE_UNTIL, until.isoformat())
+
+
+def read_snooze() -> Optional[datetime]:
+    raw = _window().getProperty(PROP_SNOOZE_UNTIL)
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def publish_aod_open(is_open: bool) -> None:
+    if is_open:
+        _window().setProperty(PROP_AOD_OPEN, "true")
+    else:
+        _window().clearProperty(PROP_AOD_OPEN)
+
+
+def is_aod_open() -> bool:
+    return _window().getProperty(PROP_AOD_OPEN) == "true"
