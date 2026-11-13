@@ -1,77 +1,104 @@
 """Background service entry point: builds the alarm engine and runs the one-second loop."""
 from __future__ import annotations
 
+import json
 import os
-from datetime import datetime, timedelta
+import traceback
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Callable, Optional
 
 import xbmc
 import xbmcaddon
 import xbmcvfs
 
-from resources.lib import ipc, log
-from resources.lib.engine import AlarmEngine
+from resources.lib import config, ipc, log
+from resources.lib.config import ConfigStore
+from resources.lib.engine import AlarmEngine, UiPort
 from resources.lib.kodi_ui import KodiUi
 from resources.lib.playback import Playback
+from resources.lib.sounds import Sounds
 
 DEFAULT_SOUND_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   "resources", "sounds", "default_alarm.wav")
 
 
-class MemoryTickStore:
-    """In-memory LastTickStore; persistence arrives with the config store (Task 11)."""
+class FileTickStore:
+    """LastTickStore backed by state.json; neither method ever raises."""
 
-    def __init__(self):
-        self._value: Optional[datetime] = None
+    def __init__(self, path: str):
+        self._path = path
 
     def load(self) -> Optional[datetime]:
-        return self._value
+        try:
+            with open(self._path, "r", encoding="utf-8") as fh:
+                when = datetime.fromisoformat(json.load(fh)["last_tick"])
+        except Exception:  # missing, unreadable, bad JSON, wrong shape or bad timestamp
+            return None
+        return when if when.tzinfo is None else None  # the engine compares against naive local time
 
     def save(self, when: datetime) -> None:
-        self._value = when
+        try:
+            config.atomic_write_json(self._path, {"last_tick": when.isoformat()})
+        except Exception as exc:
+            log.warning("cannot save the last tick to %s: %r", self._path, exc)
 
 
-def _bootstrap_config(now: datetime, with_alarm: bool) -> dict:
-    """TEMPORARY until the real config store (Task 11).
+@dataclass
+class Services:
+    store: ConfigStore
+    sounds: Sounds
+    engine: AlarmEngine
+    playback: Playback
 
-    The alarm fires one minute after startup with a deliberately quiet ramp for device testing.
-    """
-    alarms = []
-    if with_alarm:
-        alarms.append({
-            "id": "bootstrap", "label": "Bootstrap alarm", "enabled": True,
-            "time": (now + timedelta(minutes=1)).strftime("%H:%M"),
-            "days": [1, 2, 3, 4, 5, 6, 7], "one_shot_date": None,
-            "sound": {"type": "default"},
-            "volume": {"start": 5, "end": 25, "ramp_seconds": 20},
-            "snooze_minutes": 9, "max_snoozes": 3, "auto_stop_minutes": 30,
-        })
-    return {
-        "playback": {"resume_after_alarm": True, "restore_volume": True, "override_mute": True,
-                     "yield_aod_to_playback": True, "grace_minutes": 5},
-        "alarms": alarms,
-    }
+    def poll(self) -> None:
+        """Once per second: pick up hand edits of config.json, then tick the engine.
+
+        The two steps are independent so a failing reload can never stop alarms from ticking. They are
+        never nested: the engine calls into the store while holding its own lock (order engine -> store),
+        so the store lock must never be held while the engine runs.
+        """
+        try:
+            if self.store.reload_if_changed():
+                log.info("config reloaded: %d alarms", len(self.store.get()["alarms"]))
+        except Exception:
+            log.error("config reload failed: %s", traceback.format_exc())
+        try:
+            self.engine.tick()
+        except Exception:
+            log.error("engine tick failed: %s", traceback.format_exc())
 
 
-def build(kodi_port=None, now: Callable[[], datetime] = datetime.now,
-          bootstrap_alarm: bool = True) -> AlarmEngine:
-    config = _bootstrap_config(now(), bootstrap_alarm)
-    return AlarmEngine(
-        get_config=lambda: config,
-        playback=Playback(kodi_port),
-        ui=KodiUi(),
-        resolve_sound=lambda sound: DEFAULT_SOUND_PATH,  # custom sounds arrive in Tasks 10-11
+def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.now,
+          ui: Optional[UiPort] = None) -> Services:
+    store = ConfigStore(os.path.join(data_dir, "config.json"))
+    store.load()
+    sounds = Sounds(data_dir, DEFAULT_SOUND_PATH)
+    playback = Playback(kodi_port)
+
+    def disable_one_shot(alarm_id: str) -> None:
+        def mutator(cfg: dict) -> None:
+            for alarm in cfg["alarms"]:
+                if alarm.get("id") == alarm_id:
+                    alarm["enabled"] = False
+
+        try:
+            store.update(mutator)
+        except Exception:
+            log.error("cannot disable the finished one-shot alarm %s: %s", alarm_id,
+                      traceback.format_exc())
+
+    engine = AlarmEngine(
+        get_config=store.get,
+        playback=playback,
+        ui=ui if ui is not None else KodiUi(),
+        resolve_sound=lambda alarm: sounds.resolve(alarm.get("sound")),  # the engine passes the whole alarm
         default_sound_path=DEFAULT_SOUND_PATH,
-        last_tick_store=MemoryTickStore(),
-        on_one_shot_done=lambda alarm_id: None,
+        last_tick_store=FileTickStore(os.path.join(data_dir, "state.json")),
+        on_one_shot_done=disable_one_shot,
         now=now,
     )
-
-
-def bootstrap_flag_path() -> str:
-    """TEMPORARY (delete in Task 11): the bootstrap alarm is armed only if this file exists."""
-    profile = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
-    return os.path.join(profile, "bootstrap_alarm")
+    return Services(store=store, sounds=sounds, engine=engine, playback=playback)
 
 
 def handle_notification(engine, sender: str, method: str, data) -> None:
@@ -102,13 +129,19 @@ class AlarmMonitor(xbmc.Monitor):
 
 
 def run() -> None:
-    armed = os.path.exists(bootstrap_flag_path())
-    engine = build(bootstrap_alarm=armed)
-    monitor = AlarmMonitor(engine)
-    log.info("service started (bootstrap alarm %s)", "ARMED" if armed else "not armed")
-    while not monitor.waitForAbort(1):
-        engine.tick()
-    log.info("service stopped")
+    try:
+        data_dir = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
+        os.makedirs(data_dir, exist_ok=True)
+        services = build(data_dir)
+        monitor = AlarmMonitor(services.engine)
+        log.info("service started with %d alarms", len(services.store.get()["alarms"]))
+        while not monitor.waitForAbort(1):
+            services.poll()
+    except Exception:
+        log.error("service failed: %s", traceback.format_exc())
+        raise
+    finally:
+        log.info("service stopped")
 
 
 if __name__ == "__main__":

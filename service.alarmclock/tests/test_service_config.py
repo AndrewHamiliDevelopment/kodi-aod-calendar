@@ -1,0 +1,335 @@
+"""Task 11: service.build wires ConfigStore, Sounds, AlarmEngine and Playback; poll() hot-reloads."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import types
+from datetime import datetime
+
+import pytest
+import xbmc
+import xbmcaddon
+import xbmcvfs
+
+import service
+from resources.lib import config
+from tests.fakes import FakeKodi
+from tests.helpers import T, make_alarm, make_cfg
+
+WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 40
+EVERY_DAY = [1, 2, 3, 4, 5, 6, 7]
+
+
+class Clock:
+    """A mutable clock; 2026-11-16 is a Monday."""
+
+    def __init__(self, value: datetime = T(2026, 11, 16, 6, 0, 0)):
+        self.value = value
+
+    def __call__(self) -> datetime:
+        return self.value
+
+    def set(self, h: int, m: int, s: int = 0) -> None:
+        self.value = self.value.replace(hour=h, minute=m, second=s)
+
+
+def clock_at(h: int, m: int, s: int = 0) -> Clock:
+    return Clock(T(2026, 11, 16, h, m, s))
+
+
+class FakeUi:
+    def __init__(self):
+        self.calls = []
+
+    def show_ringing(self, label, alarm_id):
+        self.calls.append(("show_ringing", label, alarm_id))
+
+    def show_snoozed(self, until):
+        self.calls.append(("show_snoozed", until))
+
+    def show_idle(self):
+        self.calls.append(("show_idle",))
+
+    def wake_screen(self):
+        self.calls.append(("wake_screen",))
+
+    def notify(self, message):
+        self.calls.append(("notify", message))
+
+
+def write_config(directory, alarms=None) -> None:
+    """Write a valid config.json and bump its mtime so a reload always sees the change."""
+    path = os.path.join(str(directory), "config.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(make_cfg(alarms), fh)
+    stat = os.stat(path)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+
+
+def build_with_alarm(tmp_path, now=None, kodi=None, ui=None, **alarm):
+    """A built service whose config holds one alarm 'a1' (default 06:30, every day)."""
+    alarm.setdefault("days", EVERY_DAY)
+    write_config(tmp_path, [make_alarm(**alarm)])
+    return service.build(str(tmp_path), kodi or FakeKodi(), now=now or clock_at(6, 0, 0),
+                         ui=ui or FakeUi())
+
+
+def ring(svc, clock, h=6, m=30):
+    clock.set(h, m, 0)
+    svc.poll()
+    assert svc.engine.status()["state"] == "ringing"
+
+
+@pytest.fixture
+def logged(monkeypatch):
+    lines = []
+    monkeypatch.setattr(xbmc, "log", lambda msg, level=xbmc.LOGDEBUG: lines.append((level, msg)))
+    return lines
+
+
+# --- the brief's tests ------------------------------------------------------------------
+
+def test_hand_edited_config_changes_next_alarm(tmp_path):
+    clock = clock_at(6, 0, 0)
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock, ui=FakeUi())
+    assert svc.engine.next_alarm() is None
+    write_config(tmp_path, alarms=[make_alarm(time="06:30")])
+    svc.poll()
+    assert svc.engine.next_alarm()[0] == "a1"
+
+
+def test_corrupt_edit_keeps_old_alarm_firing(tmp_path):
+    clock = clock_at(6, 0, 0)
+    svc = build_with_alarm(tmp_path, now=clock)
+    (tmp_path / "config.json").write_text("{oops")
+    clock.set(6, 30, 0)
+    svc.poll()
+    assert svc.engine.status()["state"] == "ringing"
+
+
+def test_custom_sound_missing_at_fire_time_uses_default(tmp_path):
+    clock, kodi = clock_at(6, 0, 0), FakeKodi()
+    svc = build_with_alarm(tmp_path, now=clock, kodi=kodi, sound={"type": "custom", "id": "gone"})
+    ring(svc, clock)
+    assert kodi.now_playing["file"].endswith("default_alarm.wav")
+
+
+def test_one_shot_is_disabled_in_config_after_dismiss(tmp_path):
+    clock = clock_at(6, 0, 0)
+    svc = build_with_alarm(tmp_path, now=clock, one_shot_date="2026-11-16")
+    ring(svc, clock)
+    assert svc.engine.dismiss() is True
+    assert svc.store.get()["alarms"][0]["enabled"] is False
+    with open(tmp_path / "config.json") as fh:
+        assert json.load(fh)["alarms"][0]["enabled"] is False
+
+
+def test_last_tick_survives_service_restart(tmp_path):
+    svc = build_with_alarm(tmp_path, now=clock_at(6, 0, 0))
+    svc.poll()
+    svc2 = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 32, 0), ui=FakeUi())
+    svc2.poll()
+    assert svc2.engine.status()["state"] == "ringing"
+
+
+# --- build wiring -----------------------------------------------------------------------
+
+def test_build_returns_services_with_all_parts(tmp_path):
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0), ui=FakeUi())
+    assert isinstance(svc.store, config.ConfigStore)
+    assert svc.sounds.file_path("default") == service.DEFAULT_SOUND_PATH
+    assert svc.engine.status()["state"] == "idle"
+    assert svc.playback is not None
+
+
+def test_build_writes_config_but_state_json_only_after_first_tick(tmp_path):
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0), ui=FakeUi())
+    assert (tmp_path / "config.json").exists()
+    assert not (tmp_path / "state.json").exists()
+    svc.poll()
+    with open(tmp_path / "state.json") as fh:
+        assert json.load(fh) == {"last_tick": "2026-11-16T06:00:00"}
+
+
+def test_build_creates_a_missing_data_dir(tmp_path):
+    target = tmp_path / "addon_data" / "service.alarmclock"
+    service.build(str(target), FakeKodi(), now=clock_at(6, 0, 0), ui=FakeUi())
+    assert (target / "config.json").exists()
+
+
+def test_build_passes_the_ui_to_the_engine(tmp_path):
+    clock, ui = clock_at(6, 0, 0), FakeUi()
+    svc = build_with_alarm(tmp_path, now=clock, ui=ui)
+    ring(svc, clock)
+    assert ("show_ringing", "Weekday wake-up", "a1") in ui.calls
+    assert ("wake_screen",) in ui.calls
+
+
+def test_build_defaults_to_kodi_ui(tmp_path):
+    from resources.lib.kodi_ui import KodiUi
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0))
+    assert isinstance(svc.engine._ui, KodiUi)
+
+
+# --- hot reload -------------------------------------------------------------------------
+
+def test_disabling_the_alarm_in_the_config_stops_the_ringing(tmp_path):
+    clock = clock_at(6, 0, 0)
+    svc = build_with_alarm(tmp_path, now=clock)
+    ring(svc, clock)
+    write_config(tmp_path, [make_alarm(enabled=False)])
+    svc.poll()
+    assert svc.engine.status()["state"] == "idle"
+
+
+def test_reload_is_logged(tmp_path, logged):
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0), ui=FakeUi())
+    write_config(tmp_path, [make_alarm()])
+    svc.poll()
+    assert (xbmc.LOGINFO, "[service.alarmclock] config reloaded: 1 alarms") in logged
+
+
+def test_poll_keeps_ticking_when_reload_raises(tmp_path, monkeypatch, logged):
+    clock = clock_at(6, 0, 0)
+    svc = build_with_alarm(tmp_path, now=clock)
+
+    def boom():
+        raise RuntimeError("reload exploded")
+
+    monkeypatch.setattr(svc.store, "reload_if_changed", boom)
+    ring(svc, clock)
+    errors = [m for level, m in logged if level == xbmc.LOGERROR]
+    assert any("reload exploded" in m for m in errors)
+
+
+def test_poll_keeps_reloading_when_engine_tick_raises(tmp_path, monkeypatch, logged):
+    svc = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0), ui=FakeUi())
+
+    def boom():
+        raise RuntimeError("tick exploded")
+
+    monkeypatch.setattr(svc.engine, "tick", boom)
+    write_config(tmp_path, [make_alarm()])
+    svc.poll()
+    assert len(svc.store.get()["alarms"]) == 1
+    errors = [m for level, m in logged if level == xbmc.LOGERROR]
+    assert any("tick exploded" in m for m in errors)
+
+
+# --- custom sounds ----------------------------------------------------------------------
+
+def test_custom_sound_rings_the_stored_file_then_falls_back_after_delete(tmp_path):
+    clock, kodi = clock_at(6, 0, 0), FakeKodi()
+    svc = service.build(str(tmp_path), kodi, now=clock, ui=FakeUi())
+    sound_id = svc.sounds.save("chime.wav", io.BytesIO(WAV), len(WAV))["id"]
+    write_config(tmp_path, [make_alarm(days=EVERY_DAY, sound={"type": "custom", "id": sound_id})])
+    svc.poll()
+    ring(svc, clock)
+    stored = svc.sounds.file_path(sound_id)
+    assert stored is not None and kodi.now_playing["file"] == stored
+    svc.engine.dismiss()
+    svc.sounds.delete(sound_id)
+    assert svc.engine.fire_test("a1") is True
+    assert kodi.now_playing["file"].endswith("default_alarm.wav")
+
+
+# --- one-shot persistence ---------------------------------------------------------------
+
+def test_one_shot_disable_persists_across_a_new_build(tmp_path):
+    clock = clock_at(6, 0, 0)
+    svc = build_with_alarm(tmp_path, now=clock, one_shot_date="2026-11-16")
+    ring(svc, clock)
+    svc.engine.dismiss()
+    svc2 = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 40, 0), ui=FakeUi())
+    assert svc2.store.get()["alarms"][0]["enabled"] is False
+    assert svc2.engine.next_alarm() is None
+
+
+def test_one_shot_done_failure_is_logged_not_raised(tmp_path, monkeypatch, logged):
+    svc = build_with_alarm(tmp_path)
+
+    def boom(mutator):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(svc.store, "update", boom)
+    svc.engine._on_one_shot_done("a1")  # the wired callback itself must swallow the failure
+    errors = [m for level, m in logged if level == xbmc.LOGERROR]
+    assert any("disk full" in m for m in errors)
+
+
+# --- FileTickStore ----------------------------------------------------------------------
+
+def test_tick_store_load_missing_file_is_none(tmp_path):
+    assert service.FileTickStore(str(tmp_path / "state.json")).load() is None
+
+
+@pytest.mark.parametrize("text", [
+    "{not json", "", "[]", "null", "{}", '{"last_tick": 5}', '{"last_tick": null}',
+    '{"last_tick": "yesterday"}', '{"last_tick": "2026-11-16T06:00:00+01:00"}',
+])
+def test_tick_store_load_bad_content_is_none(tmp_path, text):
+    path = tmp_path / "state.json"
+    path.write_text(text)
+    assert service.FileTickStore(str(path)).load() is None
+
+
+def test_tick_store_round_trips_a_naive_datetime(tmp_path):
+    store = service.FileTickStore(str(tmp_path / "state.json"))
+    when = T(2026, 11, 16, 6, 30, 15)
+    store.save(when)
+    loaded = store.load()
+    assert loaded == when and loaded.tzinfo is None
+
+
+def test_tick_store_save_failure_warns_and_does_not_raise(tmp_path, logged):
+    blocker = tmp_path / "afile"
+    blocker.write_text("x")
+    service.FileTickStore(str(blocker / "state.json")).save(T(2026, 11, 16, 6, 0))
+    assert any(level == xbmc.LOGWARNING for level, _ in logged)
+
+
+# --- run() ------------------------------------------------------------------------------
+
+def patch_profile(monkeypatch, profile):
+    class FakeAddon:
+        def getAddonInfo(self, key):
+            assert key == "profile"
+            return "special://profile/addon_data/service.alarmclock/"
+
+    monkeypatch.setattr(xbmcaddon, "Addon", FakeAddon)
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(profile))
+
+
+def test_run_polls_every_wait_and_logs_stop(monkeypatch, tmp_path, logged):
+    profile = tmp_path / "profile"
+    patch_profile(monkeypatch, profile)
+    polls = []
+    spy = types.SimpleNamespace(engine=object(), poll=lambda: polls.append(1),
+                                store=types.SimpleNamespace(get=lambda: {"alarms": [1, 2]}))
+    built = []
+    monkeypatch.setattr(service, "build", lambda data_dir, *a, **k: built.append(data_dir) or spy)
+    waits = []
+    monkeypatch.setattr(service.AlarmMonitor, "waitForAbort",
+                        lambda self, timeout=0: waits.append(timeout) or len(waits) > 2,
+                        raising=False)
+    service.run()
+    assert built == [str(profile)] and profile.is_dir()
+    assert waits == [1, 1, 1]
+    assert len(polls) == 2
+    messages = [m for _, m in logged]
+    assert "[service.alarmclock] service started with 2 alarms" in messages
+    assert "[service.alarmclock] service stopped" in messages
+
+
+def test_run_logs_startup_failure_and_reraises(monkeypatch, tmp_path, logged):
+    patch_profile(monkeypatch, tmp_path / "profile")
+
+    def boom(data_dir, *a, **k):
+        raise RuntimeError("cannot start")
+
+    monkeypatch.setattr(service, "build", boom)
+    with pytest.raises(RuntimeError):
+        service.run()
+    assert any(level == xbmc.LOGERROR and "cannot start" in m for level, m in logged)
+    assert (xbmc.LOGINFO, "[service.alarmclock] service stopped") in logged
