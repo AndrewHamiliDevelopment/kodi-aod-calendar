@@ -796,18 +796,17 @@ def test_oninit_reentry_uses_the_current_burn_in_offset(lwin):
 def test_the_burn_in_shift_moves_the_root_and_every_dynamic_control_together(lwin):
     win = lwin
     win.onInit()
-    win._apply(TickResult(close=False, offset=(5, -3), reset_screensaver=False, ringing=False,
-                          placeholder_text=""))
+    win._apply(TickResult(close=False, offset=(5, -3), reset_screensaver=False, ringing=False))
     assert ("setPosition", 5, -3) in win.controls[window.ID_ROOT].calls
     assert win.dynamic and all(c.position == (c.spec.x + 5, c.spec.y - 3) for c in win.dynamic)
-    win._apply(TickResult(close=False, offset=(0, 0), reset_screensaver=False, ringing=False, placeholder_text=""))
+    win._apply(TickResult(close=False, offset=(0, 0), reset_screensaver=False, ringing=False))
     assert all(c.position == (c.spec.x, c.spec.y) for c in win.dynamic)
 
 
 def test_a_rebuild_after_a_shift_uses_the_shift(lwin):
     win = lwin
     win.onInit()
-    win._apply(TickResult(False, (5, -3), False, False, ""))
+    win._apply(TickResult(False, (5, -3), False, False))
     win.state["cfg"]["aod"]["digital"]["show_seconds"] = True
     win.reload_view()
     assert len(glyphs(win)) == 8
@@ -817,9 +816,9 @@ def test_a_rebuild_after_a_shift_uses_the_shift(lwin):
 def test_no_offset_in_the_result_leaves_the_controls_alone(lwin):
     win = lwin
     win.onInit()
-    win._apply(TickResult(False, (5, -3), False, False, ""))
+    win._apply(TickResult(False, (5, -3), False, False))
     calls = [len(c.calls) for c in win.dynamic]
-    win._apply(TickResult(False, None, False, False, ""))
+    win._apply(TickResult(False, None, False, False))
     assert [len(c.calls) for c in win.dynamic] == calls
 
 
@@ -894,3 +893,44 @@ def test_a_failing_next_alarm_lookup_still_draws_the_clock(lwin, monkeypatch):
     win._tick_layers(MON_6)
     win._tick_layers(MON_6)
     assert len(glyphs(win)) == 5 and len(errors) == 1
+
+
+def test_digital_and_custom_are_dimmed_once_by_the_renderer_overlay(lwin):
+    win = lwin
+    for cfg in (copy.deepcopy(config.DEFAULT_CONFIG), custom_config("clock")):
+        cfg["aod"]["common"]["dim_level"] = 0.4
+        win.state["cfg"] = cfg
+        win.reload_view() if win._controller else win.onInit()
+        overlays = [c for c in win.dynamic if c.spec.texture and c.spec.texture.endswith("black.png")]
+        assert [o.spec.opacity for o in overlays] == [0.4]
+        assert win.dynamic[-1] is overlays[0]
+        assert win.props["mode"] in ("digital", "custom")        # the XML hides 9004 for these modes
+
+
+def test_a_dim_level_change_reaches_the_renderer_overlay_in_layer_modes(lwin):
+    win = lwin
+    win.onInit()
+    win.state["cfg"]["aod"]["common"]["dim_level"] = 0.2
+    win.reload_view()
+    assert win._layers.specs[-1].opacity == 0.2
+    assert win.dynamic[-1].calls[-1] == ("setColorDiffuse", "33000000")
+
+
+def test_analog_and_calendar_are_dimmed_by_the_skin_overlay_and_have_no_renderer_overlay(lwin):
+    win = lwin
+    for cfg in (analog_config(), calendar_config()):
+        cfg["aod"]["common"]["dim_level"] = 0.4
+        win.state["cfg"] = cfg
+        win.reload_view() if win._controller else win.onInit()
+        assert win._layers is None and win.dynamic == []
+        assert win.controls[window.ID_DIM].calls[-1] == ("setColorDiffuse", "66000000")
+
+
+def test_a_tick_on_a_renderer_dropped_by_a_mode_change_draws_nothing(lwin):
+    win = lwin
+    win.onInit()
+    captured = win._layers
+    win.state["cfg"] = analog_config()
+    win.reload_view()                                               # drops and clears the renderer
+    captured.tick(MON_6, RenderContext(formats.ENGLISH, None, None))
+    assert win.dynamic == []

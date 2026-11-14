@@ -518,17 +518,158 @@ def test_set_offset_to_the_same_value_makes_no_calls(win):
     assert win.count("setPosition") == calls
 
 
-def test_clear_removes_every_control_and_forgets_the_layers(win):
+def test_clear_removes_every_control_and_kills_the_renderer(win):
     r = renderer(win)
+    r.set_dim(0.5)
     r.apply(L)
     r.tick(NOW, CTX)
     r.clear()
-    assert win.controls == [] and win.removed == 7 and r.specs == []
+    assert win.controls == [] and win.removed == 8 and r.specs == []
     r.tick(NOW, CTX)
-    assert win.controls == []                                     # nothing to draw until apply() again
     r.apply(L)
+    r.set_dim(0.5)
+    r.set_offset(3, 3)
     r.tick(NOW, CTX)
-    assert len(win.controls) == 7
+    assert win.controls == [] and win.added == 8                  # a cleared renderer is dead
+
+
+def test_a_tick_that_races_with_a_drop_leaves_no_controls(win):
+    r = renderer(win)
+    r.set_dim(0.6)
+    r.apply(L)
+    captured = r                                                    # the tick thread's reference
+    r.clear()                                                       # the window dropped it meanwhile
+    captured.tick(NOW, CTX)
+    assert win.controls == [] and win.added == 0
+
+
+def test_an_empty_layer_set_draws_nothing_even_with_a_dim_level(win):
+    r = renderer(win)
+    r.set_dim(0.6)
+    r.apply([])
+    r.tick(NOW, CTX)
+    assert win.controls == [] and win.added == 0
+
+
+def test_a_layer_set_with_no_resolvable_media_has_no_dim_overlay(win):
+    r = LayerRenderer(win, lambda s: "/m/black" if s == "builtin:black" else None, control_factory=FakeControl)
+    r.set_dim(0.6)
+    r.apply([layer("image", src="gone")])
+    r.tick(NOW, CTX)
+    assert win.controls == []
+
+
+def test_the_overlay_goes_away_when_the_last_layer_control_does(win):
+    r = renderer(win)
+    r.set_dim(0.6)
+    r.apply([layer("text")])
+    r.tick(NOW, CTX)
+    assert len(win.controls) == 2
+    r.apply([])
+    r.tick(NOW, CTX)
+    assert win.controls == []
+
+
+def test_a_failed_label_update_is_retried_until_it_succeeds(win, errors):
+    r = renderer(win)
+    r.apply([layer("text", "a", text="one")])
+    r.tick(NOW, CTX)
+    control = win.controls[0]
+    real, state = control.setLabel, {"fail": 2}
+
+    def flaky(*a, **k):
+        if state["fail"]:
+            state["fail"] -= 1
+            raise RuntimeError("setLabel failed")
+        return real(*a, **k)
+
+    control.setLabel = flaky
+    r.apply([layer("text", "a", text="two", color="#FF0000")])
+    r.tick(NOW, CTX)                                              # fails
+    r.tick(NOW, CTX)                                              # fails again, same log line
+    assert control.named("setLabel") == [] and len(errors) == 1
+    r.tick(NOW, CTX)                                              # retried and applied
+    assert control.named("setLabel") == [("setLabel", "two", "font45", "FFFF0000")]
+    r.tick(NOW, CTX)
+    assert len(control.named("setLabel")) == 1 and win.removed == 0
+
+
+def test_a_failed_image_or_tint_update_is_retried(win, errors):
+    r = renderer(win)
+    r.apply([layer("image", "i", src="m1")])
+    r.tick(NOW, CTX)
+    control = win.controls[0]
+    fails = {"setImage": 1, "setColorDiffuse": 1}
+    for name in fails:
+        real = getattr(control, name)
+
+        def flaky(*a, _name=name, _real=real, **k):
+            if fails[_name]:
+                fails[_name] -= 1
+                raise RuntimeError(_name + " failed")
+            return _real(*a, **k)
+
+        setattr(control, name, flaky)
+    r.apply([layer("image", "i", src="m9", opacity=0.5)])
+    r.tick(NOW, CTX)
+    assert control.calls == [] and len(errors) == 2
+    r.tick(NOW, CTX)
+    assert control.calls == [("setImage", "/m/m9"), ("setColorDiffuse", "80FFFFFF")]
+    r.tick(NOW, CTX)
+    assert len(control.calls) == 2
+
+
+def test_a_failed_move_is_retried_on_the_next_tick(win, errors):
+    r = renderer(win)
+    r.apply([layer("text", "a", text="one", x=10, y=20)])
+    r.tick(NOW, CTX)
+    control = win.controls[0]
+    real, state = control.setPosition, {"fail": 1}
+
+    def flaky(x, y):
+        if state["fail"]:
+            state["fail"] -= 1
+            raise RuntimeError("setPosition failed")
+        real(x, y)
+
+    control.setPosition = flaky
+    r.set_offset(3, 4)
+    assert control.position == (10, 20) and len(errors) == 1
+    r.tick(NOW, CTX)
+    assert control.position == (13, 24)
+    r.set_offset(3, 4)
+    assert len(control.named("setPosition")) == 1                   # in sync: no more calls
+
+
+def test_a_failed_move_is_also_retried_by_set_offset_itself(win):
+    r = renderer(win)
+    r.apply([layer("text", "a", text="one", x=10, y=20)])
+    r.tick(NOW, CTX)
+    control = win.controls[0]
+    real, state = control.setPosition, {"fail": 1}
+
+    def flaky(x, y):
+        if state["fail"]:
+            state["fail"] -= 1
+            raise RuntimeError("setPosition failed")
+        real(x, y)
+
+    control.setPosition = flaky
+    r.set_offset(3, 4)
+    r.set_offset(3, 4)
+    assert control.position == (13, 24)
+
+
+def test_index_keyed_failures_are_forgotten_when_the_control_list_is_rebuilt(win, errors):
+    win.fail_add = {"boom"}
+    r = renderer(win)
+    r.apply([layer("text", "a", text="boom")])
+    r.tick(NOW, CTX)
+    r.tick(NOW, CTX)
+    assert len(errors) == 1
+    r.apply([layer("text", "a", text="boom", x=5)])                 # a rebuild; the same index fails again
+    r.tick(NOW, CTX)
+    assert len(errors) == 2
 
 
 def test_a_failing_control_does_not_stop_the_others(win, errors):

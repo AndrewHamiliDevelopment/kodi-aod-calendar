@@ -95,6 +95,13 @@ def test_analog_date_label():
     assert c.find("textcolor").text == "FFFFFFFF"
 
 
+def test_the_dim_overlay_is_hidden_in_the_layer_modes():
+    """Digital and custom are dimmed by the renderer's own overlay (its controls sit above 9004)."""
+    cond = by_id(9004).find("visible").text
+    assert cond == ("!String.IsEqual(Window.Property(mode),digital) + "
+                    "!String.IsEqual(Window.Property(mode),custom)")
+
+
 def test_ringing_group_is_conditional_on_the_ringing_property():
     group = by_id(9003)
     assert group.get("type") == "group"

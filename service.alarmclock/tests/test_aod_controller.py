@@ -55,7 +55,7 @@ class Ports:
 
 
 def test_tick_result_is_frozen():
-    r = TickResult(False, None, False, False, "x")
+    r = TickResult(False, None, False, False)
     with pytest.raises(Exception):
         r.close = True  # type: ignore[misc]
 
@@ -272,12 +272,6 @@ def test_controller_calls_only_is_playing_and_read_ringing():
     c.tick()
     assert set(p.calls) <= {"is_playing", "read_ringing", "read_config"}
     assert p.calls.count("is_playing") == 2 and p.calls.count("read_ringing") == 2
-
-
-def test_placeholder_text_format():
-    p = Ports()
-    p.clock.value = T(2026, 11, 16, 6, 5, 9)
-    assert p.controller().tick().placeholder_text == "AOD 06:05:09"  # the spec uses the seconds format
 
 
 def test_ringing_flag_follows_the_ringing_property():

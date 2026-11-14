@@ -1023,6 +1023,7 @@
         <width>1952</width>
         <height>1112</height>
         <aspectratio>scale</aspectratio>
+        <visible>!String.IsEqual(Window.Property(mode),digital) + !String.IsEqual(Window.Property(mode),custom)</visible>
       </control>
       <control type="group" id="9003">
         <visible>String.IsEqual(Window.Property(ringing),true)</visible>

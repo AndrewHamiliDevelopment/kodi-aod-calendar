@@ -95,7 +95,7 @@ class AodWindow(xbmcgui.WindowXML):
             # Kodi can run onInit again (window re-activated); the controls may have been rebuilt
             # from the XML, so put the view and the current burn-in shift back. No new thread/monitor.
             try:
-                self._forget_layer_controls()   # the dynamic controls may be gone or stale: draw them afresh
+                self._drop_layers()             # the dynamic controls may be gone or stale: draw them afresh
                 self.apply_view()
                 x, y = self._controller.current_offset()
                 self.getControl(ID_ROOT).setPosition(x, y)
@@ -224,16 +224,8 @@ class AodWindow(xbmcgui.WindowXML):
             log.error("AOD %s", error)
 
     def _drop_layers(self) -> None:
+        """Clear and forget the renderer (a cleared renderer is dead; apply_view makes a fresh one)."""
         renderer, self._layers = self._layers, None
-        if renderer is not None:
-            try:
-                renderer.clear()
-            except Exception:
-                log.error("AOD layers cleanup failed: %s", traceback.format_exc())
-
-    def _forget_layer_controls(self) -> None:
-        """Remove what the renderer added (kept for the next apply_view); used when the window is re-entered."""
-        renderer = self._layers
         if renderer is not None:
             try:
                 renderer.clear()

@@ -234,15 +234,27 @@ def _structure(spec: ControlSpec) -> tuple:
 
 
 class _Live:
-    __slots__ = ("spec", "control")
+    """One created control and what has actually been applied to it (a failed call is retried next tick)."""
+    __slots__ = ("spec", "control", "texture", "tint", "label", "offset")
 
-    def __init__(self, spec: ControlSpec, control):
-        self.spec = spec
+    def __init__(self, spec: ControlSpec, control, offset: Tuple[int, int]):
+        self.spec = spec            # what the last plan wants
         self.control = control      # None when Kodi refused to create it
+        self.texture = spec.texture                           # applied state, per field
+        self.tint = (spec.color, spec.opacity)
+        self.label = (spec.text, spec.color, spec.opacity)
+        self.offset = offset
+
+
+_INDEXED_KEYS = ("create ", "move ", "image ", "tint ", "label ", "remove ")   # keyed by control index
 
 
 class LayerRenderer:
-    """Draws a layer list with dynamically added Kodi controls; all calls are serialised by one lock."""
+    """Draws a layer list with dynamically added Kodi controls; all calls are serialised by one lock.
+
+    clear() kills the instance: afterwards every method does nothing (the window makes a fresh renderer),
+    which also closes the race with a tick thread that still holds a reference.
+    """
 
     def __init__(self, window, resolve_media: Callable[[str], Optional[str]],
                  control_factory: Optional[Callable[[ControlSpec, int, int], object]] = None,
@@ -252,13 +264,13 @@ class LayerRenderer:
         self._factory = control_factory
         self._max = max_controls
         self._lock = threading.RLock()
+        self._dead = False
         self._layers: List[dict] = []
         self._dim = 0.0
         self._offset: Tuple[int, int] = (0, 0)
         self._live: List[_Live] = []
         self._key: Optional[list] = None
         self._failing: Set[str] = set()
-        self._truncated = False
 
     @property
     def specs(self) -> List[ControlSpec]:
@@ -289,38 +301,42 @@ class LayerRenderer:
     def apply(self, layers: List[dict]) -> None:
         """Use these layers from the next tick on (the controls are only rebuilt when the structure changes)."""
         with self._lock:
-            self._layers = copy.deepcopy(list(layers or []))
+            if not self._dead:
+                self._layers = copy.deepcopy(list(layers or []))
 
     def set_dim(self, level: float) -> None:
         """Darken everything the renderer draws with a black overlay of this opacity (0 = none)."""
         with self._lock:
-            self._dim = min(1.0, max(0.0, float(level)))
+            if not self._dead:
+                self._dim = min(1.0, max(0.0, float(level)))
 
     def set_offset(self, dx: int, dy: int) -> None:
         """Burn-in shift: move every control the renderer created (they sit outside the XML group)."""
         with self._lock:
-            if (dx, dy) == self._offset:
+            if self._dead:
                 return
             self._offset = (dx, dy)
-            for index, item in enumerate(self._live):
-                if item.control is not None:
-                    spec = item.spec
-                    self._guard("move %d" % index, lambda c=item.control, s=spec: c.setPosition(s.x + dx, s.y + dy))
+            self._sync_positions()
 
     def clear(self) -> None:
-        """Remove every control and forget the layers."""
+        """Remove every control and kill the renderer: later calls do nothing."""
         with self._lock:
+            self._dead = True
             self._remove_all()
             self._layers = []
+            self._dim = 0.0
 
     def tick(self, now: datetime, ctx: RenderContext) -> None:
         with self._lock:
+            if self._dead:
+                return
             specs = self._plan(now, ctx)
             key = [_structure(spec) for spec in specs]
             if key != self._key or len(self._live) != len(specs):
                 self._rebuild(specs, key)
             else:
                 self._update(specs)
+                self._sync_positions()
 
     # -- internals ------------------------------------------------------------------------------
 
@@ -337,7 +353,7 @@ class LayerRenderer:
         else:
             self._failing.discard("limit")
         specs = list(plan.specs)
-        if self._dim > 0:
+        if self._dim > 0 and specs:                 # the overlay only darkens layer controls that exist
             texture = self._resolve(DIM_MEDIA)
             if texture is not None:
                 x, y, w, h = DIM_OVERLAY
@@ -355,8 +371,13 @@ class LayerRenderer:
         self._live = []
         self._key = None
 
+    def _forget_indexed_failures(self) -> None:
+        """Index-keyed log keys mean nothing once the control list changed: a later failure must be logged."""
+        self._failing.difference_update({k for k in self._failing if k.startswith(_INDEXED_KEYS)})
+
     def _rebuild(self, specs: List[ControlSpec], key: list) -> None:
         self._remove_all()
+        self._forget_indexed_failures()
         live: List[_Live] = []
         for index, spec in enumerate(specs):
             made: List[object] = []
@@ -367,25 +388,39 @@ class LayerRenderer:
                 made.append(control)
 
             self._guard("create %d" % index, create)
-            live.append(_Live(spec, made[0] if made else None))
+            live.append(_Live(spec, made[0] if made else None, self._offset))
         self._live = live
         self._key = key
 
+    def _sync_positions(self) -> None:
+        """Move controls whose last successful position is not the wanted one (failures retry next time)."""
+        dx, dy = self._offset
+        for index, item in enumerate(self._live):
+            if item.control is None or item.offset == (dx, dy):
+                continue
+            spec = item.spec
+
+            def move(c=item.control, s=spec):
+                c.setPosition(s.x + dx, s.y + dy)
+
+            if self._guard("move %d" % index, move):
+                item.offset = (dx, dy)
+
     def _update(self, specs: List[ControlSpec]) -> None:
         for index, (item, spec) in enumerate(zip(self._live, specs)):
-            old = item.spec
-            if spec == old:
-                continue
             item.spec = spec
             control = item.control
             if control is None:
                 continue
             if spec.kind == "image":
-                if spec.texture != old.texture:
-                    self._guard("image %d" % index, lambda c=control, s=spec: c.setImage(s.texture))
-                if (spec.color, spec.opacity) != (old.color, old.opacity):
-                    self._guard("tint %d" % index,
-                                lambda c=control, s=spec: c.setColorDiffuse(_argb(s.color, s.opacity)))
-            elif (spec.text, spec.color, spec.opacity) != (old.text, old.color, old.opacity):
-                self._guard("label %d" % index, lambda c=control, s=spec: c.setLabel(
-                    s.text or "", font=s.font, textColor=_argb(s.color, s.opacity)))
+                if spec.texture != item.texture:
+                    if self._guard("image %d" % index, lambda c=control, s=spec: c.setImage(s.texture)):
+                        item.texture = spec.texture
+                if (spec.color, spec.opacity) != item.tint:
+                    if self._guard("tint %d" % index,
+                                   lambda c=control, s=spec: c.setColorDiffuse(_argb(s.color, s.opacity))):
+                        item.tint = (spec.color, spec.opacity)
+            elif (spec.text, spec.color, spec.opacity) != item.label:
+                if self._guard("label %d" % index, lambda c=control, s=spec: c.setLabel(
+                        s.text or "", font=s.font, textColor=_argb(s.color, s.opacity))):
+                    item.label = (spec.text, spec.color, spec.opacity)

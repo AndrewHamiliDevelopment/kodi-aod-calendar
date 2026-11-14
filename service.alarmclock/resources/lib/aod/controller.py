@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Callable, Dict, Optional, Tuple
 
 from resources.lib import config, log
-from resources.lib.aod import formats, policy
+from resources.lib.aod import policy
 
 SCREENSAVER_RESET_SECONDS = 20.0
 
@@ -23,7 +23,6 @@ class TickResult:
     offset: Optional[Tuple[int, int]]
     reset_screensaver: bool
     ringing: bool
-    placeholder_text: str
 
 
 def _section(cfg, *keys):
@@ -140,9 +139,7 @@ class AodController:
                 offset = (0, 0)
                 self._offset = offset
 
-        text = "AOD " + formats.format_time(now, "24h", True)[0]
-        return TickResult(close=close, offset=offset, reset_screensaver=reset, ringing=ringing,
-                          placeholder_text=text)
+        return TickResult(close=close, offset=offset, reset_screensaver=reset, ringing=ringing)
 
 
 def view_textures(view: dict, media_dir: str,
