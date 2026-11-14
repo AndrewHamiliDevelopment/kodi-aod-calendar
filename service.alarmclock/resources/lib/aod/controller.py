@@ -15,6 +15,7 @@ from resources.lib import config, log
 from resources.lib.aod import policy
 
 SCREENSAVER_RESET_SECONDS = 20.0
+MODES = ("digital", "analog", "calendar", "custom")
 
 
 @dataclass(frozen=True)
@@ -40,13 +41,16 @@ def _default_common() -> dict:
 class AodController:
     def __init__(self, *, auto_opened: bool, is_playing: Callable[[], bool],
                  read_ringing: Callable[[], Optional[dict]], read_config: Callable[[], dict],
-                 now: Callable[[], datetime]):
+                 now: Callable[[], datetime],
+                 read_preview: Optional[Callable[[], Optional[dict]]] = None):
         self._auto_opened = auto_opened
         self._is_playing = is_playing
         self._read_ringing = read_ringing
         self._read_config = read_config
         self._now = now
-        self._cfg = self._fresh_config(None)
+        self._read_preview = read_preview
+        self._base = self._fresh_config(None)   # the saved config; the preview is laid over it
+        self._cfg = self._with_preview(self._base)
         self._last_minute: Optional[int] = None
         self._shifted = False  # the window is currently away from the origin
         self._offset: Tuple[int, int] = (0, 0)  # the last offset handed out
@@ -61,12 +65,36 @@ class AodController:
             log.warning("AOD config read failed: %r", exc)
         return previous if previous is not None else copy.deepcopy(config.DEFAULT_CONFIG)
 
+    def _with_preview(self, base: dict) -> dict:
+        """The saved config with the preview override laid over its aod section (never mutates `base`)."""
+        if self._read_preview is None:
+            return base
+        try:
+            preview = self._read_preview()
+        except Exception as exc:
+            log.warning("AOD preview read failed: %r", exc)
+            return base
+        if not isinstance(preview, dict) or not preview:
+            return base
+        aod = dict(base.get("aod")) if isinstance(base.get("aod"), dict) else {}
+        for key, value in preview.items():
+            if isinstance(value, dict) and isinstance(aod.get(key), dict):
+                merged = dict(aod[key])
+                merged.update(value)
+                aod[key] = merged
+            else:
+                aod[key] = value
+        out = dict(base)
+        out["aod"] = copy.deepcopy(aod)
+        return out
+
     def current_offset(self) -> Tuple[int, int]:
         """The shift the window should be at now: the last offset returned by tick(), or (0, 0)."""
         return self._offset
 
     def reload(self) -> None:
-        self._cfg = self._fresh_config(self._cfg)
+        self._base = self._fresh_config(self._base)
+        self._cfg = self._with_preview(self._base)
 
     def _common(self, key: str):
         value = _section(self._cfg, "aod", "common").get(key)
@@ -90,6 +118,10 @@ class AodController:
         alarms = self._cfg.get("alarms") if isinstance(self._cfg, dict) else None
         return copy.deepcopy(alarms) if isinstance(alarms, list) else []
 
+    def _mode(self) -> str:
+        mode = _section(self._cfg, "aod").get("mode")
+        return mode if isinstance(mode, str) and mode in MODES else config.DEFAULT_CONFIG["aod"]["mode"]
+
     def view(self) -> Dict[str, object]:
         background = self._common("background")
         if not isinstance(background, dict):
@@ -101,7 +133,7 @@ class AodController:
         return {"background": {"type": background.get("type", "solid"),
                                "value": background.get("value", "#000000")},
                 "dim_level": dim,
-                "mode": _section(self._cfg, "aod").get("mode") or config.DEFAULT_CONFIG["aod"]["mode"],
+                "mode": self._mode(),
                 "analog": self._analog(), "calendar": self._calendar(), "alarms": self._alarms(),
                 "digital": self._merged("digital"), "custom": self._merged("custom"),
                 "show_next_alarm": bool(self._common("show_next_alarm"))}

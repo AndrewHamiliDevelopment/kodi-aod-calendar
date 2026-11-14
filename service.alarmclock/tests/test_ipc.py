@@ -258,3 +258,22 @@ def test_parse_handles_bytes():
 @pytest.mark.parametrize("data", [None, 5, [], {}, 1.5])
 def test_parse_rejects_non_text_data(data):
     assert _parse(data) is None
+
+
+# --- preview property: size cap and tolerant parsing ---------------------------------------------
+
+def test_preview_read_ignores_oversize_text(window):
+    window[ipc.PROP_PREVIEW] = '{"mode": "%s"}' % ("x" * (ipc.MAX_PREVIEW_BYTES + 1))
+    assert ipc.read_preview() is None
+
+
+@pytest.mark.parametrize("raw", ["not json", "[1, 2]", '"text"', "7", "null", "{"])
+def test_preview_read_is_tolerant(window, raw):
+    window[ipc.PROP_PREVIEW] = raw
+    assert ipc.read_preview() is None
+
+
+def test_preview_publish_refuses_oversize(window):
+    with pytest.raises(ValueError):
+        ipc.publish_preview({"x": "y" * (ipc.MAX_PREVIEW_BYTES + 1)})
+    assert ipc.PROP_PREVIEW not in window

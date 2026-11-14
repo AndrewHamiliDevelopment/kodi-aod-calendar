@@ -1027,15 +1027,62 @@
       </control>
       <control type="group" id="9003">
         <visible>String.IsEqual(Window.Property(ringing),true)</visible>
-        <control type="label">
-          <left>0</left>
-          <top>140</top>
-          <width>1920</width>
+        <control type="image" id="9010">
+          <left>360</left>
+          <top>300</top>
+          <width>1200</width>
+          <height>480</height>
+          <aspectratio>scale</aspectratio>
+        </control>
+        <control type="label" id="9011">
+          <left>360</left>
+          <top>340</top>
+          <width>1200</width>
           <height>120</height>
           <align>center</align>
           <aligny>center</aligny>
+          <font>font60</font>
           <textcolor>FFFFFFFF</textcolor>
           <label>RINGING</label>
+        </control>
+        <control type="label" id="9012">
+          <left>360</left>
+          <top>460</top>
+          <width>1200</width>
+          <height>80</height>
+          <align>center</align>
+          <aligny>center</aligny>
+          <font>font45</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label>$INFO[Window.Property(ringing_label)]</label>
+        </control>
+        <control type="button" id="9013">
+          <left>420</left>
+          <top>600</top>
+          <width>540</width>
+          <height>120</height>
+          <label>Snooze</label>
+          <font>font45</font>
+          <align>center</align>
+          <aligny>center</aligny>
+          <textcolor>FFFFFFFF</textcolor>
+          <focusedcolor>FFFFD000</focusedcolor>
+          <onleft>9014</onleft>
+          <onright>9014</onright>
+        </control>
+        <control type="button" id="9014">
+          <left>960</left>
+          <top>600</top>
+          <width>540</width>
+          <height>120</height>
+          <label>Dismiss</label>
+          <font>font45</font>
+          <align>center</align>
+          <aligny>center</aligny>
+          <textcolor>FFFFFFFF</textcolor>
+          <focusedcolor>FFFFD000</focusedcolor>
+          <onleft>9013</onleft>
+          <onright>9013</onright>
         </control>
       </control>
     </control>

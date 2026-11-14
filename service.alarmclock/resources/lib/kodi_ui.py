@@ -1,31 +1,67 @@
-"""UiPort implementation backed by Kodi notifications (the AOD window replaces show_ringing later).
+"""UiPort and AodPort implementations backed by ipc (Window properties and notifications).
 
 xbmc and xbmcgui members are resolved at call time so tests can monkeypatch them. This module
-never touches the player or volume; that lives only in playback.py.
+never touches the player or volume; that lives only in playback.py. Every call out is guarded so a
+failing Kodi/ipc call never reaches the alarm engine, and each failure is logged once until that
+call succeeds again.
 """
 from __future__ import annotations
 
+import json
+import traceback
 from datetime import datetime
+from typing import Callable, Optional, Set
 
 import xbmc
 import xbmcgui
 
-from resources.lib import log
+from resources.lib import ipc, log
 
 NOTIFICATION_MS = 5000
 
 
-class KodiUi:
+class _Guarded:
+    """Run Kodi/ipc calls so that a failure is logged (once per key until it recovers), never raised."""
+
+    def __init__(self) -> None:
+        self._failing: Set[str] = set()
+
+    def _call(self, key: str, fn: Callable[[], object]) -> bool:
+        try:
+            fn()
+        except Exception:
+            if key not in self._failing:
+                self._failing.add(key)
+                log.error("%s failed: %s", key, traceback.format_exc())
+            return False
+        self._failing.discard(key)
+        return True
+
+
+class KodiUi(_Guarded):
     def show_ringing(self, label: str, alarm_id: str) -> None:
         log.info("alarm ringing: %s (%s)", label, alarm_id)
-        # Silent notification: the alarm sound is played by playback.py alone.
-        xbmcgui.Dialog().notification("Alarm", label, xbmcgui.NOTIFICATION_INFO, NOTIFICATION_MS, False)
+        self._call("publish ringing", lambda: ipc.publish_ringing({"label": label, "alarm_id": alarm_id}))
+
+        def open_window() -> None:
+            if not ipc.is_aod_open():
+                ipc.open_aod(auto=True)   # opened by the alarm: it may yield to resumed playback
+
+        self._call("open AOD", open_window)
+        # Silent notification (also the fallback when the window cannot open); the alarm sound is
+        # played by playback.py alone.
+        self._call("ringing notification", lambda: xbmcgui.Dialog().notification(
+            "Alarm", label, xbmcgui.NOTIFICATION_INFO, NOTIFICATION_MS, False))
 
     def show_snoozed(self, until: datetime) -> None:
         log.debug("alarm snoozed until %s", until)
+        self._call("clear ringing", lambda: ipc.publish_ringing(None))
+        self._call("publish snooze", lambda: ipc.publish_snooze(until))
 
     def show_idle(self) -> None:
         log.debug("alarm idle")
+        self._call("clear ringing", lambda: ipc.publish_ringing(None))
+        self._call("clear snooze", lambda: ipc.publish_snooze(None))
 
     def wake_screen(self) -> None:
         xbmc.executebuiltin("WakeUp")
@@ -33,3 +69,35 @@ class KodiUi:
     def notify(self, message: str) -> None:
         xbmcgui.Dialog().notification("Alarm Clock", message, xbmcgui.NOTIFICATION_WARNING,
                                       NOTIFICATION_MS)
+
+
+class KodiAodPort(_Guarded):
+    """What the web server drives: open/close the AOD, preview a config, announce a config change."""
+
+    def open(self) -> None:
+        def open_window() -> None:
+            if not ipc.is_aod_open():     # never stack a second window on an open one
+                ipc.open_aod(auto=False)
+
+        self._call("open AOD", open_window)
+
+    def close(self) -> None:
+        self._call("close AOD", lambda: ipc.send_command("close_aod"))
+
+    def preview(self, aod_cfg: Optional[dict]) -> None:
+        """Show this aod config in the open window until preview(None); the window reloads on the notification."""
+        if aod_cfg is not None:
+            try:
+                if not isinstance(aod_cfg, dict):
+                    raise ValueError("not an object")
+                if len(json.dumps(aod_cfg)) > ipc.MAX_PREVIEW_BYTES:
+                    raise ValueError("larger than %d bytes" % ipc.MAX_PREVIEW_BYTES)
+            except (TypeError, ValueError, RecursionError) as exc:
+                log.error("AOD preview refused: %s", exc)
+                return
+        if not self._call("publish preview", lambda: ipc.publish_preview(aod_cfg)):
+            return
+        self._call("announce preview", ipc.notify_config_changed)
+
+    def config_changed(self) -> None:
+        self._call("announce config change", ipc.notify_config_changed)

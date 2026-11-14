@@ -46,3 +46,46 @@ def test_every_label_and_help_id_exists_in_strings_po():
     assert {"30000", "30001", "30002"} <= used
     assert used <= ids
     assert all(30000 <= int(i) < 31000 for i in used)
+
+
+# --- ringing key actions (Task 17) -----------------------------------------------------------------
+
+def ringing_setting(sid):
+    root = ET.parse(SETTINGS).getroot()
+    found = [s for s in root.iter("setting") if s.get("id") == sid]
+    assert len(found) == 1
+    return found[0]
+
+
+def po_strings():
+    text = PO.read_text(encoding="utf-8")
+    return dict(re.findall(r'msgctxt "#(\d+)"\nmsgid "(.*)"', text))
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("sid,default", [("ringing_ok_action", "snooze"), ("ringing_back_action", "dismiss")])
+def test_ringing_action_settings_are_selects_with_the_right_defaults(sid, default):
+    s = ringing_setting(sid)
+    assert s.get("type") == "string"
+    assert s.findtext("default") == default
+    assert s.findtext("level") == "0"
+    assert [o.text for o in s.find("constraints").find("options").findall("option")] == ["snooze", "dismiss"]
+    assert s.find("control").get("type") == "list" and s.find("control").get("format") == "string"
+
+
+def test_ringing_settings_labels_exist_and_old_ids_are_untouched():
+    strings = po_strings()
+    assert strings["30000"] == "General"
+    assert strings["30001"].startswith("Open the clock after")
+    for sid in ("ringing_ok_action", "ringing_back_action"):
+        s = ringing_setting(sid)
+        ids = [s.get("label"), s.get("help"), s.find("control").findtext("heading")]
+        ids += [o.get("label") for o in s.find("constraints").find("options").findall("option")]
+        assert all(i and i in strings and 30003 <= int(i) < 31000 for i in ids)
+
+
+def test_string_ids_are_unique():
+    ids = re.findall(r'^msgctxt "#(\d+)"', PO.read_text(encoding="utf-8"), re.M)
+    assert len(ids) == len(set(ids))

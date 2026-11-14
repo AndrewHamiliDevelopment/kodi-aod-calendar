@@ -12,6 +12,8 @@ Conventions worth knowing:
 * Controls made with `addControl` sit above every XML control, including the skin's dim overlay (9004):
   the renderer therefore draws its own dim overlay last (`set_dim`) and takes the burn-in shift itself
   (`set_offset`), because the XML group that carries the shift does not contain them.
+* While an alarm rings the window suspends the renderer (`set_suspended`): its controls and dim overlay are
+  removed, so the XML ringing group (which they would otherwise cover) is fully visible and undimmed.
 """
 from __future__ import annotations
 
@@ -267,6 +269,7 @@ class LayerRenderer:
         self._dead = False
         self._layers: List[dict] = []
         self._dim = 0.0
+        self._suspended = False
         self._offset: Tuple[int, int] = (0, 0)
         self._live: List[_Live] = []
         self._key: Optional[list] = None
@@ -310,6 +313,17 @@ class LayerRenderer:
             if not self._dead:
                 self._dim = min(1.0, max(0.0, float(level)))
 
+    def set_suspended(self, suspended: bool) -> None:
+        """While suspended nothing is drawn: every control (content and dim overlay) is removed at once and
+        ticks do nothing, so the window can show something above the layers (the ringing UI). Resuming
+        redraws everything on the next tick."""
+        with self._lock:
+            if self._dead or self._suspended == bool(suspended):
+                return
+            self._suspended = bool(suspended)
+            if self._suspended:
+                self._remove_all()
+
     def set_offset(self, dx: int, dy: int) -> None:
         """Burn-in shift: move every control the renderer created (they sit outside the XML group)."""
         with self._lock:
@@ -328,7 +342,7 @@ class LayerRenderer:
 
     def tick(self, now: datetime, ctx: RenderContext) -> None:
         with self._lock:
-            if self._dead:
+            if self._dead or self._suspended:
                 return
             specs = self._plan(now, ctx)
             key = [_structure(spec) for spec in specs]

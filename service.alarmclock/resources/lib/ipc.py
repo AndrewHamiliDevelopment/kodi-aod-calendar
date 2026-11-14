@@ -16,6 +16,7 @@ import xbmcgui
 ADDON_ID = "service.alarmclock"
 COMMANDS = ("snooze", "dismiss", "close_aod")
 MAX_NOTIFICATION_BYTES = 4096  # real payloads are tiny; anything bigger is dropped unparsed
+MAX_PREVIEW_BYTES = 65536      # a preview is an aod config section; bigger is refused on write, ignored on read
 
 PROP_RINGING = "alarmclock.ringing"
 PROP_PREVIEW = "alarmclock.preview"
@@ -90,20 +91,23 @@ def _window():
     return xbmcgui.Window(_HOME_WINDOW)
 
 
-def _publish_json(name: str, value: Optional[dict]) -> None:
+def _publish_json(name: str, value: Optional[dict], max_bytes: Optional[int] = None) -> None:
     if value is None:
         _window().clearProperty(name)
-    else:
-        _window().setProperty(name, json.dumps(value))
+        return
+    text = json.dumps(value)
+    if max_bytes is not None and len(text) > max_bytes:
+        raise ValueError("%s is too large (%d > %d bytes)" % (name, len(text), max_bytes))
+    _window().setProperty(name, text)
 
 
-def _read_json(name: str) -> Optional[dict]:
+def _read_json(name: str, max_bytes: Optional[int] = None) -> Optional[dict]:
     raw = _window().getProperty(name)
-    if not raw:
+    if not raw or (max_bytes is not None and len(raw) > max_bytes):
         return None
     try:
         value = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
 
@@ -117,11 +121,13 @@ def read_ringing() -> Optional[dict]:
 
 
 def publish_preview(aod_cfg: Optional[dict]) -> None:
-    _publish_json(PROP_PREVIEW, aod_cfg)
+    """Publish an aod config override (None clears it); raises ValueError when it is oversize."""
+    _publish_json(PROP_PREVIEW, aod_cfg, MAX_PREVIEW_BYTES)
 
 
 def read_preview() -> Optional[dict]:
-    return _read_json(PROP_PREVIEW)
+    """The preview override, or None when absent, oversize, not JSON or not an object."""
+    return _read_json(PROP_PREVIEW, MAX_PREVIEW_BYTES)
 
 
 def publish_snooze(until: Optional[datetime]) -> None:

@@ -260,3 +260,55 @@ def test_generator_rewrite_is_idempotent():
     tool = load_tool()
     text = XML.read_text(encoding="utf-8")
     assert tool.rewrite(text) == text
+
+
+# --- ringing group (Task 17) -------------------------------------------------------------------------
+
+RINGING_IDS = (9010, 9011, 9012, 9013, 9014)
+
+
+def test_the_ringing_group_holds_the_panel_banner_label_and_two_buttons():
+    group = by_id(9003)
+    assert [c.get("id") for c in group.findall("control")] == [str(i) for i in RINGING_IDS]
+    types = [c.get("type") for c in group.findall("control")]
+    assert types == ["image", "label", "label", "button", "button"]
+
+
+def test_ringing_group_is_the_last_control_so_it_is_drawn_above_everything_in_the_xml():
+    ids = [c.get("id") for c in controls()]
+    assert ids[-6:] == ["9003"] + [str(i) for i in RINGING_IDS]
+    assert order(9004) < order(9003)
+
+
+def test_ringing_ids_match_the_window_constants():
+    assert (window.ID_RINGING_PANEL, window.ID_RINGING_BANNER, window.ID_RINGING_LABEL, window.ID_SNOOZE,
+            window.ID_DISMISS) == RINGING_IDS
+
+
+def test_the_buttons_are_labelled_side_by_side_and_navigate_to_each_other():
+    snooze, dismiss = by_id(9013), by_id(9014)
+    assert snooze.find("label").text == "Snooze" and dismiss.find("label").text == "Dismiss"
+    sl, st, sw, sh = rect(snooze)
+    dl, dt, dw, dh = rect(dismiss)
+    assert st == dt and sh == dh and sl + sw <= dl                           # side by side, same row
+    assert snooze.find("onright").text == "9014" and snooze.find("onleft").text == "9014"
+    assert dismiss.find("onright").text == "9013" and dismiss.find("onleft").text == "9013"
+    for b in (snooze, dismiss):
+        assert b.find("focusedcolor") is not None and b.find("textcolor") is not None
+
+
+def test_the_ringing_ui_fits_on_the_screen_and_the_panel_covers_the_buttons():
+    panel = rect(by_id(9010))
+    assert 0 <= panel[0] and panel[0] + panel[2] <= 1920 and 0 <= panel[1] and panel[1] + panel[3] <= 1080
+    for cid in (9011, 9012, 9013, 9014):
+        l, t, w, h = rect(by_id(cid))
+        assert panel[0] <= l and l + w <= panel[0] + panel[2] and panel[1] <= t and t + h <= panel[1] + panel[3]
+
+
+def test_the_alarm_label_shows_the_ringing_label_property():
+    assert "Window.Property(ringing_label)" in by_id(9012).find("label").text
+
+
+def test_no_ringing_control_has_its_own_visibility_so_the_group_decides():
+    for cid in RINGING_IDS:
+        assert by_id(cid).find("visible") is None

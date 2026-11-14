@@ -115,7 +115,8 @@ def win(monkeypatch, published):
     FakeThread.started = []
     monkeypatch.setattr(window.threading, "Thread", FakeThread)
     w = window.AodWindow("aod.xml", "/addon", "Default", "1080i")
-    controls = {cid: FakeControl() for cid in (window.ID_ROOT, window.ID_BACKGROUND, window.ID_DIM) + ANALOG_IDS}
+    controls = {cid: FakeControl() for cid in (window.ID_ROOT, window.ID_BACKGROUND, window.ID_DIM,
+                                               window.ID_RINGING_PANEL) + ANALOG_IDS}
     w.getControl = controls.__getitem__
     w.controls = controls
     w.props = {}
@@ -934,3 +935,541 @@ def test_a_tick_on_a_renderer_dropped_by_a_mode_change_draws_nothing(lwin):
     win.reload_view()                                               # drops and clears the renderer
     captured.tick(MON_6, RenderContext(formats.ENGLISH, None, None))
     assert win.dynamic == []
+
+
+# --- ringing UI, key actions, hot-swap and preview (Task 17) ---------------------------------------------
+
+import xbmcaddon  # noqa: E402
+
+BLACK_PANEL = "E0000000"
+
+
+class Act:
+    def __init__(self, action_id):
+        self.id = action_id
+
+    def getId(self):
+        return self.id
+
+
+class Ringer:
+    """Drives the ringing state the way the tick thread would: property first, then the window tick result."""
+
+    def __init__(self, win, monkeypatch):
+        self.win = win
+        self.info = None
+        self.sent = []
+        self.settings = {}
+        self.addons_built = 0
+        self.focus = 0
+        monkeypatch.setattr(window.ipc, "read_ringing", lambda: self.info)
+        monkeypatch.setattr(window.ipc, "send_command", lambda cmd: self.sent.append(cmd))
+        ringer = self
+
+        class FakeAddon:
+            def __init__(self, *a):
+                ringer.addons_built += 1
+
+            def getSetting(self, key):
+                return ringer.settings.get(key, "")
+
+            def getAddonInfo(self, key):
+                return "/addon" if key == "path" else "/profile"
+
+        monkeypatch.setattr(window.xbmcaddon, "Addon", FakeAddon)
+        win.getFocusId = lambda: self.focus
+
+    def tick(self, ringing, close=False):
+        self.info = {"label": "Wake up", "alarm_id": "a1"} if ringing else None
+        self.win._apply(TickResult(close=close, offset=None, reset_screensaver=False, ringing=ringing))
+
+    def start(self):
+        self.tick(True)
+
+    def stop(self):
+        self.tick(False)
+
+
+@pytest.fixture
+def ringer(lwin, monkeypatch):
+    return Ringer(lwin, monkeypatch)
+
+
+def dim_overlays(win):
+    return [c for c in win.dynamic if c.spec.texture and c.spec.texture.endswith("black.png")]
+
+
+def test_control_ids_of_the_ringing_ui():
+    assert (window.ID_RINGING_PANEL, window.ID_RINGING_BANNER, window.ID_RINGING_LABEL, window.ID_SNOOZE,
+            window.ID_DISMISS) == (9010, 9011, 9012, 9013, 9014)
+
+
+def test_ringing_toggles_the_property_and_the_label(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    assert win.props["ringing"] == "true" and win.props["ringing_label"] == "Wake up"
+    ringer.stop()
+    assert win.props["ringing"] == "" and win.props["ringing_label"] == ""
+
+
+def test_the_ringing_panel_gets_its_texture_with_the_view(ringer):
+    win = ringer.win
+    win.onInit()
+    calls = win.controls[window.ID_RINGING_PANEL].calls
+    assert ("setImage", os.path.join("/addon", "resources", "media", "black.png")) in calls
+    assert ("setColorDiffuse", BLACK_PANEL) in calls
+
+
+@pytest.mark.parametrize("mode_cfg", ["digital", "custom"])
+def test_ringing_in_a_layer_mode_hides_the_clock_and_the_dim_overlay(ringer, mode_cfg):
+    win = ringer.win
+    win.state["cfg"] = custom_config("clock") if mode_cfg == "custom" else copy.deepcopy(config.DEFAULT_CONFIG)
+    win.onInit()
+    assert win.dynamic and dim_overlays(win)                       # drawn and dimmed before the alarm
+    ringer.start()
+    assert win.dynamic == []                                       # nothing above the XML ringing group
+    assert win.props["ringing"] == "true"
+    win._tick_layers(MON_6)                                        # the tick thread keeps ticking: still nothing
+    win._tick_once()
+    assert win.dynamic == []
+
+
+@pytest.mark.parametrize("mode_cfg", ["digital", "custom"])
+@pytest.mark.parametrize("how", ["dismiss", "snooze"])
+def test_the_clock_and_dim_overlay_come_back_after_snooze_or_dismiss(ringer, mode_cfg, how):
+    win = ringer.win
+    cfg = custom_config("clock") if mode_cfg == "custom" else copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["common"]["dim_level"] = 0.4
+    win.state["cfg"] = cfg
+    win.onInit()
+    before = [c.spec for c in win.dynamic]
+    ringer.start()
+    ringer.stop()                                                  # snooze and dismiss both clear the property
+    win._tick_layers(MON_6)
+    assert [c.spec for c in win.dynamic] == before
+    assert [o.spec.opacity for o in dim_overlays(win)] == [0.4]
+    assert win.dynamic[-1] is dim_overlays(win)[0]
+
+
+@pytest.mark.parametrize("cfg_factory", [analog_config, calendar_config])
+def test_ringing_in_analog_and_calendar_modes_uses_the_xml_group_above_the_dim(ringer, cfg_factory):
+    win = ringer.win
+    win.state["cfg"] = cfg_factory()
+    win.onInit()
+    ringer.start()
+    assert win.props["ringing"] == "true" and win.dynamic == [] and win._layers is None
+    assert win.props["mode"] in ("analog", "calendar")             # the XML dim 9004 is below group 9003
+    ringer.stop()
+    assert win.props["ringing"] == ""
+
+
+def test_a_hot_swap_while_ringing_keeps_the_layer_modes_hidden_and_restores_after(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    for cfg in (custom_config("clock"), copy.deepcopy(config.DEFAULT_CONFIG), analog_config(),
+                copy.deepcopy(config.DEFAULT_CONFIG)):
+        win.state["cfg"] = cfg
+        win.reload_view()
+        assert win.dynamic == []
+    ringer.stop()
+    win._tick_layers(MON_6)
+    assert win.dynamic and dim_overlays(win)
+
+
+def test_a_renderer_made_while_ringing_is_born_suspended(ringer):
+    win = ringer.win
+    win.state["cfg"] = analog_config()
+    win.onInit()
+    ringer.start()
+    win.state["cfg"] = copy.deepcopy(config.DEFAULT_CONFIG)
+    win.reload_view()
+    assert win._layers is not None and win.dynamic == []
+
+
+def test_oninit_reentry_while_ringing_keeps_the_ringing_ui(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    win.props.clear()
+    win.onInit()
+    assert win.props["ringing"] == "true" and win.dynamic == []
+
+
+def test_a_failing_renderer_suspend_does_not_stop_the_ringing_ui(ringer, monkeypatch):
+    win = ringer.win
+    win.onInit()
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+
+    def boom(flag):
+        raise RuntimeError("renderer broke")
+
+    monkeypatch.setattr(win._layers, "set_suspended", boom)
+    ringer.start()
+    assert win.props["ringing"] == "true"
+
+
+def test_a_failing_label_read_still_shows_the_banner(ringer, monkeypatch):
+    win = ringer.win
+    win.onInit()
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("no window")
+        return {"label": "x"}
+
+    ringer.tick(True)
+    monkeypatch.setattr(window.ipc, "read_ringing", flaky)
+    ringer.stop()
+    ringer.tick(True)
+    assert win.props["ringing"] == "true"
+
+
+# --- key and button actions
+
+def test_ok_snoozes_and_back_and_stop_dismiss_by_default(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    for action_id in (7, 10, 92, 13):
+        win.onAction(Act(action_id))
+    assert ringer.sent == ["snooze", "dismiss", "dismiss", "dismiss"]
+    assert win._native_close == []                                  # ringing keys never close the window
+
+
+def test_the_settings_choose_the_ok_and_back_actions(ringer):
+    win = ringer.win
+    ringer.settings = {"ringing_ok_action": "dismiss", "ringing_back_action": "snooze"}
+    win.onInit()
+    ringer.start()
+    for action_id in (7, 10, 92, 13):
+        win.onAction(Act(action_id))
+    assert ringer.sent == ["dismiss", "snooze", "snooze", "snooze"]
+
+
+@pytest.mark.parametrize("bad", ["", "nap", "SNOOZE!"])
+def test_invalid_setting_values_fall_back_to_the_defaults(ringer, bad):
+    win = ringer.win
+    ringer.settings = {"ringing_ok_action": bad, "ringing_back_action": bad}
+    win.onInit()
+    ringer.start()
+    win.onAction(Act(7))
+    win.onAction(Act(10))
+    assert ringer.sent == ["snooze", "dismiss"]
+
+
+def test_settings_are_read_through_a_fresh_addon_each_time_ringing_starts(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.settings = {"ringing_ok_action": "dismiss"}
+    built = ringer.addons_built
+    ringer.start()
+    assert ringer.addons_built == built + 1
+    win.onAction(Act(7))
+    ringer.stop()
+    ringer.settings = {"ringing_ok_action": "snooze"}               # edited between two alarms
+    ringer.start()
+    assert ringer.addons_built == built + 2
+    win.onAction(Act(7))
+    assert ringer.sent == ["dismiss", "snooze"]
+    ringer.tick(True)                                               # still ringing: no re-read
+    assert ringer.addons_built == built + 2
+
+
+def test_a_failing_settings_read_uses_the_defaults(ringer, monkeypatch):
+    win = ringer.win
+    win.onInit()
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+
+    def boom(*a):
+        raise RuntimeError("no addon")
+
+    monkeypatch.setattr(window.xbmcaddon, "Addon", boom)
+    ringer.start()
+    win.onAction(Act(7))
+    win.onAction(Act(10))
+    assert ringer.sent == ["snooze", "dismiss"]
+
+
+def test_unknown_keys_do_nothing_while_ringing(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    for action_id in (1, 2, 3, 4, 100, 999, -1):
+        win.onAction(Act(action_id))
+    assert ringer.sent == [] and win._native_close == []
+
+
+def test_odd_actions_never_raise(ringer, monkeypatch):
+    win = ringer.win
+    win.onInit()
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+    ringer.start()
+
+    class Broken:
+        def getId(self):
+            raise RuntimeError("bad action")
+
+    win.onAction(Broken())
+    win.onAction(object())
+    win.onAction(Act(None))
+    win.onAction(Act("7"))
+    assert ringer.sent == []
+
+
+def test_keys_before_the_first_tick_still_use_the_published_ringing_state(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.info = {"label": "Wake up", "alarm_id": "a1"}            # published, the tick has not seen it yet
+    win.onAction(Act(7))
+    win.onAction(Act(13))
+    assert ringer.sent == ["snooze", "dismiss"] and win._native_close == []
+
+
+@pytest.mark.parametrize("action_id", [10, 13, 92])
+def test_back_stop_close_the_window_when_not_ringing(ringer, action_id):
+    win = ringer.win
+    win.onInit()
+    win.onAction(Act(action_id))
+    assert win._native_close == ["close"] and ringer.sent == []
+
+
+def test_ok_and_other_keys_do_nothing_when_not_ringing(ringer):
+    win = ringer.win
+    win.onInit()
+    for action_id in (7, 1, 999):
+        win.onAction(Act(action_id))
+    assert ringer.sent == [] and win._native_close == []
+
+
+def test_keys_do_not_snooze_or_dismiss_after_the_alarm_ended(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    ringer.stop()
+    win.onAction(Act(7))
+    win.onAction(Act(10))
+    assert ringer.sent == [] and win._native_close == ["close"]
+
+
+def test_a_failing_send_is_logged_and_never_raised(ringer, monkeypatch):
+    win = ringer.win
+    win.onInit()
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+
+    def boom(cmd):
+        raise RuntimeError("no notify")
+
+    monkeypatch.setattr(window.ipc, "send_command", boom)
+    ringer.start()
+    win.onAction(Act(7))
+    win.onAction(Act(7))
+    assert len(errors) == 1                                         # rate limited
+
+
+def test_the_buttons_send_snooze_and_dismiss(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    win.onClick(window.ID_SNOOZE)
+    win.onClick(window.ID_DISMISS)
+    assert ringer.sent == ["snooze", "dismiss"]
+
+
+def test_other_controls_and_idle_clicks_send_nothing(ringer):
+    win = ringer.win
+    win.onInit()
+    win.onClick(window.ID_SNOOZE)                                   # not ringing
+    win.onClick(window.ID_DISMISS)
+    ringer.start()
+    win.onClick(window.ID_ROOT)
+    win.onClick(window.ID_RINGING_PANEL)
+    win.onClick(0)
+    assert ringer.sent == []
+
+
+def test_ok_on_a_focused_ringing_button_is_left_to_the_button(ringer):
+    win = ringer.win
+    ringer.settings = {"ringing_ok_action": "dismiss"}
+    win.onInit()
+    ringer.start()
+    ringer.focus = window.ID_SNOOZE
+    win.onAction(Act(7))                                            # Kodi turns this into onClick(9013)
+    win.onClick(window.ID_SNOOZE)
+    assert ringer.sent == ["snooze"]                                # once, by the button, not twice
+    ringer.focus = window.ID_ROOT
+    win.onAction(Act(7))
+    assert ringer.sent == ["snooze", "dismiss"]
+
+
+def test_a_failing_focus_query_falls_back_to_the_ok_setting(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+
+    def boom():
+        raise RuntimeError("no focus")
+
+    win.getFocusId = boom
+    win.onAction(Act(7))
+    assert ringer.sent == ["snooze"]
+
+
+def test_back_on_a_focused_button_still_uses_the_back_setting(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    ringer.focus = window.ID_SNOOZE
+    win.onAction(Act(10))
+    assert ringer.sent == ["dismiss"]
+
+
+def test_the_window_never_sends_anything_but_the_two_ringing_commands(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.start()
+    for action_id in range(0, 120):
+        win.onAction(Act(action_id))
+    win.onClick(window.ID_SNOOZE)
+    assert set(ringer.sent) <= {"snooze", "dismiss"}
+
+
+# --- auto-opened windows close through the controller, manual windows stay
+
+def test_an_alarm_opened_window_closes_after_the_resumed_media_plays(ringer):
+    win = ringer.win
+    win._auto_opened = True
+    win.onInit()
+    win._controller._is_playing = lambda: True
+    ringer.info = {"label": "x", "alarm_id": "a1"}
+    win._tick_once()
+    assert win._native_close == []                                  # ringing: stays
+    ringer.info = None
+    win._tick_once()
+    assert win._native_close == ["close"]                           # dismissed and media playing again
+    assert win._stop.is_set()
+
+
+def test_a_manually_opened_window_stays_after_dismiss(ringer):
+    win = ringer.win
+    win.onInit()
+    win._controller._is_playing = lambda: True
+    for info in ({"label": "x", "alarm_id": "a1"}, None, None):
+        ringer.info = info
+        win._tick_once()
+    assert win._native_close == [] and not win._stop.is_set()
+
+
+def test_the_tick_thread_step_drives_the_ringing_ui(ringer):
+    win = ringer.win
+    win.onInit()
+    win._controller._is_playing = lambda: False
+    ringer.info = {"label": "Wake up", "alarm_id": "a1"}
+    win._tick_once()
+    assert win.props["ringing"] == "true" and win.props["ringing_label"] == "Wake up" and win.dynamic == []
+    ringer.info = None
+    win._tick_once()
+    assert win.props["ringing"] == "" and win.dynamic
+
+
+# --- preview and notifications
+
+class Preview:
+    def __init__(self, win, monkeypatch):
+        self.value = None
+        monkeypatch.setattr(window.ipc, "read_preview", lambda: self.value)
+
+
+@pytest.fixture
+def preview(lwin, monkeypatch):
+    return Preview(lwin, monkeypatch)
+
+
+def test_a_preview_overrides_the_config_until_cleared_without_closing(lwin, preview):
+    win = lwin
+    win.onInit()
+    assert win.props["mode"] == "digital"
+    preview.value = {"mode": "analog"}
+    win.reload_view()
+    assert win.props["mode"] == "analog" and win._analog is not None and win.dynamic == []
+    preview.value = {"mode": "calendar"}
+    win.reload_view()
+    assert win.props["mode"] == "calendar"
+    preview.value = None
+    win.reload_view()
+    assert win.props["mode"] == "digital" and win.dynamic
+    assert win._native_close == [] and len(FakeThread.started) == 1
+
+
+def test_a_preview_present_when_the_window_opens_is_used(lwin, preview):
+    preview.value = {"mode": "calendar"}
+    lwin.onInit()
+    assert lwin.props["mode"] == "calendar"
+
+
+def test_a_preview_dim_level_reaches_the_renderer_and_a_junk_preview_is_harmless(lwin, preview):
+    win = lwin
+    win.onInit()
+    preview.value = {"common": {"dim_level": 0.2}}
+    win.reload_view()
+    assert win._layers.specs[-1].opacity == 0.2
+    preview.value = {"mode": 5, "common": "junk"}
+    win.reload_view()
+    assert win.props["mode"] in ("digital", "analog", "calendar", "custom")
+
+
+def run_notification(win, method, data=""):
+    monitor = window._AodMonitor(win)
+    monitor.onNotification("service.alarmclock", method, data)
+
+
+def test_a_config_changed_notification_reloads_in_place(lwin):
+    win = lwin
+    win.onInit()
+    win.state["cfg"] = analog_config()
+    run_notification(win, "Other.config_changed")
+    assert win.props["mode"] == "analog" and win._native_close == []
+    win.state["cfg"] = copy.deepcopy(config.DEFAULT_CONFIG)
+    run_notification(win, "Other.config_changed")
+    assert win.props["mode"] == "digital" and win.dynamic and win._native_close == []
+
+
+def test_a_close_aod_command_closes_the_window(lwin):
+    win = lwin
+    win.onInit()
+    run_notification(win, "Other.command", '{"cmd": "close_aod"}')
+    assert win._native_close == ["close"]
+
+
+@pytest.mark.parametrize("cmd", ["snooze", "dismiss"])
+def test_the_window_ignores_the_alarm_commands_it_sends_itself(lwin, cmd):
+    win = lwin
+    win.onInit()
+    run_notification(win, "Other.command", '{"cmd": "%s"}' % cmd)
+    assert win._native_close == []
+
+
+def test_notifications_from_other_senders_and_garbage_are_ignored(lwin):
+    win = lwin
+    win.onInit()
+    window._AodMonitor(win).onNotification("other.addon", "Other.command", '{"cmd": "close_aod"}')
+    run_notification(win, "Other.command", "garbage")
+    run_notification(win, "Other.command", None)
+    assert win._native_close == []
+
+
+def test_a_notification_handler_failure_is_contained(lwin, monkeypatch):
+    win = lwin
+    win.onInit()
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+    monkeypatch.setattr(win, "reload_view", lambda: (_ for _ in ()).throw(RuntimeError("x")))
+    run_notification(win, "Other.config_changed")
+
+
+def test_the_window_reads_the_preview_property_through_ipc():
+    assert "read_preview=ipc.read_preview" in SOURCE

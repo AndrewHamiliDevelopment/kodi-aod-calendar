@@ -384,3 +384,106 @@ def test_view_digital_and_custom_are_deep_copies_not_the_live_config():
     assert again["digital"]["size"] == config.DEFAULT_CONFIG["aod"]["digital"]["size"]
     assert again["custom"]["layers"] == [{"id": "t", "w": [1]}] and again["custom"]["params"] == {"k": {"n": 1}}
     assert config.DEFAULT_CONFIG["aod"]["custom"]["layers"] == [] and config.DEFAULT_CONFIG["aod"]["custom"]["params"] == {}
+
+
+# --- preview override (Task 17) --------------------------------------------------------------------
+
+def preview_controller(ports, preview):
+    state = {"preview": preview}
+    c = AodController(auto_opened=False, is_playing=ports.is_playing, read_ringing=ports.read_ringing,
+                      read_config=ports.read_config, now=ports.clock, read_preview=lambda: state["preview"])
+    return c, state
+
+
+def test_a_preview_overrides_the_aod_config_until_cleared():
+    p = Ports()
+    c, state = preview_controller(p, {"mode": "analog", "common": {"dim_level": 0.2}})
+    assert c.view()["mode"] == "analog" and c.view()["dim_level"] == 0.2
+    state["preview"] = None
+    c.reload()
+    assert c.view()["mode"] == "digital" and c.view()["dim_level"] == 0.6
+
+
+def test_a_preview_merges_sections_over_the_saved_config():
+    p = Ports()
+    p.cfg["aod"]["common"]["show_next_alarm"] = False
+    c, _ = preview_controller(p, {"common": {"dim_level": 0.1}, "calendar": {"week_numbers": True}})
+    view = c.view()
+    assert view["dim_level"] == 0.1 and view["show_next_alarm"] is False      # untouched keys survive
+    assert view["calendar"]["week_numbers"] is True
+    assert view["mode"] == "digital"                                         # no mode in the preview
+
+
+def test_the_preview_never_mutates_the_saved_config():
+    p = Ports()
+    c, _ = preview_controller(p, {"mode": "calendar"})
+    c.view()
+    assert p.cfg["aod"]["mode"] == "digital"
+
+
+def test_a_preview_applies_to_the_first_load_and_on_reload():
+    p = Ports()
+    c, state = preview_controller(p, {"mode": "calendar"})
+    assert c.view()["mode"] == "calendar"
+    state["preview"] = {"mode": "analog"}
+    assert c.view()["mode"] == "calendar"               # a view is only re-read on reload()
+    c.reload()
+    assert c.view()["mode"] == "analog"
+
+
+@pytest.mark.parametrize("junk", ["text", 7, [1], {"mode": None}, {"common": "x"}, {"aod": 1}])
+def test_a_junk_preview_cannot_break_the_view(junk):
+    p = Ports()
+    c, _ = preview_controller(p, junk)
+    view = c.view()
+    assert view["mode"] in ("digital", "analog", "calendar", "custom")
+    assert view["dim_level"] == 0.6 or view["dim_level"] == 0.0 or isinstance(view["dim_level"], float)
+
+
+def test_a_failing_preview_reader_is_ignored():
+    p = Ports()
+
+    def boom():
+        raise RuntimeError("no window")
+
+    c = AodController(auto_opened=False, is_playing=p.is_playing, read_ringing=p.read_ringing,
+                      read_config=p.read_config, now=p.clock, read_preview=boom)
+    assert c.view()["mode"] == "digital"
+
+
+def test_a_failing_config_read_keeps_the_saved_config_not_the_preview():
+    p = Ports()
+    c, state = preview_controller(p, {"mode": "analog"})
+    p.config_error = OSError("disk")
+    c.reload()
+    assert c.view()["mode"] == "analog"                 # still previewing
+    state["preview"] = None
+    c.reload()
+    assert c.view()["mode"] == "digital"                # the saved config, not the old preview
+
+
+def test_no_preview_reader_means_no_preview():
+    p = Ports()
+    assert p.controller().view()["mode"] == "digital"
+
+
+# --- the alarm-opened window (auto_opened) -------------------------------------------------------------
+
+def test_an_auto_opened_window_survives_ringing_and_yields_when_media_resumes():
+    p = Ports()
+    c = p.controller(auto_opened=True)
+    p.ringing, p.playing = True, True                    # the alarm sound itself is playing
+    assert c.tick().close is False
+    p.ringing = False                                    # dismissed; nothing resumed yet
+    p.playing = False
+    assert c.tick().close is False
+    p.playing = True                                     # the resumed media starts
+    assert c.tick().close is True
+
+
+def test_a_manually_opened_window_stays_after_dismiss_and_resume():
+    p = Ports()
+    c = p.controller(auto_opened=False)
+    for ringing, playing in ((True, True), (False, False), (False, True)):
+        p.ringing, p.playing = ringing, playing
+        assert c.tick().close is False

@@ -15,6 +15,32 @@
             <popup>false</popup>
           </control>
         </setting>
+        <setting id="ringing_ok_action" type="string" label="30003" help="30004">
+          <level>0</level>
+          <default>snooze</default>
+          <constraints>
+            <options>
+              <option label="30007">snooze</option>
+              <option label="30008">dismiss</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
+            <heading>30003</heading>
+          </control>
+        </setting>
+        <setting id="ringing_back_action" type="string" label="30005" help="30006">
+          <level>0</level>
+          <default>dismiss</default>
+          <constraints>
+            <options>
+              <option label="30007">snooze</option>
+              <option label="30008">dismiss</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
+            <heading>30005</heading>
+          </control>
+        </setting>
       </group>
     </category>
   </section>

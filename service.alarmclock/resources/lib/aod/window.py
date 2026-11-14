@@ -17,7 +17,7 @@ import xbmcgui
 import xbmcvfs
 
 from resources.lib import config, ipc, log, scheduler
-from resources.lib.aod import formats
+from resources.lib.aod import formats, ringing
 from resources.lib.aod.controller import AodController, TickResult, view_textures
 from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
                                             ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
@@ -34,16 +34,23 @@ from resources.lib.playback import PlaybackReader
 
 ID_ROOT = 9000
 ID_BACKGROUND = 9001
-ID_RINGING = 9003
+ID_RINGING = 9003         # group: panel, banner, alarm label and the two buttons, drawn above everything
 ID_DIM = 9004
+ID_RINGING_PANEL = 9010   # image behind the ringing UI (texture applied with the view)
+ID_RINGING_BANNER = 9011
+ID_RINGING_LABEL = 9012   # shows Window.Property(ringing_label)
+ID_SNOOZE = 9013
+ID_DISMISS = 9014
+RINGING_BUTTONS = {ID_SNOOZE: ringing.SNOOZE, ID_DISMISS: ringing.DISMISS}
+RINGING_PANEL_COLOR = "E0000000"
 ID_ANALOG = 9100          # group; the layers and the date label are ID_ANALOG_* (9101-9106)
 # ID_CALENDAR (9200) is the calendar group; its controls are ID_CALENDAR_* (9201-9332, see modes_calendar).
 # Digital and custom modes have no XML controls: LayerRenderer adds its own with addControl.
 LAYER_MODES = ("digital", "custom")
 
-ACTION_PREVIOUS_MENU = 10
-ACTION_STOP = 13
-ACTION_NAV_BACK = 92
+ACTION_PREVIOUS_MENU = ringing.ACTION_PREVIOUS_MENU
+ACTION_STOP = ringing.ACTION_STOP
+ACTION_NAV_BACK = ringing.ACTION_NAV_BACK
 CLOSE_ACTIONS = (ACTION_PREVIOUS_MENU, ACTION_NAV_BACK, ACTION_STOP)
 
 TICK_SECONDS = 1.0
@@ -85,6 +92,8 @@ class AodWindow(xbmcgui.WindowXML):
         self._failing: Set[str] = set()                # rate limit for the layer error lines
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._ringing = False                          # the ringing UI is up (set by the tick thread)
+        self._actions: Optional[tuple] = None          # (ok, back) read when ringing starts
         self._flag_cleared = False  # aod_open=False has been published
         self._native_close_requested = False  # the native close() has been called
 
@@ -97,6 +106,7 @@ class AodWindow(xbmcgui.WindowXML):
             try:
                 self._drop_layers()             # the dynamic controls may be gone or stale: draw them afresh
                 self.apply_view()
+                self.setProperty("ringing", "true" if self._ringing else "")
                 x, y = self._controller.current_offset()
                 self.getControl(ID_ROOT).setPosition(x, y)
                 ipc.publish_aod_open(True)
@@ -112,7 +122,7 @@ class AodWindow(xbmcgui.WindowXML):
             self._controller = AodController(
                 auto_opened=self._auto_opened, is_playing=reader.is_playing,
                 read_ringing=ipc.read_ringing, read_config=lambda: config.read_config(config_path),
-                now=datetime.now)
+                now=datetime.now, read_preview=ipc.read_preview)
             self.apply_view()
             self._monitor = _AodMonitor(self)
             ipc.publish_aod_open(True)
@@ -141,10 +151,90 @@ class AodWindow(xbmcgui.WindowXML):
 
     def onAction(self, action):
         try:
-            if action.getId() in CLOSE_ACTIONS:  # Task 17 remaps these while an alarm rings
+            action_id = action.getId()
+            if self._is_ringing():
+                self._ringing_action(action_id)
+            elif action_id in CLOSE_ACTIONS:
                 self.close()
         except Exception:
             log.error("AOD action handler failed: %s", traceback.format_exc())
+
+    def onClick(self, controlId):
+        try:
+            command = RINGING_BUTTONS.get(controlId)
+            if command is not None and self._is_ringing():
+                self._send(command)
+        except Exception:
+            log.error("AOD click handler failed: %s", traceback.format_exc())
+
+    # --- ringing: keys, buttons, state --------------------------------------------------------
+
+    def _is_ringing(self) -> bool:
+        """The published ringing state is the truth (the tick thread lags it by up to a second)."""
+        try:
+            return ipc.read_ringing() is not None
+        except Exception:
+            return self._ringing
+
+    def _ringing_action(self, action_id) -> None:
+        """OK/Back/Stop while an alarm rings: one command through ringing.resolve_action, nothing else."""
+        if action_id == ringing.ACTION_SELECT_ITEM and self._button_focused():
+            return                        # Kodi clicks the focused button: onClick sends its own command
+        ok_action, back_action = self._action_pair()
+        command = ringing.resolve_action(action_id, ok_action, back_action)
+        if command is not None:
+            self._send(command)
+
+    def _button_focused(self) -> bool:
+        try:
+            return self.getFocusId() in RINGING_BUTTONS
+        except Exception:
+            return False
+
+    def _action_pair(self) -> tuple:
+        if self._actions is None:
+            self._actions = self._read_actions()
+        return self._actions
+
+    def _read_actions(self) -> tuple:
+        """(ok, back) from the settings, through a fresh Addon object (a long-lived one may cache)."""
+        try:
+            addon = xbmcaddon.Addon()
+            return ringing.normalize_actions(addon.getSetting("ringing_ok_action"),
+                                             addon.getSetting("ringing_back_action"))
+        except Exception:
+            log.error("AOD cannot read the ringing settings: %s", traceback.format_exc())
+            return ringing.normalize_actions(None, None)
+
+    def _send(self, command: str) -> None:
+        """Ask the service to snooze or dismiss; the window never touches the engine or the player."""
+        self._safe("send " + command, lambda: ipc.send_command(command), None)
+
+    def _sync_ringing(self, ringing_now: bool) -> None:
+        """Bring the ringing UI up or down when the published state changed; every step is independent."""
+        if ringing_now == self._ringing:
+            return
+        self._ringing = ringing_now
+        if ringing_now:
+            self._actions = self._safe("ringing settings", self._read_actions, ringing.normalize_actions(None, None))
+            info = self._safe("ringing label", ipc.read_ringing, None)
+            label = info.get("label") if isinstance(info, dict) else None
+            self.setProperty("ringing_label", label if isinstance(label, str) else "")
+            self._suspend_layers(True)
+            self.setProperty("ringing", "true")
+        else:
+            self.setProperty("ringing", "")
+            self.setProperty("ringing_label", "")
+            self._actions = None
+            self._suspend_layers(False)
+            self._tick_layers(datetime.now())     # redraw the clock now instead of next second
+
+    def _suspend_layers(self, suspended: bool) -> None:
+        """The renderer's controls sit above every XML control (the ringing group included), and its dim
+        overlay darkens them: while ringing it draws nothing, which keeps the ringing UI on top and undimmed."""
+        renderer = self._layers
+        if renderer is not None:
+            self._safe("layers suspend", lambda: renderer.set_suspended(suspended), None)
 
     # --- view ----------------------------------------------------------------------
 
@@ -166,7 +256,13 @@ class AodWindow(xbmcgui.WindowXML):
         dim = self.getControl(ID_DIM)
         dim.setImage(textures["dim_image"])
         dim.setColorDiffuse(textures["dim_color"])
+        self._safe("ringing panel", lambda: self._apply_ringing_panel(textures["dim_image"]), None)
         self._apply_mode(view)
+
+    def _apply_ringing_panel(self, black_image: str) -> None:
+        panel = self.getControl(ID_RINGING_PANEL)
+        panel.setImage(black_image)
+        panel.setColorDiffuse(RINGING_PANEL_COLOR)
 
     def _apply_mode(self, view: dict) -> None:
         """Publish the mode property and (re)build or drop the analog, calendar and layer modes; never raises."""
@@ -204,6 +300,7 @@ class AodWindow(xbmcgui.WindowXML):
             if self._layers is None:
                 self._layers = LayerRenderer(self, make_resolver(self._addon_path, check_exists=True))
                 self._layers.set_offset(*self._controller.current_offset())
+                self._layers.set_suspended(self._ringing)    # born suspended when an alarm is ringing
             layers, error = select_layers(view["mode"], view["digital"], view["custom"],
                                           bool(view["show_next_alarm"]))
             self._note_layer_error("layers", error)
@@ -288,6 +385,7 @@ class AodWindow(xbmcgui.WindowXML):
         self._tick_layers(datetime.now())
 
     def _apply(self, result: TickResult):
+        self._sync_ringing(bool(result.ringing))     # first: a failing offset must not hold the ringing UI back
         if result.offset is not None:
             self.getControl(ID_ROOT).setPosition(result.offset[0], result.offset[1])
             renderer = self._layers          # its controls are outside the root group: shift them too
@@ -296,7 +394,7 @@ class AodWindow(xbmcgui.WindowXML):
                     renderer.set_offset(result.offset[0], result.offset[1])
                 except Exception:
                     log.error("AOD layers offset failed: %s", traceback.format_exc())
-        self.setProperty("ringing", "true" if result.ringing else "")
+        self.setProperty("ringing", "true" if result.ringing else "")   # idempotent; heals a rebuilt window
         if result.reset_screensaver:  # releasing = simply not calling this any more
             xbmc.executebuiltin("ResetScreensaver")
         if result.close:

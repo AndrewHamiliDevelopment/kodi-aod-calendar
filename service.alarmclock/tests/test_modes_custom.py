@@ -761,3 +761,78 @@ def test_every_builtin_sprite_the_planner_can_ask_for_ships_with_the_add_on():
         for char in digits.GLYPHS:
             assert resolver(digits.glyph_texture(char, style)), (style, char)
     assert resolver("builtin:black") and resolver("builtin:white")
+
+
+# --- suspension while an alarm rings -------------------------------------------------------------------
+
+def test_a_suspended_renderer_removes_every_control_and_draws_none(win):
+    r = renderer(win)
+    r.set_dim(0.6)
+    r.apply(L)
+    r.tick(NOW, CTX)
+    assert win.controls
+    r.set_suspended(True)
+    assert win.controls == []                         # content and dim overlay are both gone
+    r.tick(NOW, CTX)
+    assert win.controls == [] and win.added == 8
+
+
+def test_resuming_redraws_content_and_the_dim_overlay_on_the_next_tick(win):
+    r = renderer(win)
+    r.set_dim(0.6)
+    r.apply(L)
+    r.tick(NOW, CTX)
+    first = [c.spec for c in win.controls]
+    r.set_suspended(True)
+    r.set_suspended(False)
+    assert win.controls == []                         # nothing until a tick
+    r.tick(NOW, CTX)
+    assert [c.spec for c in win.controls] == first and win.controls[-1].spec.texture == "/m/black"
+
+
+def test_suspending_twice_and_resuming_twice_is_harmless(win):
+    r = renderer(win)
+    r.apply(L)
+    r.tick(NOW, CTX)
+    r.set_suspended(True)
+    r.set_suspended(True)
+    r.set_suspended(False)
+    r.set_suspended(False)
+    r.tick(NOW, CTX)
+    assert win.controls and win.removed == win.added - len(win.controls)
+
+
+def test_offset_and_dim_changes_while_suspended_apply_on_resume(win):
+    r = renderer(win)
+    r.apply(L)
+    r.tick(NOW, CTX)
+    r.set_suspended(True)
+    r.set_offset(4, 5)
+    r.set_dim(0.3)
+    r.apply(L)
+    r.set_suspended(False)
+    r.tick(NOW, CTX)
+    assert win.controls[-1].spec.opacity == 0.3
+    assert all(c.position == (c.spec.x + 4, c.spec.y + 5) for c in win.controls)
+
+
+def test_a_failing_remove_while_suspending_does_not_raise(win, errors):
+    r = renderer(win)
+    r.apply(L)
+    r.tick(NOW, CTX)
+
+    def boom(control):
+        raise RuntimeError("remove failed")
+
+    win.removeControl = boom
+    r.set_suspended(True)                             # logs, does not raise
+
+
+def test_a_dead_renderer_ignores_suspension(win):
+    r = renderer(win)
+    r.apply(L)
+    r.tick(NOW, CTX)
+    r.clear()
+    r.set_suspended(False)
+    r.tick(NOW, CTX)
+    assert win.controls == []
