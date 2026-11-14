@@ -96,3 +96,13 @@ Driven over HTTP JSON-RPC from the box; the TV was idle first, the user's volume
 - Labels without a `<font>` render with the skin default font; textures set from Python (`setImage` + `setColorDiffuse`) render as expected.
 - Other add-ons on this box (`plugin.video.youtube`, `weather.multi`) log tracebacks unrelated to this add-on; the Spotify bridge (`librespot`) reacts to every playback start.
 Not verified here: the effect of the 20 s `ResetScreensaver` calls on the actual screensaver (needs a long idle run), the burn-in shift visually (offset <= 8 px, covered by unit tests), and how the bold digits look at TV size (Tasks 13/16).
+
+## Tasks 13-16 device check: analog, calendar, digital and custom modes (2026-11-14) - PASS
+
+Deployed commit 653b484 as a clean `git archive` (the working tree was mid-Task 17). TV idle first (`Player.GetActivePlayers` empty), volume 90 recorded and restored, Home window restored; driven over HTTP JSON-RPC from the box with config edits plus a `config_changed` NotifyAll; screenshots pulled over SSH and deleted from the box afterwards.
+- Cases run with zero add-on errors in the log: digital thin/regular/bold at xl (24h), bold xl 12h with seconds, regular m with seconds and a custom colour, thin s 12h; custom templates clock, clock_date, image_clock, ascii_clock, split, corner (all with no media chosen, so only the clock draws); analog; calendar Monday-first and Sunday-first with week numbers; one hand-written freeform set (green seconds clock plus a text layer at opacity 0.6).
+- Digit sprites render crisply at TV size in all three styles; bold is legible. Colour tint and opacity (AARRGGBB alpha) work. The 12h AM/PM label sits right of the digits and inside the safe area. Modes hot-swapped in place on `config_changed` without closing the window.
+- Dim (0.6) applies once in digital/custom (renderer overlay) and once in analog/calendar (XML 9004): text reads about 40% grey, as intended.
+- Analog at 12:13: hour hand just past 12, minute hand at 78 degrees (13 min), second hand moving. Calendar Nov 2026 (Monday-first): 1 Nov on Sunday, ISO weeks 44-49, today highlighted, 30 Nov on the 6th row.
+- Seconds tick in digital mode changes only the trailing digit glyphs (diff of two screenshots 1 s apart is confined to the last digits).
+- Not yet verified: alarm markers and the next-alarm line with real alarms, the negative-end second-hand glide across the 0/360 wrap, a long-run `ResetScreensaver` cadence, per-tick CPU, images/ASCII art media (needs Task 20 uploads).
