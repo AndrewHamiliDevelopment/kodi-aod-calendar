@@ -6,6 +6,7 @@ import http.client
 import json
 import threading
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -46,19 +47,25 @@ class FakeAod:
     def __init__(self):
         self.calls = []
         self.previews = []
+        self.fail = set()
+
+    def _record(self, name):
+        self.calls.append(name)
+        if name in self.fail:
+            raise RuntimeError("port %s failed" % name)
 
     def open(self):
-        self.calls.append("open")
+        self._record("open")
 
     def close(self):
-        self.calls.append("close")
+        self._record("close")
 
     def preview(self, aod_cfg):
-        self.calls.append("preview")
         self.previews.append(aod_cfg)
+        self._record("preview")
 
     def config_changed(self):
-        self.calls.append("config_changed")
+        self._record("config_changed")
 
 
 class CountingStore(ConfigStore):
@@ -651,41 +658,57 @@ def test_playback_get_and_put(rig):
 
 # ---------------------------------------------------------------- spec section 2: zero player calls
 
+# Every route must be listed here (a minimal valid body and the status it answers on a fresh rig) or in NO_BODY.
+# A route added by a later task that is in neither fails `test_every_route_is_listed` with its name.
 BODIES = {
-    ("POST", "/api/alarms"): {"time": "06:30", "days": [1]},
-    ("PUT", "/api/alarms/{id}"): {"time": "06:31", "days": [1]},
-    ("PUT", "/api/aod"): aod_cfg(),
-    ("POST", "/api/aod/preview"): {"aod": aod_cfg()},
-    ("POST", "/api/aod/expand"): {"template": "clock", "params": {}},
-    ("POST", "/api/aod/controls"): {"aod": aod_cfg()},
-    ("PUT", "/api/playback"): make_cfg()["playback"],
+    ("POST", "/api/alarms"): ({"time": "06:30", "days": [1]}, 201),
+    ("PUT", "/api/alarms/{id}"): ({"time": "06:31", "days": [1]}, 200),
+    ("PUT", "/api/aod"): (aod_cfg(), 200),
+    ("POST", "/api/aod/preview"): ({"aod": aod_cfg()}, 200),
+    ("POST", "/api/aod/expand"): ({"template": "clock", "params": {}}, 200),
+    ("POST", "/api/aod/controls"): ({"aod": aod_cfg()}, 200),
+    ("PUT", "/api/playback"): (make_cfg()["playback"], 200),
 }
-PLAYER_ROUTES = ("/test",)  # the only routes allowed to take over the player (a test alarm)
+NO_BODY = {
+    ("GET", "/api/state"): 200,
+    ("GET", "/api/alarms"): 200,
+    ("DELETE", "/api/alarms/{id}"): 204,
+    ("POST", "/api/alarm/snooze"): 409,      # idle: nothing is ringing
+    ("POST", "/api/alarm/dismiss"): 409,
+    ("GET", "/api/aod"): 200,
+    ("POST", "/api/aod/open"): 200,
+    ("POST", "/api/aod/close"): 200,
+    ("GET", "/api/aod/templates"): 200,
+    ("GET", "/api/playback"): 200,
+}
+PLAYER_ROUTES = {("POST", "/api/alarms/{id}/test")}  # the only route that may take over the player (a test alarm)
+
+
+def route_keys(rig):
+    return {(m, p) for m, p, _, _ in rig.router.routes}
+
+
+def test_every_route_is_listed(rig):
+    listed = set(BODIES) | set(NO_BODY) | PLAYER_ROUTES
+    unlisted = sorted(route_keys(rig) - listed)
+    assert not unlisted, "add these routes to BODIES or NO_BODY in tests/test_api.py: %r" % (unlisted,)
+    assert not sorted(listed - route_keys(rig)), "the tables name routes that do not exist"
+    assert not (set(BODIES) | set(NO_BODY)) & PLAYER_ROUTES
 
 
 def exercise_all_routes(rig):
-    routes = sorted(rig.router.routes, key=lambda r: r[0] == "DELETE")  # deletes last, so the others find alarm a1
-    assert routes
-    statuses = {}
-    for method, pattern, _, _ in routes:
-        if any(pattern.endswith(suffix) for suffix in PLAYER_ROUTES):
-            continue
-        body = BODIES.get((method, pattern))
-        if body is None and method in ("POST", "PUT", "PATCH"):
-            body = {}
+    calls = [(k, v[0], v[1]) for k, v in BODIES.items()] + [(k, None, v) for k, v in NO_BODY.items()]
+    calls.sort(key=lambda c: c[0][0] == "DELETE")  # deletes last, so the other routes find alarm a1
+    for (method, pattern), body, expected in calls:
         r = rig.request(method, pattern.replace("{id}", "a1"), body=body)
-        assert r.status < 500, (method, pattern, r.status, r.text)
-        statuses[(method, pattern)] = r.status
-    return statuses
+        assert r.status == expected, (method, pattern, r.status, r.text)
 
 
 def test_every_non_test_route_makes_zero_player_calls(rig):
-    assert set(BODIES) <= {(m, p) for m, p, _, _ in rig.router.routes}  # a typo in the table would hide a route
-    statuses = exercise_all_routes(rig)
-    assert statuses[("POST", "/api/aod/open")] == 200 and statuses[("PUT", "/api/alarms/{id}")] == 200
-    assert statuses[("DELETE", "/api/alarms/{id}")] == 204
+    test_every_route_is_listed(rig)
+    exercise_all_routes(rig)
     assert rig.kodi.mutating_calls == []
-    assert [c for c in rig.kodi.calls if c[0] not in ("Player.GetActivePlayers",)] == []
+    assert [c for c in rig.kodi.calls if c[0] != "Player.GetActivePlayers"] == []
 
 
 def test_zero_player_calls_with_media_playing(rig):
@@ -693,6 +716,36 @@ def test_zero_player_calls_with_media_playing(rig):
     rig.get("/api/state")
     exercise_all_routes(rig)
     assert rig.kodi.mutating_calls == []
+
+
+def test_the_api_adds_no_player_calls_to_a_ringing_alarm(tmp_path):
+    """snooze/dismiss/PUT while ringing: the only player calls are the engine's own restore path."""
+    def ringing(name):
+        (tmp_path / name).mkdir()
+        r = Rig(tmp_path / name)
+        assert r.engine.fire_test("a1")
+        return r
+
+    api, ref = ringing("api"), ringing("ref")
+    try:
+        assert api.kodi.calls == ref.kodi.calls
+        before = len(api.kodi.calls)
+        assert api.put("/api/alarms/a1", {"time": "06:40", "days": [2], "label": "edited"}).status == 200
+        assert api.get("/api/state").status == 200
+        assert len(api.kodi.calls) == before + 1  # only the state route's read-only GetActivePlayers
+        assert api.kodi.calls[-1][0] == "Player.GetActivePlayers"
+        ref.kodi.calls.append(api.kodi.calls[-1])
+        assert api.post("/api/alarm/snooze").status == 200 and ref.engine.snooze()
+        assert api.kodi.calls == ref.kodi.calls and api.engine.status()["state"] == "snoozed"
+        api.now = ref.now = T(2026, 11, 16, 6, 10)
+        api.engine.tick()
+        ref.engine.tick()
+        assert api.engine.status()["state"] == "ringing"
+        assert api.post("/api/alarm/dismiss").status == 200 and ref.engine.dismiss()
+        assert api.kodi.calls == ref.kodi.calls and api.engine.status()["state"] == "idle"
+    finally:
+        api.server.stop()
+        ref.server.stop()
 
 
 def test_opening_closing_aod_and_saving_config_make_zero_player_calls(rig):
@@ -714,3 +767,97 @@ def test_api_module_has_no_kodi_imports():
     import resources.lib.api as api_module
     src = Path(api_module.__file__).read_text(encoding="utf-8")
     assert "xbmc" not in src
+
+
+# ---------------------------------------------------------------- hardening (review round 1)
+
+NUMERIC_BOUNDS = [("snooze_minutes", 180), ("max_snoozes", 20), ("auto_stop_minutes", 720)]
+
+
+@pytest.mark.parametrize("field,top", NUMERIC_BOUNDS)
+def test_api_enforces_the_numeric_bounds(rig, field, top):
+    ok = rig.post("/api/alarms", {"time": "06:30", "days": [1], field: top})
+    assert ok.status == 201 and ok.json()[field] == top
+    for bad in (top + 1, 10 ** 10):
+        r = rig.post("/api/alarms", {"time": "06:30", "days": [1], field: bad})
+        assert r.status == 422 and ("alarms[2].%s" % field) in r.message()
+        r = rig.put("/api/alarms/a1", {"time": "06:30", "days": [1], field: bad})
+        assert r.status == 422 and ("alarms[0].%s" % field) in r.message()
+    assert len(rig.alarms()) == 2
+
+
+def test_api_enforces_ramp_and_grace_bounds(rig):
+    assert rig.put("/api/playback", dict(make_cfg()["playback"], grace_minutes=1440)).status == 200
+    r = rig.put("/api/playback", dict(make_cfg()["playback"], grace_minutes=10 ** 13))
+    assert r.status == 422 and "playback.grace_minutes" in r.message()
+    assert rig.store.get()["playback"]["grace_minutes"] == 1440
+    body = {"time": "06:30", "days": [1], "volume": {"start": 1, "end": 2, "ramp_seconds": 3601}}
+    r = rig.post("/api/alarms", body)
+    assert r.status == 422 and "volume.ramp_seconds" in r.message()
+
+
+def test_put_requires_time_and_a_schedule(rig):
+    before = rig.alarms()
+    r = rig.put("/api/alarms/a1", {"label": "x"})
+    assert r.status == 422 and r.code() == "invalid" and "time" in r.message()
+    r = rig.put("/api/alarms/a1", {"label": "x", "days": [1]})
+    assert r.status == 422 and "time" in r.message()
+    r = rig.put("/api/alarms/a1", {"label": "x", "time": "08:00"})
+    assert r.status == 422 and "days" in r.message() and "one_shot_date" in r.message()
+    assert rig.alarms() == before
+    ok = rig.put("/api/alarms/a1", {"label": "x", "time": "08:00", "one_shot_date": "2026-12-01", "days": []})
+    assert ok.status == 200 and ok.json()["time"] == "08:00" and ok.json()["one_shot_date"] == "2026-12-01"
+    ok = rig.put("/api/alarms/a1", {"time": "08:30", "days": [3]})
+    assert ok.status == 200 and rig.alarms()[0]["days"] == [3] and rig.alarms()[0]["label"] == "Alarm"
+    assert rig.put("/api/alarms/nope", {"label": "x"}).status == 422  # the body is checked before the id lookup
+
+
+def test_controls_edge_dates_that_overflow_are_422(rig):
+    for now in ("9999-12-31T23:59:59", "0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"):
+        r = rig.post("/api/aod/controls", {"aod": aod_cfg(), "now": now})
+        assert r.status == 422 and r.code() == "invalid" and "now" in r.message(), now
+
+
+def test_controls_now_accepts_z_and_offsets_as_local_time(rig):
+    cfg = aod_cfg()
+    cfg["digital"].update(show_date=False)
+    cfg["common"]["show_next_alarm"] = False
+
+    def digits(now):
+        r = rig.post("/api/aod/controls", {"aod": cfg, "now": now})
+        assert r.status == 200, (now, r.text)
+        return [c["texture"] for c in r.json()["controls"]]
+
+    utc = datetime.strptime("2026-11-16T06:30:05", "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    local = utc.astimezone().replace(tzinfo=None)
+    expect = digits(local.strftime("%Y-%m-%dT%H:%M:%S"))
+    assert digits("2026-11-16T06:30:05Z") == expect
+    assert digits("2026-11-16T06:30:05z") == expect
+    assert digits("2026-11-16T06:30:05+00:00") == expect
+    assert digits("2026-11-16T08:30:05+02:00") == expect
+
+
+def test_put_aod_survives_a_failing_port(rig):
+    rig.aod.fail.update(("preview", "config_changed"))
+    draft = aod_cfg("analog")
+    r = rig.put("/api/aod", draft)
+    assert r.status == 200 and r.json() == draft and rig.store.get()["aod"] == draft
+    assert rig.aod.calls == ["preview", "config_changed"]  # the second call is tried although the first failed
+    assert rig.put("/api/aod", draft).status == 200
+
+
+@pytest.mark.parametrize("name", ["open", "close"])
+def test_open_close_report_a_failing_port_as_502(rig, name):
+    rig.aod.fail.add(name)
+    r = rig.post("/api/aod/" + name)
+    assert r.status == 502 and r.code() == "port_failed"
+    rig.aod.fail.clear()
+    assert rig.post("/api/aod/" + name).status == 200
+
+
+def test_the_202_means_ringing_has_started_even_if_the_sound_fails(rig):
+    rig.kodi.fail_rpc.add("Player.Open")
+    rig.kodi.fail_sfx = True
+    rig.kodi.fail_play.add("/s/default.wav")
+    assert rig.post("/api/alarms/a1/test").status == 202
+    assert rig.engine.status()["state"] == "ringing"

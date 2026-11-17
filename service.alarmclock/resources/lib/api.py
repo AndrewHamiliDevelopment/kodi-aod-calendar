@@ -10,9 +10,16 @@ Conventions:
  * every body must be a JSON object (else 400 `bad_json`); a `ConfigError` becomes 422 `invalid` and its message
    (which starts with the dotted field path) is clipped to 200 characters, so a client value is never echoed in full;
  * `POST /api/alarms` generates the id on the server and rejects a client-supplied `id` with 422; `PUT
-   /api/alarms/{id}` replaces the alarm (fields left out fall back to the defaults) and the body `id`, when given,
-   must equal the path id; unknown alarm fields (also inside `volume` and `sound`) are 422, because the config
+   /api/alarms/{id}` is a FULL REPLACE: `time` and at least one of `days` or `one_shot_date` are mandatory (422
+   naming the missing field, so a partial body can never silently reset a schedule), every other omitted field falls
+   back to its default, and the body `id`, when given, must equal the path id. POST fills every omitted field,
+   schedule included, from `config.new_alarm`. Unknown alarm fields (also inside `volume` and `sound`) are 422, because the config
    validator would silently drop them;
+ * `POST /api/alarms/{id}/test` answers 202 when the engine has ENTERED the ringing state (its take-over was
+   requested); it does not mean the sound has started playing (a failed start is reported by the engine's own
+   notification and log). 409 `already_ringing` when another alarm is active, 429 within 5 s for the same alarm;
+ * the AOD port is best effort: `PUT /api/aod` has already saved the config when it calls the port, so a port that
+   raises is logged and the answer stays 200; `POST /api/aod/open|close` answer 502 `port_failed` when the port raises;
  * the AOD routes accept bodies up to 256 KiB (custom layer sets, previews); every other route keeps 64 KiB.
 
 `register_routes` must run before the `ApiServer` is built (the server snapshots the router).
@@ -25,7 +32,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, Optional
+from typing import Any, Callable, Dict, Iterable, Optional, Set
 
 try:  # typing.Protocol exists from Python 3.8
     from typing import Protocol
@@ -161,6 +168,20 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
         extra = {} if max_body is None else {"max_body": max_body}
         router.add(method, pattern, _mapped(handler), **extra)
 
+    port_failing: Set[str] = set()
+
+    def port_call(name: str, fn: Callable[..., Any], *args: Any) -> bool:
+        """Call the AOD port; a failure is logged once per call name until it recovers, never raised."""
+        try:
+            fn(*args)
+        except Exception as exc:  # noqa: BLE001
+            if name not in port_failing:
+                port_failing.add(name)
+                log.error("api: AOD port %s failed: %r", name, exc)
+            return False
+        port_failing.discard(name)
+        return True
+
     # state ----------------------------------------------------------------------------------------------
 
     def is_playing() -> Optional[bool]:
@@ -207,6 +228,10 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
     def replace_alarm(req: Request) -> Response:
         alarm_id = req.params["id"]
         data = _alarm_input(_body(req))
+        if "time" not in data:
+            raise _invalid("time: is required (PUT replaces the whole alarm)")
+        if "days" not in data and "one_shot_date" not in data:
+            raise _invalid("days: is required, or one_shot_date (PUT replaces the whole alarm)")
         if "id" in data and data["id"] != alarm_id:
             raise _invalid("id: must match the id in the URL")
         data["id"] = alarm_id
@@ -273,16 +298,19 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
     def put_aod(req: Request) -> Response:
         data = _body(req)
         saved = store.update(lambda cfg: cfg.__setitem__("aod", data))
-        aod.preview(None)       # a saved config replaces any draft on the TV
-        aod.config_changed()
+        # the config is saved: a failing port must not turn that into an error answer
+        port_call("preview(None)", aod.preview, None)  # a saved config replaces any draft on the TV
+        port_call("config_changed", aod.config_changed)
         return Response(body=saved["aod"])
 
     def open_aod(req: Request) -> Response:
-        aod.open()
+        if not port_call("open", aod.open):
+            raise HttpError(502, "port_failed", "The display could not be opened")
         return _ok()
 
     def close_aod(req: Request) -> Response:
-        aod.close()
+        if not port_call("close", aod.close):
+            raise HttpError(502, "port_failed", "The display could not be closed")
         return _ok()
 
     def preview_aod(req: Request) -> Response:
@@ -317,17 +345,21 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
             raise _invalid("aod: is required")
         cfg = _normalized_aod(data["aod"])
         raw_now = data.get("now")
+        bad_now = "now: must be an ISO 8601 date and time within a sane range, e.g. 2026-11-16T06:30:05"
         if raw_now is None:
             now = deps.now()
         else:
             try:
                 if not isinstance(raw_now, str):
                     raise ValueError("not a string")
-                now = datetime.fromisoformat(raw_now)
-            except ValueError:
-                raise _invalid("now: must be an ISO 8601 date and time, e.g. 2026-11-16T06:30:05") from None
-            if now.tzinfo is not None:
-                now = now.astimezone().replace(tzinfo=None)
+                text = raw_now.strip()
+                if text[-1:] in ("Z", "z"):
+                    text = text[:-1] + "+00:00"  # Python 3.8-3.10 reject a trailing Z
+                now = datetime.fromisoformat(text)
+                if now.tzinfo is not None:
+                    now = now.astimezone().replace(tzinfo=None)  # offset-aware input becomes naive local time
+            except (ValueError, OverflowError, OSError):
+                raise _invalid(bad_now) from None
         mode = cfg["mode"]
         try:
             if mode == "digital":
@@ -342,8 +374,12 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
         snooze_until = None
         if status["state"] == "snoozed" and status.get("next_fire"):
             snooze_until = datetime.fromisoformat(str(status["next_fire"]))
-        ctx = modes_custom.RenderContext(formats.ENGLISH, scheduler.next_alarm(store.get()["alarms"], now), snooze_until)
-        specs = modes_custom.plan_controls(layers, _browser_media, now, ctx)
+        try:
+            upcoming = scheduler.next_alarm(store.get()["alarms"], now)
+            specs = modes_custom.plan_controls(layers, _browser_media, now, modes_custom.RenderContext(
+                formats.ENGLISH, upcoming, snooze_until))
+        except (OverflowError, OSError):  # a date at the edge of the supported range
+            raise _invalid(bad_now) from None
         return Response(body={"layers": layers, "controls": [asdict(spec) for spec in specs]})
 
     # playback options -----------------------------------------------------------------------------------

@@ -23,6 +23,13 @@ CURRENT_VERSION = 1
 TEMPLATE_NAMES = ("clock", "clock_date", "image_clock", "ascii_clock", "split", "corner")
 MAX_LAYERS = 20
 SCREEN_W, SCREEN_H = 1920, 1080
+# Upper bounds of the alarm and playback numbers: large enough for any real use, small enough that no datetime
+# arithmetic (snooze, auto-stop, grace) can overflow and that a typo cannot silence every alarm.
+MAX_SNOOZE_MINUTES = 180
+MAX_SNOOZES = 20
+MAX_AUTO_STOP_MINUTES = 720
+MAX_RAMP_SECONDS = 3600
+MAX_GRACE_MINUTES = 1440
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "version": 1,
@@ -182,8 +189,9 @@ def _alarm(src, path):
         "id": _nonempty, "label": lambda v, p: _str(v, p, maxlen=100), "enabled": _bool, "time": _time,
         "days": _days, "one_shot_date": _one_shot_date, "sound": _sound,
         "volume": lambda v, p: _section(v, p, _ALARM_DEFAULTS["volume"], {
-            "start": _int(0, 100), "end": _int(0, 100), "ramp_seconds": _int(0)}),
-        "snooze_minutes": _int(1), "max_snoozes": _int(0), "auto_stop_minutes": _int(1),
+            "start": _int(0, 100), "end": _int(0, 100), "ramp_seconds": _int(0, MAX_RAMP_SECONDS)}),
+        "snooze_minutes": _int(1, MAX_SNOOZE_MINUTES), "max_snoozes": _int(0, MAX_SNOOZES),
+        "auto_stop_minutes": _int(1, MAX_AUTO_STOP_MINUTES),
     })
     if not out["days"] and out["one_shot_date"] is None:
         _fail(path, "needs at least one weekday in 'days' or a 'one_shot_date'")
@@ -308,7 +316,7 @@ def validate(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "version": CURRENT_VERSION,
         "playback": _section(src.get("playback", {}), "playback", d["playback"], {
             "resume_after_alarm": _bool, "restore_volume": _bool, "override_mute": _bool,
-            "yield_aod_to_playback": _bool, "grace_minutes": _int(0)}),
+            "yield_aod_to_playback": _bool, "grace_minutes": _int(0, MAX_GRACE_MINUTES)}),
         "alarms": _alarms(src.get("alarms", []), "alarms"),
         "aod": _aod(src.get("aod", {}), "aod"),
     }

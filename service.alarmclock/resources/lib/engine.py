@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover
     Protocol = object  # type: ignore
 
 from resources.lib import log, scheduler
+from resources.lib.config import MAX_GRACE_MINUTES
 from resources.lib.playback import Playback, Snapshot, VolumeRamp
 
 IDLE, RINGING, SNOOZED = "idle", "ringing", "snoozed"
@@ -108,13 +109,20 @@ class AlarmEngine:
             if alarm is None or self._snoozes_used >= alarm["max_snoozes"]:
                 self._end_ring(cfg, alarm)
                 return True
+            try:
+                until = self._now() + timedelta(minutes=alarm["snooze_minutes"])
+            except (OverflowError, TypeError, ValueError):
+                # an absurd snooze length (only a hand-edited or pre-validation config can have one): never leave
+                # the alarm ringing in silence half way through a snooze, end it like a dismiss
+                log.error("snooze time of %s is unusable (%r), dismissing instead", alarm["id"], alarm["snooze_minutes"])
+                self._end_ring(cfg, alarm)
+                return True
             reason, flags = self._reason, cfg["playback"]
             self._safe(self._playback.stop_alarm_sound, reason=reason)
             self._safe(self._playback.restore, self._snap, reason=reason, resume_media=False,
                        restore_volume=flags["restore_volume"] and self._volume_known,
                        restore_mute=flags["override_mute"] and self._volume_known)
             self._snoozes_used += 1
-            until = self._now() + timedelta(minutes=alarm["snooze_minutes"])
             self._state, self._snooze_until = SNOOZED, until
             self._ui_call("show_snoozed", until)
             return True
@@ -170,12 +178,20 @@ class AlarmEngine:
         elif self._state == SNOOZED:
             if now >= self._snooze_until:
                 self._re_ring(cfg, alarm)
-        elif now >= self._ring_started + timedelta(minutes=alarm["auto_stop_minutes"]):
-            self._end_ring(cfg, alarm)
+        else:
+            try:
+                expired = now >= self._ring_started + timedelta(minutes=alarm["auto_stop_minutes"])
+            except (OverflowError, TypeError, ValueError):
+                log.error("auto-stop time of %s is unusable (%r), ending the alarm", alarm["id"], alarm["auto_stop_minutes"])
+                expired = True
+            if expired:
+                self._end_ring(cfg, alarm)
 
     def _check_scheduled(self, cfg: dict, now: datetime) -> None:
-        to_fire, skipped = scheduler.due_fires(cfg["alarms"], self._last_check, now,
-                                               cfg["playback"]["grace_minutes"])
+        grace = cfg["playback"]["grace_minutes"]
+        if isinstance(grace, int) and not isinstance(grace, bool):
+            grace = min(grace, MAX_GRACE_MINUTES)  # a huge grace would overflow timedelta and silence every alarm
+        to_fire, skipped = scheduler.due_fires(cfg["alarms"], self._last_check, now, grace)
         self._last_check = now  # even if the clock stepped back: the fired set dedupes
         to_fire, skipped = self._unfired(to_fire), self._unfired(skipped)
         self._fired = {k for k in self._fired if k[1] >= now - FIRED_KEEP}

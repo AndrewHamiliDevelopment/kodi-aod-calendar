@@ -918,3 +918,81 @@ def test_bad_file_while_running_keeps_config_and_last_good(tmp_path):
 def test_using_last_good_is_false_by_default(tmp_path):
     assert ConfigStore(str(tmp_path / "config.json")).using_last_good is False
     assert loaded_store(tmp_path).using_last_good is False
+
+
+# --- numeric upper bounds (datetime arithmetic must never overflow) -------------------------
+
+ALARM_BOUNDS = [
+    ("snooze_minutes", 180, "alarms[0].snooze_minutes"),
+    ("max_snoozes", 20, "alarms[0].max_snoozes"),
+    ("auto_stop_minutes", 720, "alarms[0].auto_stop_minutes"),
+]
+
+
+@pytest.mark.parametrize("field,top,path", ALARM_BOUNDS)
+def test_alarm_number_upper_bounds(field, top, path):
+    assert validate(cfg_with_alarm(**{field: top}))["alarms"][0][field] == top
+    for bad in (top + 1, 10 ** 10, 10 ** 30):
+        with pytest.raises(ConfigError, match=re.escape(path)):
+            validate(cfg_with_alarm(**{field: bad}))
+
+
+def test_ramp_seconds_upper_bound():
+    ok = validate(cfg_with_alarm(volume={"start": 1, "end": 2, "ramp_seconds": 3600}))
+    assert ok["alarms"][0]["volume"]["ramp_seconds"] == 3600
+    with pytest.raises(ConfigError, match=re.escape("alarms[0].volume.ramp_seconds")):
+        validate(cfg_with_alarm(volume={"start": 1, "end": 2, "ramp_seconds": 3601}))
+
+
+def test_grace_minutes_upper_bound():
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg["playback"]["grace_minutes"] = 1440
+    assert validate(cfg)["playback"]["grace_minutes"] == 1440
+    cfg["playback"]["grace_minutes"] = 1441
+    with pytest.raises(ConfigError, match=re.escape("playback.grace_minutes")):
+        validate(cfg)
+    cfg["playback"]["grace_minutes"] = 10 ** 13
+    with pytest.raises(ConfigError, match=re.escape("playback.grace_minutes")):
+        validate(cfg)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf"), True, 1.5, -0.1])
+def test_unit_numbers_reject_nan_inf_bool_and_out_of_range(bad):
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg["aod"]["common"]["dim_level"] = bad
+    with pytest.raises(ConfigError, match=re.escape("aod.common.dim_level")):
+        validate(cfg)
+    cfg = cfg_with_layers([layer(opacity=bad)])
+    with pytest.raises(ConfigError, match=re.escape("opacity")):
+        validate(cfg)
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("volume", {"start": 101, "end": 80, "ramp_seconds": 0}), ("volume", {"start": 20, "end": 80, "ramp_seconds": float("inf")}),
+    ("snooze_minutes", float("inf")), ("snooze_minutes", float("nan")),
+])
+def test_alarm_numbers_reject_inf_and_nan(field, bad):
+    with pytest.raises(ConfigError, match=re.escape("alarms[0].%s" % field)):
+        validate(cfg_with_alarm(**{field: bad}))
+
+
+def test_out_of_range_hand_edit_is_invalid_and_keeps_last_good(tmp_path):
+    s = loaded_store(tmp_path)
+    s.update(add_alarm)
+    path = tmp_path / "config.json"
+    bad = s.get()
+    bad["alarms"][0]["snooze_minutes"] = 10 ** 10
+    write_cfg(path, bad)
+    bump_mtime(path, 10)
+    assert s.reload_if_changed() is False
+    assert "alarms[0].snooze_minutes" in s.last_error and len(s.get()["alarms"]) == 1
+    assert s.get()["alarms"][0]["snooze_minutes"] == 9
+    fresh = ConfigStore(str(path))  # a restart with the same bad file falls back to the last good copy
+    assert fresh.load()["alarms"][0]["snooze_minutes"] == 9 and fresh.using_last_good
+
+
+def test_store_update_refuses_out_of_range_values(tmp_path):
+    s = loaded_store(tmp_path)
+    with pytest.raises(ConfigError):
+        s.update(lambda c: c["playback"].__setitem__("grace_minutes", 10 ** 13))
+    assert s.get()["playback"]["grace_minutes"] == 5

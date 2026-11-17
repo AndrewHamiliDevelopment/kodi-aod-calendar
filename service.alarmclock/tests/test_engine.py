@@ -796,3 +796,29 @@ def test_dismiss_over_fake_kodi_ends_at_the_pre_alarm_volume(monkeypatch):
     assert engine.status()["state"] == "ringing" and k.volume != 15
     assert engine.dismiss()
     assert k.volume == 15 and k.now_playing["file"] == "/m/a.mkv"
+
+
+# --- overflow robustness: an absurd number never leaves the engine ringing in silence ------------
+
+def test_absurd_snooze_minutes_acts_as_dismiss_and_restores():
+    r = Rig()
+    r.ring()
+    r.cfg["alarms"][0]["snooze_minutes"] = 10 ** 10  # bypasses the validator on purpose
+    assert r.engine.snooze() is True
+    assert r.state == "idle" and r.restored()
+    assert r.ui.events[-1] == ("show_idle",)
+
+
+def test_absurd_auto_stop_minutes_ends_the_alarm():
+    r = Rig()
+    r.ring()
+    r.cfg["alarms"][0]["auto_stop_minutes"] = 10 ** 30
+    r.tick_at(6, 30, 5)
+    assert r.state == "idle" and r.restored()
+
+
+def test_absurd_grace_minutes_does_not_silence_scheduled_alarms():
+    r = Rig(grace_minutes=10 ** 13)
+    r.tick_at(6, 29, 59)
+    r.tick_at(6, 30, 0)
+    assert r.state == "ringing"
