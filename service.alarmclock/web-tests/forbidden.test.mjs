@@ -113,11 +113,11 @@ test('index.html loads only same-origin files that exist', () => {
   assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1"/);
 });
 
-test('a file that makes an object URL also revokes it (no leaked blobs)', () => {
-  const files = walk(ROOT).filter((f) => extname(f) === '.js');
-  for (const f of files) {
+test('only object_url.js creates blob URLs (its revoke behaviour is tested in object_url.test.mjs)', () => {
+  for (const f of walk(ROOT).filter((n) => extname(n) === '.js')) {
     const text = readFileSync(f, 'utf8');
-    if (text.includes('createObjectURL')) assert.ok(text.includes('revokeObjectURL'), relative(ROOT, f));
+    if (f.endsWith('object_url.js')) assert.ok(text.includes('createObjectURL') && text.includes('revokeObjectURL'));
+    else assert.ok(!text.includes('createObjectURL'), relative(ROOT, f));
   }
 });
 

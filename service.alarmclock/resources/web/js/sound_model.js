@@ -42,3 +42,32 @@ export function checkRename(text) {
   if (name.length > NAME_MAX) return { ok: false, message: `The name can be at most ${NAME_MAX} characters.` };
   return { ok: true, name };
 }
+
+/**
+ * [id, label] pairs for the editor's picker. Sounds that share a name get their size appended ("beep (120 KB)"), and a
+ * counter when the size is the same too ("twin (4.9 KB, 1)"), so two entries never read the same.
+ */
+export function soundOptionLabels(sounds) {
+  const list = Array.isArray(sounds) ? sounds : [];
+  const byName = new Map();
+  for (const s of list) byName.set(s.name, (byName.get(s.name) || 0) + 1);
+  const withSize = list.map((s) => (byName.get(s.name) > 1 ? `${s.name} (${formatBytes(s.size)})` : s.name));
+  const bySized = new Map();
+  for (const label of withSize) bySized.set(label, (bySized.get(label) || 0) + 1);
+  const seen = new Map();
+  return list.map((s, i) => {
+    let label = withSize[i];
+    if (bySized.get(label) > 1) {
+      const n = (seen.get(label) || 0) + 1;
+      seen.set(label, n);
+      label = `${label.slice(0, -1)}, ${n})`;
+    }
+    return [s.id, label];
+  });
+}
+
+/** True when the form chose a custom sound that the (fresh) sound list no longer has. */
+export function chosenSoundMissing(form, sounds) {
+  if (!form || form.sound_type !== 'custom' || !Array.isArray(sounds)) return false;
+  return !sounds.some((s) => s.id === form.sound_id);
+}

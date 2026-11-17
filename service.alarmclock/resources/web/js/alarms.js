@@ -5,7 +5,8 @@
 import { h, clear } from './dom.js';
 import { getJson, sendJson } from './api.js';
 import { describeError, isUnauthorized } from './errors.js';
-import { describeWhen, nextFireLabel } from './alarm_form.js';
+import { describeWhen, nextFireLabel, switchName } from './alarm_form.js';
+import { chooseFocus } from './focus_model.js';
 import { MAX_ALARMS } from './limits.js';
 import { createEditor } from './alarm_editor.js';
 import { createTestButton } from './test_button.js';
@@ -37,6 +38,8 @@ function createAlarms(container, ctx) {
   let rows = [];                                   // {alarm, nextEl, testButton}
   let unsubscribe = null;
   const busy = new Set();                          // alarm ids with a request in flight
+  let knownIds = [];                               // alarm ids of the list on screen, for the focus choice
+  let focusIntent = null;                          // where focus should go after the next rebuild (editor closed)
 
   const state = () => (ctx.status ? ctx.status.getState() : null);
   const refreshStatus = () => (ctx.status ? ctx.status.refresh() : undefined);
@@ -65,10 +68,34 @@ function createAlarms(container, ctx) {
     if (editor) editor.refreshLive();
   }
 
+  // --- keyboard focus survives a rebuild of the list -------------------------------------------------------------------
+
+  function captureFocus() {
+    const el = document.activeElement;
+    if (!el || !container.contains(el)) return null;
+    if (el.classList.contains('add-alarm')) return { add: true };
+    return el.dataset && el.dataset.alarmId ? { id: el.dataset.alarmId, control: el.dataset.control } : null;
+  }
+
+  function restoreFocus(want, oldIds) {
+    const target = chooseFocus(alarms.map((a) => a.id), want, oldIds);
+    if (!target) return;
+    let el = null;
+    if (target.add) {
+      el = container.querySelector('.add-alarm');
+    } else {
+      const mine = [...container.querySelectorAll('[data-alarm-id]')].filter((e) => e.dataset.alarmId === target.id);
+      el = mine.find((e) => e.dataset.control === target.control && !e.disabled) || mine.find((e) => e.dataset.control === 'edit') || null;
+    }
+    if (el && !el.disabled) el.focus();
+  }
+
   async function toggle(alarm, input) {
-    if (busy.has(alarm.id)) return;
+    if (busy.has(alarm.id)) {
+      input.checked = !input.checked;               // a second flip while the first is still saving is ignored
+      return;
+    }
     busy.add(alarm.id);
-    input.disabled = true;
     const wanted = input.checked;
     try {
       const fresh = (await getJson('/api/alarms')).find((a) => a.id === alarm.id);
@@ -89,10 +116,13 @@ function createAlarms(container, ctx) {
 
   async function remove(alarm) {
     if (busy.has(alarm.id)) return;
+    busy.add(alarm.id);                              // before the first await: a double tap must not open two dialogs
     const name = alarm.label || 'Alarm';
     const yes = await ctx.confirm({ title: 'Delete this alarm?', message: `Delete "${name}" at ${alarm.time}? This cannot be undone.`, confirmLabel: 'Delete', cancelLabel: 'Keep it' });
-    if (!yes || destroyed) return;
-    busy.add(alarm.id);
+    if (!yes || destroyed) {
+      busy.delete(alarm.id);
+      return;
+    }
     try {
       await sendJson('DELETE', `/api/alarms/${encodeURIComponent(alarm.id)}`);
       ctx.toast('Alarm deleted.', 'ok');
@@ -107,9 +137,10 @@ function createAlarms(container, ctx) {
 
   function row(alarm) {
     const label = alarm.label || 'Alarm';
-    const input = h('input', { type: 'checkbox', role: 'switch', checked: alarm.enabled !== false, onChange: () => toggle(alarm, input) });
+    const input = h('input', { type: 'checkbox', role: 'switch', checked: alarm.enabled !== false, dataset: { alarmId: alarm.id, control: 'switch' }, onChange: () => toggle(alarm, input) });
     const nextEl = h('span', { class: 'alarm-next', hidden: true });
     const testButton = createTestButton({ ctx, getAlarmId: () => alarm.id, onGone: () => reloadList() });
+    Object.assign(testButton.button.dataset, { alarmId: alarm.id, control: 'test' });
     rows.push({ alarm, nextEl, testButton });
     return h('li', { class: `alarm-row${alarm.enabled === false ? ' is-off' : ''}` },
       h('div', { class: 'alarm-main' },
@@ -119,37 +150,42 @@ function createAlarms(container, ctx) {
           h('span', { class: 'alarm-when' }, describeWhen(alarm)),
           h('span', { class: 'alarm-sound' }, `Sound: ${soundName(alarm)}`),
           nextEl),
-        h('label', { class: 'switch' }, input, h('span', { class: 'visually-hidden' }, `Alarm ${label} at ${alarm.time} is on`))),
+        h('label', { class: 'switch' }, input, h('span', { class: 'visually-hidden' }, switchName(alarm)))),
       h('div', { class: 'alarm-actions' },
-        h('button', { type: 'button', class: 'btn', onClick: () => openEditor(alarm) }, 'Edit'),
+        h('button', { type: 'button', class: 'btn', dataset: { alarmId: alarm.id, control: 'edit' }, onClick: () => openEditor(alarm) }, 'Edit'),
         testButton.el,
-        h('button', { type: 'button', class: 'btn btn-danger', onClick: () => remove(alarm) }, 'Delete')));
+        h('button', { type: 'button', class: 'btn btn-danger', dataset: { alarmId: alarm.id, control: 'delete' }, onClick: () => remove(alarm) }, 'Delete')));
   }
 
-  function renderList() {
+  function renderList(want = null) {
+    const oldIds = knownIds;
     for (const r of rows) r.testButton.destroy();
     rows = [];
     editor = null;
     clear(container);
     const full = alarms.length >= MAX_ALARMS;
-    const add = h('button', { type: 'button', class: 'btn btn-primary', disabled: full, onClick: () => openEditor(null) }, 'Add alarm');
+    const add = h('button', { type: 'button', class: 'btn btn-primary add-alarm', disabled: full, onClick: () => openEditor(null) }, 'Add alarm');
     container.append(h('div', {},
       h('div', { class: 'list-head' }, h('h2', {}, 'Alarms'), add),
       full ? h('p', { class: 'hint' }, `The limit of ${MAX_ALARMS} alarms is reached. Delete one to add another.`) : null,
       alarms.length
         ? h('ul', { class: 'alarm-list' }, ...alarms.map(row))
         : h('p', { class: 'empty' }, 'No alarms yet. Add one to wake up to music on the TV.')));
+    knownIds = alarms.map((a) => a.id);
     updateLive();
+    restoreFocus(want, oldIds);
   }
 
   async function reloadList() {
     if (destroyed) return;
+    const want = focusIntent || (editor ? null : captureFocus());
+    focusIntent = null;
     try {
       await fetchAll();
     } catch (err) {
       if (!isUnauthorized(err) && !destroyed) ctx.toast(describeError(err), 'error');
     }
-    if (!editor && !destroyed) renderList();
+    if (!editor && !destroyed) renderList(want);
   }
 
   // --- editor ---------------------------------------------------------------------------------------------------------
@@ -183,8 +219,8 @@ function createAlarms(container, ctx) {
     clear(container);
     editor = createEditor({
       ctx, alarm: target, sounds,
-      onSaved: async () => { closeEditor(); await reloadList(); refreshStatus(); },
-      onCancel: async () => { closeEditor(); await reloadList(); },
+      onSaved: async () => { focusIntent = target ? { id: target.id, control: 'edit' } : { add: true }; closeEditor(); await reloadList(); refreshStatus(); },
+      onCancel: async () => { focusIntent = target ? { id: target.id, control: 'edit' } : { add: true }; closeEditor(); await reloadList(); },
       onGone: (options) => { if (!options || !options.keepEditor) { closeEditor(); renderList(); } refreshStatus(); },
     });
     container.append(editor.el, editor.bar);

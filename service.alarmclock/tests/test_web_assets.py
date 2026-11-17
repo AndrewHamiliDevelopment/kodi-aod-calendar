@@ -131,12 +131,14 @@ def test_every_dynamic_and_static_import_resolves_including_tab_loaders():
         assert (WEB / "js" / name).is_file(), name
 
 
-def test_object_urls_are_revoked():
-    """A file that creates a blob: preview URL must also revoke it (a leak otherwise)."""
+def test_only_the_object_url_holder_creates_blob_urls():
+    """createObjectURL lives in object_url.js only; its revoke behaviour is tested in web-tests/object_url.test.mjs."""
     for path in (WEB / "js").glob("*.js"):
         text = path.read_text(encoding="utf-8")
-        if "createObjectURL" in text:
-            assert "revokeObjectURL" in text, path.name
+        if path.name == "object_url.js":
+            assert "createObjectURL" in text and "revokeObjectURL" in text
+        else:
+            assert "createObjectURL" not in text, path.name
 
 
 # ---------------------------------------------------------------- the JS limits equal the server's
@@ -184,6 +186,40 @@ def test_js_numeric_limits_equal_the_servers():
     for ext, ctype in sound["typeByExtension"].items():
         assert api_uploads.TYPE_BY_EXT[ext] == ctype
     assert js["IMAGE_LIMITS"] == {"maxBytes": media.MAX_IMAGE_BYTES, "maxSide": media.MAX_IMAGE_SIDE, "maxPixels": media.MAX_IMAGE_PIXELS}
+
+
+def _form_samples():
+    result = subprocess.run(["node", str(ADDON / "web-tests" / "form_samples.mjs")], cwd=str(ADDON), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _accepted_by_server(alarm):
+    try:
+        config.validate({"alarms": [dict(alarm, id="sample-id")]})
+    except config.ConfigError:
+        return False
+    return True
+
+
+@needs_node
+def test_form_to_alarm_output_is_accepted_by_the_server_validator():
+    samples = _form_samples()
+    assert samples["withId"] == "keep"
+    assert len(samples["valid"]) >= 20
+    for sample in samples["valid"]:
+        assert "id" not in sample["alarm"], sample["name"]
+        assert _accepted_by_server(sample["alarm"]), sample["name"]
+        assert sample["jsErrors"] == [], sample["name"]
+
+
+@needs_node
+def test_the_next_out_of_bound_value_is_rejected_by_both_the_server_and_the_js_validator():
+    samples = _form_samples()
+    assert len(samples["invalid"]) >= 14
+    for sample in samples["invalid"]:
+        assert not _accepted_by_server(sample["alarm"]), sample["name"]
+        assert sample["jsErrors"], sample["name"]
 
 
 @needs_node

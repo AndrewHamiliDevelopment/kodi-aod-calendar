@@ -2,7 +2,7 @@
 // createEditor({ctx, alarm, sounds, onSaved, onCancel, onGone}) -> {el, bar, isDirty(), requestCancel(), refreshLive(), destroy()}
 // `alarm` is the saved alarm to edit, or null for a new one. Every server string goes in with textContent (h()).
 import { h } from './dom.js';
-import { sendJson } from './api.js';
+import { getJson, sendJson } from './api.js';
 import { describeError, isUnauthorized } from './errors.js';
 import { BOUNDS, LABEL_MAX } from './limits.js';
 import {
@@ -10,18 +10,23 @@ import {
   todayLocalDate,
 } from './alarm_form.js';
 import { createTestButton } from './test_button.js';
+import { soundOptionLabels, chosenSoundMissing } from './sound_model.js';
 
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const PRESETS = [['Every day', [1, 2, 3, 4, 5, 6, 7]], ['Weekdays', [1, 2, 3, 4, 5]], ['Weekends', [6, 7]]];
 const MISSING = 'Missing sound (the default plays instead)';
+const GONE = 'This alarm no longer exists; it was deleted from another device. Cancel to go back to the list.';
+const SOUND_GONE = 'That sound was deleted. Pick another.';
 
-export function createEditor({ ctx, alarm, sounds, onSaved, onCancel, onGone }) {
+export function createEditor({ ctx, alarm, sounds: initialSounds, onSaved, onCancel, onGone }) {
+  let sounds = initialSounds.slice();
   const form = alarm ? alarmToForm(alarm) : newAlarmForm();
   let initial = JSON.stringify(form);
   let saving = false;
   let destroyed = false;
   let formError = '';
+  let extraErrors = [];                            // errors found by Save that the form alone cannot know (a deleted sound)
   const touched = new Set();
   const refreshers = [];
   const today = todayLocalDate();
@@ -153,6 +158,7 @@ export function createEditor({ ctx, alarm, sounds, onSaved, onCancel, onGone }) 
       form.sound_type = value === 'default' ? 'default' : 'custom';
       form.sound_id = value === 'default' ? '' : value;
       formError = '';
+      extraErrors = [];
       refresh();
     } });
     const audio = h('audio', { controls: true, preload: 'none', class: 'audio' });
@@ -160,7 +166,7 @@ export function createEditor({ ctx, alarm, sounds, onSaved, onCancel, onGone }) 
     refreshers.push(() => {
       const value = form.sound_type === 'custom' ? form.sound_id : 'default';
       const known = sounds.some((s) => s.id === value);
-      const wanted = sounds.map((s) => [s.id, s.name]);
+      const wanted = soundOptionLabels(sounds);
       if (!known) wanted.push([value, MISSING]);
       if (select.options.length !== wanted.length || [...select.options].some((o, i) => o.value !== wanted[i][0] || o.textContent !== wanted[i][1])) {
         select.replaceChildren(...wanted.map(([v, t]) => h('option', { value: v }, t)));
@@ -209,7 +215,7 @@ export function createEditor({ ctx, alarm, sounds, onSaved, onCancel, onGone }) 
   const formErrorEl = h('p', { class: 'notice notice-error', role: 'alert', hidden: true });
   const lock = h('fieldset', { class: 'lock' });
   const title = h('h2', { class: 'editor-title', tabindex: '-1' }, editing ? `Edit alarm: ${alarm.label || 'Alarm'}` : 'New alarm');
-  const testButton = createTestButton({ ctx, getAlarmId: () => (editing ? alarm.id : ''), onGone: () => onGone && onGone() });
+  const testButton = createTestButton({ ctx, getAlarmId: () => (editing ? alarm.id : ''), onGone: () => { formError = GONE; refresh(); if (onGone) onGone({ keepEditor: true }); } });
   const stateText = h('span', { class: 'bar-state', role: 'status' });
   const cancelBtn = h('button', { type: 'button', class: 'btn', onClick: () => requestCancel() }, 'Cancel');
   const saveBtn = h('button', { type: 'submit', class: 'btn btn-primary', form: 'alarm-form' }, editing ? 'Save changes' : 'Add alarm');
@@ -226,7 +232,7 @@ export function createEditor({ ctx, alarm, sounds, onSaved, onCancel, onGone }) 
 
   function refresh() {
     if (destroyed) return;
-    const errors = validateAlarmForm(form, today);
+    const errors = validateAlarmForm(form, today).concat(extraErrors);
     const warnings = warnAlarmForm(form, today);
     for (const run of refreshers) run(errors, warnings);
     formErrorEl.hidden = !formError;
@@ -261,6 +267,24 @@ export function createEditor({ ctx, alarm, sounds, onSaved, onCancel, onGone }) 
     formError = '';
     refresh();
     try {
+      if (form.sound_type === 'custom') {
+        // the picker may be stale: a sound deleted meanwhile would silently fall back to the default
+        let fresh = null;
+        try {
+          fresh = await getJson('/api/sounds');
+        } catch (err) {
+          if (isUnauthorized(err)) return;
+        }
+        if (destroyed) return;
+        if (Array.isArray(fresh) && chosenSoundMissing(form, fresh)) {
+          sounds = fresh;
+          extraErrors = [{ field: 'sound', message: SOUND_GONE }];
+          touched.add('sound');
+          formError = 'Fix the problem marked below, then save again.';
+          queueMicrotask(() => { const pick = el.querySelector('#ae-sound'); if (pick) pick.focus(); });
+          return;
+        }
+      }
       const body = editing ? formToAlarm(form) : alarmForCreate(form);
       const saved = editing
         ? await sendJson('PUT', `/api/alarms/${encodeURIComponent(alarm.id)}`, body)
@@ -271,7 +295,7 @@ export function createEditor({ ctx, alarm, sounds, onSaved, onCancel, onGone }) 
       onSaved(saved);
     } catch (err) {
       if (isUnauthorized(err) || destroyed) return;
-      formError = err && err.status === 404 ? 'This alarm no longer exists; it was deleted from another device. Cancel to go back to the list.' : describeError(err);
+      formError = err && err.status === 404 ? GONE : describeError(err);
       if (err && err.status === 404 && onGone) onGone({ keepEditor: true });
     } finally {
       saving = false;

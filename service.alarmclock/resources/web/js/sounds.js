@@ -7,6 +7,7 @@ import { getJson, sendJson, putRawXhr } from './api.js';
 import { describeError, isUnauthorized } from './errors.js';
 import { SOUND_LIMITS, NAME_MAX, UPLOAD_TIMEOUT_MS, megabytes } from './limits.js';
 import { checkUploadFile, formatBytes } from './upload.js';
+import { createObjectUrlHolder } from './object_url.js';
 import { affectedAlarms, deleteMessage, quotaText, quotaProblem, checkRename } from './sound_model.js';
 
 let current = null;
@@ -35,7 +36,8 @@ function createSounds(container, ctx) {
   let renameError = '';
   let renameBusy = false;
   const deleting = new Set();
-  const upload = { file: null, url: null, running: null, progress: 0, error: '' };
+  const upload = { file: null, running: null, progress: 0, error: '' };
+  const preview = createObjectUrlHolder();
 
   const listBox = h('div', {});
   const uploadBox = h('fieldset', { class: 'panel upload' });
@@ -48,13 +50,8 @@ function createSounds(container, ctx) {
 
   // --- upload -------------------------------------------------------------------------------------------------------
 
-  function dropPreview() {
-    if (upload.url) URL.revokeObjectURL(upload.url);
-    upload.url = null;
-  }
-
   function choose(file) {
-    dropPreview();
+    preview.release();
     upload.file = null;
     upload.error = '';
     if (file) {
@@ -62,7 +59,7 @@ function createSounds(container, ctx) {
       upload.error = check.ok ? quotaProblem(sounds, file) : check.message;
       if (!upload.error) {
         upload.file = file;
-        upload.url = URL.createObjectURL(file);          // a local preview before anything is sent (blob: is allowed for <audio>)
+        preview.set(file);                               // a local preview before anything is sent (blob: is allowed for <audio>)
       }
     }
     renderUpload();
@@ -92,14 +89,12 @@ function createSounds(container, ctx) {
       await handle.promise;
       if (destroyed) return;
       ctx.toast('Sound uploaded.', 'ok');
-      dropPreview();
+      preview.release();
       upload.file = null;
       await reload();
     } catch (err) {
       if (destroyed || isUnauthorized(err)) return;
-      upload.error = describeError(err);
-      if (err && err.code === 'aborted') ctx.toast('Upload cancelled.', 'info');
-      else if (err && (err.code === 'busy' || err.code === 'rate_limited')) upload.error = describeError(err);
+      upload.error = describeError(err);            // shown inline only (also for Cancel: no second message in a toast)
     } finally {
       upload.running = null;
       if (!destroyed) renderUpload();
@@ -123,9 +118,9 @@ function createSounds(container, ctx) {
         h('p', { class: 'hint' }, `Up to ${megabytes(SOUND_LIMITS.maxBytes)} per file. ${quotaText(sounds)}.`)));
     if (upload.error) uploadBox.append(h('p', { class: 'field-error', role: 'alert' }, upload.error));
     if (upload.file) {
-      const preview = h('audio', { controls: true, preload: 'none', class: 'audio', 'aria-label': 'Preview of the chosen file' });
-      preview.setAttribute('src', upload.url);                // a blob: URL, which h() would (rightly) refuse for src
-      uploadBox.append(h('p', { class: 'picked' }, h('strong', {}, upload.file.name), ` (${formatBytes(upload.file.size)})`), preview);
+      const player = h('audio', { controls: true, preload: 'none', class: 'audio', 'aria-label': 'Preview of the chosen file' });
+      player.setAttribute('src', preview.url());                // a blob: URL, which h() would (rightly) refuse for src
+      uploadBox.append(h('p', { class: 'picked' }, h('strong', {}, upload.file.name), ` (${formatBytes(upload.file.size)})`), player);
       if (running) {
         updateProgress();
         uploadBox.append(h('div', { class: 'progress-row' }, progressEl, progressText),
@@ -181,18 +176,19 @@ function createSounds(container, ctx) {
 
   async function remove(sound) {
     if (deleting.has(sound.id)) return;
-    let alarms = [];
+    deleting.add(sound.id);                              // before the first await: a double tap must give one dialog and one DELETE
+    let deleted = false;
     try {
-      alarms = await getJson('/api/alarms');              // fresh, so the warning lists the alarms as they are now
-    } catch (err) {
-      if (isUnauthorized(err)) return;
-      ctx.toast(`Could not check which alarms use this sound. ${describeError(err)}`, 'error');
-      return;
-    }
-    const yes = await ctx.confirm({ title: 'Delete this sound?', message: deleteMessage(sound.name, affectedAlarms(alarms, sound.id)), confirmLabel: 'Delete', cancelLabel: 'Keep it' });
-    if (!yes || destroyed) return;
-    deleting.add(sound.id);
-    try {
+      let alarms = [];
+      try {
+        alarms = await getJson('/api/alarms');          // fresh, so the warning lists the alarms as they are now
+      } catch (err) {
+        if (!isUnauthorized(err)) ctx.toast(`Could not check which alarms use this sound. ${describeError(err)}`, 'error');
+        return;
+      }
+      const yes = await ctx.confirm({ title: 'Delete this sound?', message: deleteMessage(sound.name, affectedAlarms(alarms, sound.id)), confirmLabel: 'Delete', cancelLabel: 'Keep it' });
+      if (!yes || destroyed) return;
+      deleted = true;
       await sendJson('DELETE', `/api/sounds/${encodeURIComponent(sound.id)}`);
       ctx.toast('Sound deleted.', 'ok');
     } catch (err) {
@@ -200,7 +196,7 @@ function createSounds(container, ctx) {
     } finally {
       deleting.delete(sound.id);
     }
-    await reload();
+    if (deleted) await reload();
   }
 
   function renameForm(sound) {
@@ -263,7 +259,7 @@ function createSounds(container, ctx) {
       destroyed = true;
       container.removeEventListener('play', onPlay, true);
       if (upload.running) upload.running.abort();
-      dropPreview();
+      preview.release();
       for (const audio of container.querySelectorAll('audio')) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
     },
   };

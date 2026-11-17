@@ -51,7 +51,7 @@ test('unknown codes fall back to the status, and non-ApiErrors never throw', () 
 const UPLOAD_CODES = [
   'bad_magic', 'incomplete', 'too_small', 'bad_audio', 'bad_image', 'too_many_pixels', 'too_large', 'payload_too_large',
   'quota_exceeded', 'busy', 'length_required', 'unsupported_media_type', 'bad_extension', 'bad_length', 'bad_name', 'builtin',
-  'offline', 'aborted', 'timeout', 'invalid', 'rate_limited', 'already_ringing', 'not_found',
+  'offline', 'aborted', 'timeout', 'upload_interrupted', 'invalid', 'rate_limited', 'already_ringing', 'not_found',
 ];
 
 test('every upload code has friendly text and none says undefined', () => {
@@ -83,7 +83,8 @@ test('upload error texts say what to do', () => {
   assert.match(describeError(new ApiError(415, 'unsupported_media_type', 'x')), /not supported|unsupported/i);
   assert.match(describeError(new ApiError(409, 'builtin', 'x')), /built-in/i);
   assert.match(describeError(new ApiError(0, 'aborted', '')), /cancel/i);
-  assert.match(describeError(new ApiError(0, 'timeout', '')), /too long|timed out/i);
+  assert.match(describeError(new ApiError(0, 'timeout', '')), /interrupted.*connection/i);
+  assert.match(describeError(new ApiError(0, 'upload_interrupted', '')), /interrupted.*connection/i);
 });
 
 test('a 422 with a generic invalid code shows the server message', () => {

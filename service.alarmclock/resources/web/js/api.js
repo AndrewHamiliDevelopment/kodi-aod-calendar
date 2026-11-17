@@ -114,7 +114,7 @@ export function putRawXhr(path, blob, contentType, { onProgress, timeoutMs = 300
       if (xhr.status === 401 && unauthorizedHandler) unauthorizedHandler();
       reject(error);
     });
-    xhr.addEventListener('error', () => reject(new ApiError(0, 'offline', 'Network error')));
+    xhr.addEventListener('error', () => reject(new ApiError(0, 'upload_interrupted', 'The connection was lost during the upload')));
     xhr.addEventListener('timeout', () => reject(new ApiError(0, 'timeout', 'The upload took too long')));
     xhr.addEventListener('abort', () => reject(new ApiError(0, 'aborted', 'Cancelled')));
     xhr.send(blob);

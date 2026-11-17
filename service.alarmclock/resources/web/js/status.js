@@ -81,7 +81,6 @@ export function createStatus(container, ctx) {
   let online = true;
   let timer = null;
   let running = false;
-  let inFlight = false;
   const listeners = new Set();
 
   const conn = h('span', { class: 'conn conn-online', role: 'status' }, 'Online');
@@ -112,23 +111,30 @@ export function createStatus(container, ctx) {
     conn.classList.toggle('conn-offline', !online);
   }
 
-  async function poll() {
-    if (inFlight) return;
-    inFlight = true;
+  let pending = null;
+
+  /** Reads GET /api/state once (a call while one is running shares it); resolves to the new state, or null when it failed. */
+  function poll() {
+    if (pending) return pending;
+    pending = doPoll().finally(() => { pending = null; });
+    return pending;
+  }
+
+  async function doPoll() {
     try {
       const next = await getJson('/api/state');
-      if (!running) return;
+      if (!running) return null;
       state = next;
       online = true;
       render();
       for (const cb of listeners) cb(state);
+      return state;
     } catch (err) {
-      if (!running) return;
-      if (isUnauthorized(err)) return;           // the shell shows the login screen
+      if (!running) return null;
+      if (isUnauthorized(err)) return null;      // the shell shows the login screen
       online = !isOffline(err);                  // any answer from the server, even an error, means it is reachable
       render();
-    } finally {
-      inFlight = false;
+      return null;
     }
   }
 
@@ -177,9 +183,11 @@ export function createStatus(container, ctx) {
       if (timer !== null) clearTimeout(timer);
       timer = null;
     },
+    /** Polls now; resolves to the fresh state, or null when the request failed. */
     async refresh() {
-      await poll();
+      const fresh = await poll();
       schedule();
+      return fresh;
     },
     getState: () => state,
     isOnline: () => online,

@@ -52,3 +52,31 @@ test('checkRename trims, collapses and limits the name', () => {
   assert.equal(checkRename('x'.repeat(100)).ok, true);
   assert.match(checkRename('x'.repeat(101)).message, /100 characters/);
 });
+
+import { soundOptionLabels, chosenSoundMissing } from '../resources/web/js/sound_model.js';
+
+test('soundOptionLabels keeps unique names and tells same-named sounds apart', () => {
+  const list = [
+    { id: 'default', name: 'Default alarm', size: 450000 },
+    { id: 'a', name: 'beep', size: 120 * 1024 },
+    { id: 'b', name: 'beep', size: 300 * 1024 },
+    { id: 'c', name: 'Bell', size: 2000 },
+    { id: 'd', name: 'twin', size: 5000 },
+    { id: 'e', name: 'twin', size: 5000 },
+  ];
+  assert.deepEqual(soundOptionLabels(list), [
+    ['default', 'Default alarm'], ['a', 'beep (120 KB)'], ['b', 'beep (300 KB)'], ['c', 'Bell'],
+    ['d', 'twin (4.9 KB, 1)'], ['e', 'twin (4.9 KB, 2)'],
+  ]);
+  assert.deepEqual(soundOptionLabels([]), []);
+  const labels = soundOptionLabels(list).map((x) => x[1]);
+  assert.equal(new Set(labels).size, labels.length);
+});
+
+test('chosenSoundMissing is true only for a custom sound that is not in the list', () => {
+  const list = [{ id: 'default' }, { id: 'a' }];
+  assert.equal(chosenSoundMissing({ sound_type: 'custom', sound_id: 'a' }, list), false);
+  assert.equal(chosenSoundMissing({ sound_type: 'custom', sound_id: 'gone' }, list), true);
+  assert.equal(chosenSoundMissing({ sound_type: 'default', sound_id: '' }, list), false);
+  assert.equal(chosenSoundMissing({ sound_type: 'custom', sound_id: 'a' }, null), false);
+});

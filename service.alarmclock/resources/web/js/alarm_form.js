@@ -194,6 +194,12 @@ export function testAvailability(state) {
   return { ok: true, reason: '' };
 }
 
+/** The accessible name of a row's switch. State-neutral on purpose: role=switch and `checked` already say on or off. */
+export function switchName(alarm) {
+  const label = alarm && typeof alarm.label === 'string' ? alarm.label : '';
+  return `Alarm${label ? ` ${label}` : ''} at ${alarm ? alarm.time : ''}`;
+}
+
 // --- list text ----------------------------------------------------------------------------------------------------------
 
 /**

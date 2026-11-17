@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formToAlarm, alarmToForm, newAlarmForm, alarmForCreate, describeDays, describeWhen, formatDateText, todayLocalDate,
-  needsTestConfirm, testConfirmNeeded, testAvailability, validateAlarmForm, warnAlarmForm, nextFireLabel,
+  needsTestConfirm, testConfirmNeeded, testAvailability, validateAlarmForm, warnAlarmForm, nextFireLabel, switchName,
 } from '../resources/web/js/alarm_form.js';
 import { BOUNDS, DEFAULT_ALARM, LABEL_MAX } from '../resources/web/js/limits.js';
 
@@ -239,4 +239,12 @@ test('nextFireLabel only claims what the server told us', () => {
   assert.equal(nextFireLabel(alarm, { next_alarm: { id: 'a', fire_at: 'garbage' } }, NOW), '');
   assert.equal(nextFireLabel(alarm, { ringing: { state: 'ringing', alarm_id: 'a' } }, NOW), 'Ringing now');
   assert.equal(nextFireLabel(alarm, { ringing: { state: 'snoozed', alarm_id: 'a', next_fire: '2026-11-16T05:09:00' } }, NOW), 'Snoozed until 05:09');
+});
+
+test('switchName is state neutral: role=switch and checked carry the state', () => {
+  assert.equal(switchName({ label: 'Wake', time: '06:30' }), 'Alarm Wake at 06:30');
+  assert.equal(switchName({ label: '', time: '06:30' }), 'Alarm at 06:30');
+  assert.equal(switchName({ time: '06:30' }), 'Alarm at 06:30');
+  for (const enabled of [true, false]) assert.ok(!/\bis (on|off)\b/i.test(switchName({ label: 'x', time: '06:30', enabled })));
+  assert.equal(switchName({ label: '<img src=x>', time: '06:30' }), 'Alarm <img src=x> at 06:30');
 });

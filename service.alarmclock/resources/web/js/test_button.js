@@ -9,6 +9,7 @@ import { testAvailability, testConfirmNeeded } from './alarm_form.js';
 import { TEST_RETRY_DEFAULT_S } from './limits.js';
 
 let nextNoteId = 0;
+const FRESH_STATE_MS = 1500;
 const cooldowns = new Map();           // alarm id -> Date.now() value when the button may be used again (shared by every button)
 
 function remainingSeconds(id) {
@@ -17,6 +18,22 @@ function remainingSeconds(id) {
   const left = Math.ceil((until - Date.now()) / 1000);
   if (left <= 0) cooldowns.delete(id);
   return Math.max(0, left);
+}
+
+/**
+ * The state to decide the confirm with: GET /api/state read now, or null (= unknown, so the confirm is shown) when that
+ * read fails or does not answer within `timeoutMs`. The cached state may be 5 s old and the TV may have started playing since.
+ */
+export async function stateForConfirm(status, timeoutMs = FRESH_STATE_MS) {
+  if (!status || typeof status.refresh !== 'function') return null;
+  let timer = null;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
+  try {
+    const fresh = await Promise.race([Promise.resolve(status.refresh()).catch(() => null), timeout]);
+    return fresh && typeof fresh === 'object' ? fresh : null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -58,14 +75,15 @@ export function createTestButton({ ctx, getAlarmId, label = 'Test on TV', onGone
   async function run() {
     const id = getAlarmId();
     if (!id || busy) return;
-    const state = ctx.status ? ctx.status.getState() : null;
-    if (testConfirmNeeded(state)) {
-      const yes = await ctx.confirm({ title: 'Test on the TV?', message: 'This will stop whatever is playing on the TV.', confirmLabel: 'Stop it and test', cancelLabel: 'Cancel' });
-      if (!yes || destroyed) return;
-    }
-    busy = true;
+    busy = true;                                   // one test flow at a time, from the first tap to the answer
     update();
     try {
+      const state = await stateForConfirm(ctx.status);
+      if (destroyed) return;
+      if (testConfirmNeeded(state)) {
+        const yes = await ctx.confirm({ title: 'Test on the TV?', message: 'This will stop whatever is playing on the TV.', confirmLabel: 'Stop it and test', cancelLabel: 'Cancel' });
+        if (!yes || destroyed) return;
+      }
       await sendJson('POST', `/api/alarms/${encodeURIComponent(id)}/test`, {});
       cooldowns.set(id, Date.now() + TEST_RETRY_DEFAULT_S * 1000);   // the server refuses a second test for 5 s
       ctx.toast('Test alarm started on the TV.', 'ok');
@@ -90,6 +108,7 @@ export function createTestButton({ ctx, getAlarmId, label = 'Test on TV', onGone
   update();
   return {
     el,
+    button,
     update,
     destroy() {
       destroyed = true;

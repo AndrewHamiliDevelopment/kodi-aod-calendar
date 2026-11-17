@@ -3,6 +3,7 @@ import { h, clear } from './dom.js';
 import { login, logout, getJson, setUnauthorizedHandler } from './api.js';
 import { describeError, describeLoginError, isOffline, isUnauthorized } from './errors.js';
 import { signOut } from './signout.js';
+import { createConfirm } from './confirm.js';
 import { createStatus } from './status.js';
 import { TABS } from './tabs.js';
 
@@ -27,31 +28,9 @@ function toast(text, kind = 'info') {
   setTimeout(remove, kind === 'error' ? 9000 : 4000);
 }
 
-function confirmDialog({ title = 'Are you sure?', message = '', confirmLabel = 'OK', cancelLabel = 'Cancel' } = {}) {
-  const dialog = $('confirm');
-  return new Promise((resolve) => {
-    $('confirm-title').textContent = title;
-    $('confirm-message').textContent = message;
-    const yes = $('confirm-yes');
-    const no = $('confirm-no');
-    yes.textContent = confirmLabel;
-    no.textContent = cancelLabel;
-    let answer = false;
-    const finish = () => {
-      yes.removeEventListener('click', onYes);
-      no.removeEventListener('click', onNo);
-      dialog.removeEventListener('close', finish);
-      resolve(answer);
-    };
-    const onYes = () => { answer = true; dialog.close(); };
-    const onNo = () => { answer = false; dialog.close(); };
-    yes.addEventListener('click', onYes);
-    no.addEventListener('click', onNo);
-    dialog.addEventListener('close', finish);
-    dialog.showModal();
-    no.focus();
-  });
-}
+const confirmDialog = createConfirm(() => ({
+  dialog: $('confirm'), title: $('confirm-title'), message: $('confirm-message'), yes: $('confirm-yes'), no: $('confirm-no'),
+}));
 
 const ctx = {
   get status() { return app.status; },
