@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import timedelta
 
 import pytest
 
@@ -151,9 +152,9 @@ class SpyEngine:
         self.log.append("engine")
 
 
-def make_services(tmp_path, opener):
+def make_services(tmp_path, opener, ringing_opener=None):
     return service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi(),
-                         auto_opener=opener)
+                         auto_opener=opener, ringing_opener=ringing_opener)
 
 
 def test_poll_ticks_the_auto_opener_after_the_engine(tmp_path):
@@ -243,3 +244,122 @@ def test_run_clears_a_stale_aod_open_flag_before_the_loop(monkeypatch, tmp_path)
     service.run()
     assert events[0] == ("aod_open", False)
     assert ("poll",) in events
+
+
+class SpyRingingOpener:
+    def __init__(self, log, fail=False):
+        self.log = log
+        self.fail = fail
+
+    def tick(self):
+        self.log.append("ringing_open")
+        if self.fail:
+            raise RuntimeError("ringing opener broke")
+        return False
+
+
+def test_poll_ticks_the_ringing_opener_after_the_engine_and_auto_opener(tmp_path):
+    log = []
+    services = make_services(tmp_path, SpyOpener(log), SpyRingingOpener(log))
+    services.engine = SpyEngine(log)
+    services.poll()
+    assert log == ["engine", "auto_open", "ringing_open"]
+
+
+def test_poll_survives_a_raising_ringing_opener_and_still_ticks_the_engine(tmp_path):
+    log = []
+    services = make_services(tmp_path, SpyOpener(log), SpyRingingOpener(log, fail=True))
+    services.engine = SpyEngine(log)
+    services.poll()
+    services.poll()
+    assert log == ["engine", "auto_open", "ringing_open"] * 2
+
+
+def test_a_raising_auto_opener_does_not_stop_the_ringing_opener(tmp_path):
+    log = []
+    services = make_services(tmp_path, SpyOpener(log, fail=True), SpyRingingOpener(log))
+    services.engine = SpyEngine(log)
+    services.poll()
+    assert log == ["engine", "auto_open", "ringing_open"]
+
+
+def test_build_makes_a_default_ringing_opener_with_the_alarm_launch_flag(monkeypatch, tmp_path):
+    launched = []
+    monkeypatch.setattr(ipc, "read_ringing", lambda: {"label": "x"})
+    monkeypatch.setattr(ipc, "is_aod_open", lambda: False)
+    monkeypatch.setattr(ipc, "open_aod", lambda auto=False: launched.append(auto))
+    clock = Clock(T(2026, 11, 16, 6, 0))
+    services = service.build(str(tmp_path), FakeKodi(), now=clock, ui=FakeUi())
+    assert services.ringing_opener is not None
+    services.ringing_opener.tick()
+    clock.value = clock.value + timedelta(seconds=2)
+    assert services.ringing_opener.tick() is True
+    assert launched == [True]                           # auto=True, like show_ringing
+
+
+def test_run_clears_stale_aod_open_ringing_and_snooze_before_the_loop(monkeypatch, tmp_path):
+    import xbmcvfs
+    events = []
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    monkeypatch.setattr(ipc, "publish_aod_open", lambda is_open: events.append(("aod_open", is_open)))
+    monkeypatch.setattr(ipc, "publish_ringing", lambda info: events.append(("ringing", info)))
+    monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
+
+    class OneShotMonitor:
+        def __init__(self, engine):
+            pass
+
+        def waitForAbort(self, t):
+            return True
+
+    class NoopServices:
+        class store:
+            @staticmethod
+            def get():
+                return {"alarms": []}
+
+        engine = None
+
+        def poll(self):
+            events.append(("poll",))
+
+    monkeypatch.setattr(service, "build", lambda data_dir: NoopServices())
+    monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
+    service.run()
+    assert events == [("aod_open", False), ("ringing", None), ("snooze", None)]
+
+
+def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypatch, tmp_path):
+    import xbmcvfs
+    events = []
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+
+    def boom(*a):
+        raise RuntimeError("no window")
+
+    monkeypatch.setattr(ipc, "publish_aod_open", boom)
+    monkeypatch.setattr(ipc, "publish_ringing", lambda info: events.append(("ringing", info)))
+    monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
+
+    class OneShotMonitor:
+        def __init__(self, engine):
+            pass
+
+        def waitForAbort(self, t):
+            return True
+
+    class NoopServices:
+        class store:
+            @staticmethod
+            def get():
+                return {"alarms": []}
+
+        engine = None
+
+        def poll(self):
+            pass
+
+    monkeypatch.setattr(service, "build", lambda data_dir: NoopServices())
+    monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
+    service.run()
+    assert events == [("ringing", None), ("snooze", None)]
