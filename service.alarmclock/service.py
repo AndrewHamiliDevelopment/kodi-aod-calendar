@@ -45,7 +45,7 @@ DEFAULT_WEB_PORT = 8099
 MIN_WEB_PORT, MAX_WEB_PORT = 1024, 65535
 WEB_BODY_DEADLINE = 300       # seconds: a 20 MB sound over wifi (see api_uploads); the core default is 60
 SHORT_PASSWORD = 8
-PASSWORD_NOTICE = "A web UI password was generated. Find it under My add-ons > Services > Alarm Clock > Configure."
+PASSWORD_NOTICE = "Web UI password created. See add-on settings."   # short: Kodi toasts scroll past ~45 characters
 STOP_TIMEOUT = 2.0            # longest the service waits for a web server to stop
 PASSWORD_KEY, ENABLED_KEY, PORT_KEY = "web_ui_password", "web_ui_enabled", "web_ui_port"
 

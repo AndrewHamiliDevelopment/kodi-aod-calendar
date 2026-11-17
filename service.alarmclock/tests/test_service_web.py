@@ -195,7 +195,8 @@ def test_generation_notifies_once_without_the_password(logged):
     pw = service.ensure_password(s, notes)
     service.ensure_password(s, notes)                # already stored: no second notice
     assert len(notes.messages) == 1
-    assert "My add-ons > Services > Alarm Clock > Configure" in notes.messages[0]
+    assert notes.messages[0] == service.PASSWORD_NOTICE
+    assert len(notes.messages[0]) <= 45                # a longer toast scrolls on the TV
     assert pw not in all_text(logged, notes.messages)
 
 
