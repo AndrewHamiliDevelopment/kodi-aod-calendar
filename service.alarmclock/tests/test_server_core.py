@@ -1248,13 +1248,22 @@ def test_connection_cap_limits_handler_threads(make_env):
 def test_connection_slots_are_released_on_every_path(make_env):
     e = make_env(max_connections=2, timeout=0.3)
     for _ in range(3 * 2 + 4):
+        # the client can get its response and reconnect before the handler thread has returned its slot
+        assert _eventually(lambda: e.server.active_connections == 0)
         assert e.client.get("/api/ping", auth="Bearer pw").status == 200
+        assert _eventually(lambda: e.server.active_connections == 0)
         assert e.client.get("/api/ping").status == 401
+        assert _eventually(lambda: e.server.active_connections == 0)
         assert e.client.get("/api/nothing", auth="Bearer pw").status == 404
+        assert _eventually(lambda: e.server.active_connections == 0)
         assert e.client.request("POST", "/api/small", body=b"x" * 50, auth="Bearer pw").status == 413
+        assert _eventually(lambda: e.server.active_connections == 0)
         assert e.client.get("/api/boom", auth="Bearer pw").status == 500
+        assert _eventually(lambda: e.server.active_connections == 0)
         assert e.client.get("/api/bad-json", auth="Bearer pw").status == 500
+        assert _eventually(lambda: e.server.active_connections == 0)
         assert e.client.get("/api/test-file", auth="Bearer pw", headers={"Range": "bytes=5000-"}).status == 416
+        assert _eventually(lambda: e.server.active_connections == 0)
         raw_exchange(e.port, b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n", read_timeout=1)  # 411
     # timeout path: fill both slots with silent clients, the server's own timeout frees them
     stalled = [socket.create_connection(("127.0.0.1", e.port), timeout=3) for _ in range(2)]
@@ -1411,3 +1420,21 @@ def test_any_valid_session_cookie_authenticates(env):
     r = env.client.request("POST", "/api/logout", body=b"", cookie="session=forged1; " + good)
     assert r.status == 200
     assert env.client.get("/api/ping", cookie=good).status == 401  # logout revoked every session cookie it carried
+
+
+def test_bind_never_does_a_reverse_dns_lookup(make_env, monkeypatch):
+    """HTTPServer.server_bind calls socket.getfqdn, which can block for many seconds on a box with broken DNS."""
+    calls = []
+
+    def slow_fqdn(name=""):
+        calls.append(name)
+        time.sleep(5)
+        raise OSError("dns is down")
+
+    monkeypatch.setattr(socket, "getfqdn", slow_fqdn)
+    t0 = time.monotonic()
+    e = make_env()
+    assert time.monotonic() - t0 < 2.0
+    assert calls == []
+    assert e.server._httpd.server_name == "127.0.0.1" and e.server._httpd.server_port == e.port
+    assert e.client.get("/api/ping", auth="Bearer pw").status == 200

@@ -33,6 +33,9 @@ class _NoWebController:
     def start(self):
         pass
 
+    def start_async(self):
+        pass
+
     def stop(self):
         pass
 

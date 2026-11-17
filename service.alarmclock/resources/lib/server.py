@@ -40,6 +40,7 @@ import hmac
 import json
 import os
 import socket
+import socketserver
 import stat
 import sys
 import threading
@@ -389,6 +390,7 @@ class _Server(ThreadingHTTPServer):
     def __init__(self, address: Tuple[str, int], api: "ApiServer") -> None:
         self.api = api
         self._slots = threading.BoundedSemaphore(api.max_connections)
+        self._active = 0                       # connections holding a slot (read-only view: active_connections)
         self._conns: Set[socket.socket] = set()
         self._conns_lock = threading.Lock()
         if ":" in address[0]:
@@ -401,7 +403,12 @@ class _Server(ThreadingHTTPServer):
                 self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)  # `::` also accepts IPv4 clients
             except OSError:
                 pass
-        super().server_bind()
+        # Skip HTTPServer.server_bind: it calls socket.getfqdn(host), a reverse-DNS lookup that can block for many
+        # seconds on a box with broken DNS. server_name is only informational here.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
     def verify_request(self, request: Any, client_address: Any) -> bool:
         """Drop non-LAN peers at accept time: no thread, no answer. Uses the socket's own peer address, not the
@@ -417,10 +424,14 @@ class _Server(ThreadingHTTPServer):
             log.debug("http: connection limit reached, dropping %s", client_address[0])
             self.shutdown_request(request)
             return
+        with self._conns_lock:
+            self._active += 1
         try:
             super().process_request(request, client_address)
         except BaseException:
             self._slots.release()  # the handler thread never started
+            with self._conns_lock:
+                self._active -= 1
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
@@ -428,6 +439,13 @@ class _Server(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._slots.release()
+            with self._conns_lock:
+                self._active -= 1      # after the release: 0 active means every slot is back
+
+    @property
+    def active_connections(self) -> int:
+        with self._conns_lock:
+            return self._active
 
     def track(self, conn: socket.socket) -> None:
         with self._conns_lock:
@@ -485,6 +503,12 @@ class ApiServer:
         self._lifecycle = threading.Lock()
 
     # -- lifecycle --------------------------------------------------------------------------------------------
+
+    @property
+    def active_connections(self) -> int:
+        """Connections currently holding a slot (0 once every handler thread has returned its slot)."""
+        httpd = self._httpd
+        return httpd.active_connections if httpd is not None else 0
 
     @property
     def port(self) -> int:

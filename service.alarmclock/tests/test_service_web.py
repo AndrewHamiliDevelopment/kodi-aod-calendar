@@ -101,6 +101,20 @@ def free_port():
         return s.getsockname()[1]
 
 
+def free_ports(n):
+    """n distinct free ports (all held open together so the kernel cannot hand out the same one twice)."""
+    socks = []
+    try:
+        for _ in range(n):
+            s = socket.socket()
+            s.bind(("0.0.0.0", 0))
+            socks.append(s)
+        return [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            s.close()
+
+
 @pytest.fixture
 def busy_port():
     s = socket.socket()
@@ -181,7 +195,7 @@ def test_generation_notifies_once_without_the_password(logged):
     pw = service.ensure_password(s, notes)
     service.ensure_password(s, notes)                # already stored: no second notice
     assert len(notes.messages) == 1
-    assert "Web UI" in notes.messages[0] and "Settings" in notes.messages[0]
+    assert "My add-ons > Services > Alarm Clock > Configure" in notes.messages[0]
     assert pw not in all_text(logged, notes.messages)
 
 
@@ -511,7 +525,7 @@ def test_a_server_whose_stop_raises_does_not_raise_out_of_the_controller(tmp_pat
 
 def test_port_change_moves_the_listener(tmp_path, started):
     svc, clock = make_svc(tmp_path)
-    old, new = free_port(), free_port()
+    old, new = free_ports(2)
     s = FakeSettings(web_ui_port=old)
     ctl = make_ctl(svc, s, Notes(), started)
     ctl.start()
@@ -631,17 +645,17 @@ def test_on_settings_changed_returns_immediately_even_if_the_old_server_is_slow(
 
     class Slow(SpyServer):
         def stop(self):
-            release.wait(10)
+            release.wait(2.5)                      # the old server needs at least 2 seconds to stop
 
     monkeypatch.setattr(service, "ApiServer", Slow)
     s = FakeSettings(web_ui_port=4321)
-    ctl = service.WebController(svc, s, Notes(), stop_timeout=0.3)
+    ctl = service.WebController(svc, s, Notes(), stop_timeout=5.0)
     ctl.start()
     s.values["web_ui_port"] = 4322
     t0 = time.monotonic()
     ctl.on_settings_changed()
-    assert time.monotonic() - t0 < 0.2             # the loop is never held up
-    assert ctl.wait_idle(5)
+    assert time.monotonic() - t0 < 1.0             # the loop is never held up by the slow stop
+    assert ctl.wait_idle(10)
     release.set()
     ctl.stop()
 
@@ -651,8 +665,8 @@ def test_changes_arriving_during_a_restart_are_picked_up(tmp_path, started):
     s = FakeSettings(web_ui_port=free_port())
     ctl = make_ctl(svc, s, Notes(), started)
     ctl.start()
-    final = free_port()
-    s.values["web_ui_port"] = free_port()
+    middle, final = free_ports(2)
+    s.values["web_ui_port"] = middle
     ctl.on_settings_changed()
     s.values["web_ui_port"] = final
     ctl.on_settings_changed()
@@ -712,8 +726,8 @@ class SpyController:
     def __init__(self, services, settings, notify, **kw):
         SpyController.log.append("init")
 
-    def start(self):
-        SpyController.log.append("start")
+    def start_async(self):
+        SpyController.log.append("start_async")
 
     def stop(self):
         SpyController.log.append("stop")
@@ -747,7 +761,7 @@ def test_run_starts_the_web_server_after_build_and_stops_it_in_finally(monkeypat
     spy.poll = lambda: log.append("poll")
     log = run_with(monkeypatch, tmp_path, lambda log: log.append("build") or spy, None)
     service.run()
-    assert log == ["build", "init", "start", "wait", "poll", "wait", "stop"]
+    assert log == ["build", "init", "start_async", "wait", "poll", "wait", "stop"]
 
 
 def test_run_stops_the_web_server_even_when_the_loop_raises(monkeypatch, tmp_path):
@@ -839,3 +853,179 @@ def test_placeholder_page_is_self_contained_html5():
     assert text.lstrip().lower().startswith("<!doctype html>")
     assert "<script" not in text.lower() and "http://" not in text and "https://" not in text
     assert "coming soon" in text and "/api/" in text
+
+
+# ---------------------------------------------------------------- review round 1
+
+def test_a_padded_stored_password_is_stripped_and_the_server_accepts_the_stripped_value(tmp_path, started):
+    svc, _ = make_svc(tmp_path)
+    port = free_port()
+    s = FakeSettings(web_ui_port=port, web_ui_password=" pw12345678 ")
+    assert service.ensure_password(s) == "pw12345678"
+    ctl = make_ctl(svc, s, Notes(), started)
+    ctl.start()
+    assert http_call(port, "GET", "/api/state", token="pw12345678")[0] == 200
+    assert s.set_calls == []
+    server = ctl.server
+    ctl.on_settings_changed()                         # the padded value compares equal once stripped
+    assert ctl.wait_idle(5) and ctl.server is server
+
+
+def test_a_short_padded_password_is_judged_by_its_stripped_length(logged):
+    service.ensure_password(FakeSettings(web_ui_password="  abcdefgh  "))
+    assert not [m for level, m in logged if level == xbmc.LOGWARNING]
+
+
+class EchoSettings(FakeSettings):
+    """A settings store whose writes fire the change callback, like Kodi may do for a service's own write."""
+    ctl = None
+
+    def set_str(self, key, value):
+        super().set_str(key, value)
+        self.ctl.on_settings_changed()
+
+
+@pytest.mark.parametrize("stored", ["", "   "])
+def test_a_spurious_change_callback_during_password_generation_does_not_restart(tmp_path, started, stored):
+    svc, _ = make_svc(tmp_path)
+    port = free_port()
+    s = EchoSettings(web_ui_port=port, web_ui_password=stored)
+    s.ctl = ctl = make_ctl(svc, s, Notes(), started)
+    ctl.start()
+    assert ctl.wait_idle(5)
+    server = ctl.server
+    assert server is not None and len(s.set_calls) == 1
+    ctl.on_settings_changed()
+    assert ctl.wait_idle(5)
+    assert len(s.set_calls) == 1 and ctl.server is server and listening(port)
+    assert http_call(port, "GET", "/api/state", token=s.get_str("web_ui_password"))[0] == 200
+
+
+def test_a_spurious_callback_during_an_async_start_does_not_restart(tmp_path, started):
+    svc, _ = make_svc(tmp_path)
+    port = free_port()
+    s = EchoSettings(web_ui_port=port, web_ui_password="")
+    s.ctl = ctl = make_ctl(svc, s, Notes(), started)
+    ctl.start_async()
+    assert ctl.wait_idle(5)
+    assert len(s.set_calls) == 1 and ctl.server is not None and listening(port)
+
+
+def test_an_unchanged_problem_is_not_announced_again_but_a_different_one_is(tmp_path, started, busy_port):
+    svc, _ = make_svc(tmp_path)
+    fallback = free_port()
+    s, notes = FakeSettings(web_ui_port=busy_port), Notes()
+    ctl = make_ctl(svc, s, notes, started)
+    ctl.start()
+    assert len(notes.messages) == 1 and ctl.server is None
+    s.values["web_ui_password"] = "another-password"          # restart, the same port is still busy
+    ctl.on_settings_changed()
+    assert ctl.wait_idle(5)
+    assert len(notes.messages) == 1
+    s.values["web_ui_port"] = 80                              # a different problem: announced
+    ctl.on_settings_changed()
+    assert ctl.wait_idle(5)
+    count = len(notes.messages)
+    assert count >= 2 and any("80" in m for m in notes.messages)
+
+
+def test_a_still_invalid_port_is_announced_once_across_restarts(tmp_path, started, monkeypatch):
+    fallback = free_port()
+    monkeypatch.setattr(service, "DEFAULT_WEB_PORT", fallback)
+    svc, _ = make_svc(tmp_path)
+    s, notes = FakeSettings(web_ui_port=80), Notes()
+    ctl = make_ctl(svc, s, notes, started)
+    ctl.start()
+    assert len(notes.messages) == 1 and ctl.server is not None
+    s.values["web_ui_password"] = "another-password"
+    ctl.on_settings_changed()
+    assert ctl.wait_idle(5)
+    assert len(notes.messages) == 1 and http_call(fallback, "GET", "/api/state", token="another-password")[0] == 200
+    s.values["web_ui_port"] = fallback                        # fixed: no problem now
+    ctl.on_settings_changed()
+    assert ctl.wait_idle(5)
+    s.values["web_ui_port"] = 80                              # the problem comes back: announced again
+    ctl.on_settings_changed()
+    assert ctl.wait_idle(5)
+    assert len(notes.messages) == 2
+
+
+def test_a_cleared_password_is_announced_each_time_it_is_regenerated(tmp_path, started):
+    svc, _ = make_svc(tmp_path)
+    s, notes = FakeSettings(web_ui_port=free_port()), Notes()
+    ctl = make_ctl(svc, s, notes, started)
+    ctl.start()
+    for expected in (1, 2):
+        s.values["web_ui_password"] = ""
+        ctl.on_settings_changed()
+        assert ctl.wait_idle(5)
+        assert len(notes.messages) == expected
+
+
+def test_settings_xml_defaults_match_the_code_constants():
+    import xml.etree.ElementTree as ET
+    root = ET.parse(os.path.join(os.path.dirname(service.__file__), "resources", "settings.xml")).getroot()
+    default = {el.get("id"): el.findtext("default") for el in root.iter("setting")}
+    assert default["web_ui_enabled"] == "true"
+    assert default["web_ui_port"] == str(service.DEFAULT_WEB_PORT) == "8099"
+    assert default["web_ui_password"] in (None, "")
+    assert default["auto_open_idle_minutes"] == "0"
+    assert default["ringing_ok_action"] == "snooze" and default["ringing_back_action"] == "dismiss"
+
+
+# ---------------------------------------------------------------- the alarm loop is never held up by the start
+
+class HungStart(SpyServer):
+    gate = None
+
+    def start(self):
+        HungStart.gate.wait(10)
+        super().start()
+
+
+def test_start_async_returns_at_once_and_the_first_poll_fires_while_the_bind_hangs(tmp_path, monkeypatch):
+    svc, clock = make_svc(tmp_path)
+    HungStart.gate = threading.Event()
+    monkeypatch.setattr(service, "ApiServer", HungStart)
+    ctl = service.WebController(svc, FakeSettings(web_ui_port=4321), Notes(), stop_timeout=0.2)
+    try:
+        t0 = time.monotonic()
+        ctl.start_async()
+        assert fire_alarm(svc, clock) == "ringing"
+        assert time.monotonic() - t0 < 1.0
+        assert ctl.server is None and not ctl.wait_idle(0.1)        # the start is still pending
+    finally:
+        HungStart.gate.set()
+        assert ctl.wait_idle(5)
+        ctl.stop()
+
+
+def test_stop_during_a_pending_start_halts_what_the_start_brings_up(tmp_path, monkeypatch):
+    svc, _ = make_svc(tmp_path)
+    HungStart.gate = threading.Event()
+    monkeypatch.setattr(service, "ApiServer", HungStart)
+    ctl = service.WebController(svc, FakeSettings(web_ui_port=4321), Notes(), stop_timeout=0.2)
+    ctl.start_async()
+    t0 = time.monotonic()
+    ctl.stop()                                                      # bounded although the start is hung
+    assert time.monotonic() - t0 < 1.5
+    HungStart.gate.set()
+    assert ctl.wait_idle(5)
+    assert ctl.server is None
+    assert HungStart.instances[-1].started is False                 # started late, then halted
+    ctl.on_settings_changed()
+    ctl.start_async()
+    assert ctl.wait_idle(5) and ctl.server is None                  # closed for good
+
+
+def test_start_async_brings_the_server_up_and_is_idempotent(tmp_path, started):
+    svc, clock = make_svc(tmp_path)
+    port = free_port()
+    ctl = make_ctl(svc, FakeSettings(web_ui_port=port), Notes(), started)
+    ctl.start_async()
+    ctl.start_async()
+    assert ctl.wait_idle(5) and listening(port)
+    server = ctl.server
+    ctl.start_async()
+    assert ctl.wait_idle(5) and ctl.server is server
+    assert fire_alarm(svc, clock) == "ringing"

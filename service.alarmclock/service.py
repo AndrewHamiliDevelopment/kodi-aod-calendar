@@ -45,6 +45,7 @@ DEFAULT_WEB_PORT = 8099
 MIN_WEB_PORT, MAX_WEB_PORT = 1024, 65535
 WEB_BODY_DEADLINE = 300       # seconds: a 20 MB sound over wifi (see api_uploads); the core default is 60
 SHORT_PASSWORD = 8
+PASSWORD_NOTICE = "A web UI password was generated. Find it under My add-ons > Services > Alarm Clock > Configure."
 STOP_TIMEOUT = 2.0            # longest the service waits for a web server to stop
 PASSWORD_KEY, ENABLED_KEY, PORT_KEY = "web_ui_password", "web_ui_enabled", "web_ui_port"
 
@@ -254,6 +255,12 @@ def _safe_notify(notify: Optional[Callable[[str], None]], message: str) -> None:
         log.error("cannot show the notice %r: %s", message, traceback.format_exc())
 
 
+def _clean_password(raw: Optional[str]) -> str:
+    """The password as the server will use it: surrounding whitespace removed (the server strips the Bearer token,
+    so a stored "abc " could never authenticate). Empty means blank: a new one is generated."""
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def ensure_password(settings: SettingsPort, notify: Optional[Callable[[str], None]] = None) -> str:
     """The web UI password: the stored one, or a new random one stored first and announced once.
 
@@ -261,21 +268,21 @@ def ensure_password(settings: SettingsPort, notify: Optional[Callable[[str], Non
     Raises RuntimeError (without the value) when a generated password could not be stored: nobody could ever
     read it, so the server must not run with it.
     """
-    current = settings.get_str(PASSWORD_KEY)
-    if current and current.strip():
+    current = _clean_password(settings.get_str(PASSWORD_KEY))
+    if current:
         if len(current) < SHORT_PASSWORD:
             log.warning("the web UI password is shorter than %d characters: consider a longer one", SHORT_PASSWORD)
         return current
     fresh = secrets.token_urlsafe(12)
     try:
         settings.set_str(PASSWORD_KEY, fresh)
-        stored = settings.get_str(PASSWORD_KEY) == fresh
+        stored = _clean_password(settings.get_str(PASSWORD_KEY)) == fresh
     except Exception:
         stored = False
     if not stored:
         raise RuntimeError("cannot store the generated web UI password") from None
     log.info("generated a web UI password; it is shown in the add-on settings")
-    _safe_notify(notify, "A web UI password was generated. Read it in Settings > Add-ons > Alarm Clock > Web UI")
+    _safe_notify(notify, PASSWORD_NOTICE)
     return fresh
 
 
@@ -299,14 +306,14 @@ def _start_web(services: Services, settings: SettingsPort,
     """Start the web server; returns (server or None, the settings it was started with). Never raises.
 
     The second value is what a later settings change is compared against: None when the settings could not even
-    be read (any change then retries), `(False,)` when disabled, else `(True, port, password)`.
+    be read (any change then retries), `(False,)` when disabled, else `(True, configured port, password)`.
     """
     used = None
     try:
         if not settings.get_bool(ENABLED_KEY, True):
             log.info("the web UI is disabled in the add-on settings")
             return None, (False,)
-        port = settings.get_int(PORT_KEY, DEFAULT_WEB_PORT)
+        port = configured_port = settings.get_int(PORT_KEY, DEFAULT_WEB_PORT)
         if not _port_valid(port):
             log.warning("web UI port %d is outside %d-%d: using %d", port, MIN_WEB_PORT, MAX_WEB_PORT,
                         DEFAULT_WEB_PORT)
@@ -314,7 +321,7 @@ def _start_web(services: Services, settings: SettingsPort,
                          % (port, MIN_WEB_PORT, MAX_WEB_PORT, DEFAULT_WEB_PORT))
             port = DEFAULT_WEB_PORT
         password = ensure_password(settings, notify)
-        used = (True, port, password)
+        used = (True, configured_port, password)
         if services.sounds is None or services.media is None:
             raise RuntimeError("the sound and media stores are missing")
         router = Router()
@@ -371,6 +378,8 @@ class WebController:
         self._busy = False               # a restart worker is running
         self._dirty = False              # settings changed since the worker last looked
         self._thread: Optional[threading.Thread] = None
+        self._seen: set = set()          # problems announced or suppressed during the current attempt
+        self._prev: set = set()          # problems of the previous attempt: an identical one is not announced again
 
     @property
     def server(self) -> Optional[ApiServer]:
@@ -395,13 +404,30 @@ class WebController:
                 server, self._server = self._server, None
             if server is not None:
                 self._halt(server)
-            worker = self._thread
+            with self._state:
+                worker = self._thread
             if worker is not None and worker is not threading.current_thread():
                 worker.join(self._stop_timeout)
         except Exception:
             log.error("the web UI failed to stop: %s", traceback.format_exc())
 
+    def start_async(self) -> None:
+        """Start the server on the worker thread: binding must never delay the alarm loop (a bind can block, for
+        example on a slow name lookup). Returns at once; `stop()` still halts whatever the start brings up."""
+        with self._state:
+            if self._closed or self._server is not None:
+                return
+            self._used = None               # nothing is running: the worker brings it up from the settings
+        self._schedule("start")
+
     def on_settings_changed(self) -> None:
+        with self._state:
+            if self._closed:
+                return
+        self._schedule("restart")
+
+    def _schedule(self, what: str) -> None:
+        """Flag work for the worker and start it if it is not running. Never raises."""
         try:
             with self._state:
                 if self._closed:
@@ -410,19 +436,22 @@ class WebController:
                 if self._busy:
                     return                  # the running worker looks again before it exits
                 self._busy = True
-                self._thread = threading.Thread(target=self._work, name="alarmclock-web-restart", daemon=True)
-                thread = self._thread
-            thread.start()
+                try:
+                    # created and started under the lock: stop() and wait_idle() never see an unstarted thread
+                    self._thread = threading.Thread(target=self._work, name="alarmclock-web-" + what, daemon=True)
+                    self._thread.start()
+                except BaseException:
+                    self._busy = False
+                    raise
         except Exception:
-            with self._state:
-                self._busy = False
-            log.error("cannot schedule the web UI restart: %s", traceback.format_exc())
+            log.error("cannot schedule the web UI %s: %s", what, traceback.format_exc())
 
     def wait_idle(self, timeout: float) -> bool:
         """Wait until no restart is running (tests, shutdown)."""
         end = time.monotonic() + timeout
         while True:
-            thread = self._thread
+            with self._state:
+                thread = self._thread
             if thread is None or not thread.is_alive():
                 return True
             remaining = end - time.monotonic()
@@ -437,13 +466,34 @@ class WebController:
         with self._state:
             if self._closed:
                 return
-        server, used = _start_web(self._services, self._settings, self._notify)
+        self._begin_attempt()
+        try:
+            server, used = _start_web(self._services, self._settings, self._announce)
+        finally:
+            self._end_attempt()
         with self._state:
             closed = self._closed
             if not closed:
                 self._server, self._used = server, used
         if closed and server is not None:
             self._halt(server)
+
+    def _begin_attempt(self) -> None:
+        with self._state:
+            self._seen = set()
+
+    def _end_attempt(self) -> None:
+        with self._state:
+            self._prev = self._seen
+
+    def _announce(self, message: str) -> None:
+        """Notify, except for a problem the previous attempt already announced (a still-busy or still-invalid
+        port). A problem that does not recur drops out of the memory, so it is announced again if it returns."""
+        with self._state:
+            self._seen.add(message)
+            repeated = message in self._prev and message != PASSWORD_NOTICE   # a new password is news every time
+        if not repeated:
+            _safe_notify(self._notify, message)
 
     def _halt(self, server: ApiServer) -> None:
         """Stop a server on a helper thread and wait at most `stop_timeout`; never raises."""
@@ -465,7 +515,7 @@ class WebController:
         if not self._settings.get_bool(ENABLED_KEY, True):
             return (False,)
         port = self._settings.get_int(PORT_KEY, DEFAULT_WEB_PORT)
-        return (True, port if _port_valid(port) else DEFAULT_WEB_PORT, self._settings.get_str(PASSWORD_KEY))
+        return (True, port, _clean_password(self._settings.get_str(PASSWORD_KEY)))
 
     def _work(self) -> None:
         while True:
@@ -478,7 +528,9 @@ class WebController:
                 log.error("the web UI restart failed: %s", traceback.format_exc())
                 with self._state:
                     self._used = None        # unknown state: the next change tries again
-                _safe_notify(self._notify, "Alarm Clock web UI could not restart (see the Kodi log)")
+                self._begin_attempt()
+                self._announce("Alarm Clock web UI could not restart (see the Kodi log)")
+                self._end_attempt()
             with self._state:
                 if self._closed or not self._dirty:
                     self._busy = False
@@ -490,8 +542,8 @@ class WebController:
             if self._closed or current == self._used:
                 return
             old, self._server = self._server, None
-        log.info("web UI settings changed: restarting")
         if old is not None:
+            log.info("web UI settings changed: restarting")
             self._halt(old)                  # the old server releases the port before the new one binds
         self._bring_up()
 
@@ -548,7 +600,7 @@ def run() -> None:
             except Exception:
                 log.error("cannot clear a stale %s: %s", what, traceback.format_exc())
         web = WebController(services, KodiSettings(), lambda message: services._notify(message))
-        web.start()                              # never raises; alarms do not depend on it
+        web.start_async()                        # off this thread: binding must never delay the first poll
         monitor = AlarmMonitor(services.engine, web.on_settings_changed)
         log.info("service started with %d alarms", len(services.store.get()["alarms"]))
         while not monitor.waitForAbort(1):
