@@ -376,6 +376,7 @@ def test_build_sweeps_leftover_upload_files(tmp_path):
     (tmp_path / "media").mkdir()
     (tmp_path / "sounds").mkdir()
     (tmp_path / "media" / "x.part").write_bytes(b"1")
+    os.utime(tmp_path / "media" / "x.part", (1, 1))                   # long abandoned
     (tmp_path / "media" / ("a" * 32 + ".png")).write_bytes(b"2")     # an orphan: no index entry
     (tmp_path / "sounds" / ("b" * 32 + ".wav")).write_bytes(b"3")
     service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi())

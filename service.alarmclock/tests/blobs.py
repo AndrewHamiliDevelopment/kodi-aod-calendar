@@ -44,6 +44,21 @@ def webp_vp8l(width=64, height=48, size=100) -> bytes:
                size)
 
 
-def webp_vp8x(width=64, height=48, size=100) -> bytes:
+def chunk(fourcc: bytes, payload: bytes) -> bytes:
+    return fourcc + struct.pack("<I", len(payload)) + payload + (b"\0" if len(payload) & 1 else b"")
+
+
+def vp8l_chunk(width, height) -> bytes:
+    return chunk(b"VP8L", b"\x2f" + struct.pack("<I", (width - 1) | ((height - 1) << 14)) + b"\0" * 5)
+
+
+def vp8_chunk(width, height) -> bytes:
+    return chunk(b"VP8 ", b"\x10\x00\x00" + b"\x9d\x01\x2a" + struct.pack("<HH", width, height) + b"\0" * 4)
+
+
+def webp_vp8x(width=64, height=48, inner=None, flags=0, before=b"", size=100) -> bytes:
+    """VP8X wrapper: `before` chunks (ICCP, ALPH, ...) then `inner` (default: a VP8L bitstream of the canvas size)."""
     canvas = (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
-    return pad(b"RIFF" + struct.pack("<I", 100) + b"WEBPVP8X" + struct.pack("<I", 10) + b"\x00\0\0\0" + canvas, size)
+    body = b"WEBP" + chunk(b"VP8X", bytes([flags]) + b"\0\0\0" + canvas) + before
+    body += inner if inner is not None else vp8l_chunk(min(width, 16384), min(height, 16384))
+    return pad(b"RIFF" + struct.pack("<I", len(body)) + body, size)

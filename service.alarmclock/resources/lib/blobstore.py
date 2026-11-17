@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unicodedata
 import uuid
 from dataclasses import dataclass, replace
@@ -27,6 +28,7 @@ INDEX_NAME = "index.json"
 MAX_NAME_CHARS = 100
 HEAD_BYTES = 16
 CHUNK_BYTES = 64 * 1024
+PART_GRACE_SECONDS = 600
 
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -89,7 +91,12 @@ class BlobStore:
     """`kinds` maps an allowed extension to a cheap magic check over the first HEAD_BYTES bytes. Optional, all
     backward compatible: `validators` maps an extension to a structural check of the first `head_bytes` bytes (it raises
     `BlobError` with its own code, e.g. a malformed or oversized image); `min_file_bytes` refuses tiny files
-    (`too_small`)."""
+    (`too_small`).
+
+    One store object per directory per process is assumed (the service owns the store; other processes only read through
+    `indexed_path`). The sweep on the first index load deletes index-less blobs only when the index was loaded
+    successfully (or does not exist), and `.part` files only when they are older than PART_GRACE_SECONDS, so an upload
+    in flight (even from a second object) keeps its temp file."""
 
     def __init__(self, directory: str, kinds: Dict[str, Callable[[bytes], bool]],
                  max_file_bytes: int, max_total_bytes: int,
@@ -153,9 +160,9 @@ class BlobStore:
         return blobs, True
 
     def _sweep(self, blobs: List[Blob]) -> None:
-        """Once per store object, when it first loads its index: remove leftover `.part` files and files of an allowed
-        type that the index does not list (a crash between the rename and the index write). Orphans are only removed
-        when the index was readable, so a damaged index can never cost the user their files. Only the owner of the
+        """Once per store object, when it first loads its index: remove `.part` files older than PART_GRACE_SECONDS and
+        files of an allowed type that the index does not list (a crash between the rename and the index write). Orphans
+        are only removed when the index was readable, so a damaged index can never cost the user their files. Only the owner of the
         store (the service) loads it this way; the AOD process reads through `indexed_path` and never sweeps."""
         known = {b.id + b.ext for b in blobs}
         removed = 0
@@ -165,8 +172,8 @@ class BlobStore:
             return
         for name in names:
             path = os.path.join(self._dir, name)
-            stale = name.endswith(".part") or (self._trusted and name not in known and name != INDEX_NAME
-                                               and _ext_of(name) in self._kinds)
+            orphan = (self._trusted and name not in known and name != INDEX_NAME and _ext_of(name) in self._kinds)
+            stale = orphan or (name.endswith(".part") and self._older_than_grace(path))
             if not stale or os.path.isdir(path) and not os.path.islink(path):
                 continue
             try:
@@ -176,6 +183,13 @@ class BlobStore:
                 pass
         if removed:
             log.info("blob store %s: removed %d leftover file(s)", os.path.basename(self._dir), removed)
+
+    @staticmethod
+    def _older_than_grace(path: str) -> bool:
+        try:
+            return time.time() - os.path.getmtime(path) >= PART_GRACE_SECONDS
+        except OSError:
+            return False
 
     def indexed_path(self, blob_id: Any) -> Optional[str]:
         """The file of a blob that is listed in the index on disk right now (read fresh: no cache, no sweep, safe to

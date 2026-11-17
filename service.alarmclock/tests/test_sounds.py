@@ -236,3 +236,33 @@ def test_sound_validation_leaves_nothing_behind(sounds, data_dir):
     codes(sounds, "a.wav", blobs.wav(channels=0))
     codes(sounds, "a.mp3", b"ID3")
     assert [e for e in os.listdir(os.path.join(data_dir, "sounds")) if e != "index.json"] == []
+
+
+# --- WAV files from real editors: other chunks come before `fmt ` -------------------------------------------------
+
+def chunk(chunk_id, payload):
+    return chunk_id + len(payload).to_bytes(4, "little") + payload + (b"\0" if len(payload) & 1 else b"")
+
+
+def wav_with(before, size=100):
+    """A valid WAV whose `fmt ` chunk follows the given chunks."""
+    base = blobs.wav(size=44)
+    body = base[8:12] + before + base[12:]                         # "WAVE" + before + fmt + data header
+    return blobs.pad(b"RIFF" + len(body).to_bytes(4, "little") + body, size)
+
+
+@pytest.mark.parametrize("before", [chunk(b"JUNK", b"\0" * 28), chunk(b"bext", b"b" * 700),
+                                    chunk(b"LIST", b"INFOISFT" + (5).to_bytes(4, "little") + b"Lavf\0"),
+                                    chunk(b"JUNK", b"j" * 60000), chunk(b"JUNK", b"x" * 10) + chunk(b"bext", b"y" * 602)])
+def test_real_world_wav_with_chunks_before_fmt_is_accepted(sounds, before):
+    data = wav_with(before)
+    assert put(sounds, "a.wav", data)["size"] == len(data)
+
+
+def test_fmt_beyond_64k_or_data_before_fmt_is_bad_audio(sounds):
+    assert codes(sounds, "a.wav", wav_with(chunk(b"JUNK", b"j" * 70000))) == "bad_audio"
+    assert codes(sounds, "a.wav", wav_with(chunk(b"data", b"d" * 20))) == "bad_audio"
+    assert codes(sounds, "a.wav", wav_with(b"JUNK" + (0xFFFFFFF0).to_bytes(4, "little"))) == "bad_audio"
+    no_fmt = b"RIFF" + (24004).to_bytes(4, "little") + b"WAVE" + b"JUNK\0\0\0\0" * 3000
+    assert codes(sounds, "a.wav", no_fmt) == "bad_audio"                                              # a long walk, no fmt
+    assert codes(sounds, "a.wav", blobs.wav(channels=0)) == "bad_audio"                               # limits unchanged

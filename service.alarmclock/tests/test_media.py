@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import os
 import struct
+import time
 from pathlib import Path
 
 import pytest
@@ -154,27 +155,37 @@ def codes(media, name, data):
 
 
 @pytest.mark.parametrize("name,data", [
-    ("a.png", blobs.png(1, 1)), ("a.png", blobs.png(4096, 4096)), ("a.png", blobs.png(4096, 1)),
-    ("a.jpg", blobs.jpeg(4096, 4096)), ("a.jpg", blobs.jpeg(1, 1, ncomp=1)),
-    ("a.webp", blobs.webp_vp8(4096, 4096)), ("a.webp", blobs.webp_vp8l(4096, 4096)), ("a.webp", blobs.webp_vp8x(4096, 4096)),
+    ("a.png", blobs.png(1, 1)), ("a.png", blobs.png(4000, 4000)), ("a.png", blobs.png(4096, 1)),
+    ("a.png", blobs.png(4096, 3906)),
+    ("a.jpg", blobs.jpeg(4000, 4000)), ("a.jpg", blobs.jpeg(1, 1, ncomp=1)),
+    ("a.webp", blobs.webp_vp8(4000, 4000)), ("a.webp", blobs.webp_vp8l(4000, 4000)), ("a.webp", blobs.webp_vp8x(4000, 4000)),
     ("a.webp", blobs.webp_vp8l(1, 1)), ("a.webp", blobs.webp_vp8x(1, 1)),
 ])
-def test_valid_headers_up_to_4096_square_are_accepted(media, name, data):
+def test_valid_headers_up_to_16_million_pixels_are_accepted(media, name, data):
     assert put(media, name, data).size == len(data)
 
 
 @pytest.mark.parametrize("name,data", [
     ("a.png", blobs.png(20000, 20000)), ("a.png", blobs.png(4097, 10)), ("a.png", blobs.png(10, 4097)),
-    ("a.png", blobs.png(5000, 5000)), ("a.png", blobs.png(0, 10)), ("a.png", blobs.png(10, 0)),
-    ("a.png", blobs.png(2 ** 31, 2 ** 31)),
-    ("a.jpg", blobs.jpeg(4097, 10)), ("a.jpg", blobs.jpeg(65535, 65535)), ("a.jpg", blobs.jpeg(0, 5)),
-    ("a.webp", blobs.webp_vp8(4097, 10)), ("a.webp", blobs.webp_vp8(16383, 16383)), ("a.webp", blobs.webp_vp8(0, 5)),
+    ("a.png", blobs.png(5000, 5000)), ("a.png", blobs.png(2 ** 31, 2 ** 31)),
+    ("a.png", blobs.png(4096, 4096)), ("a.png", blobs.png(4096, 4000)),          # 16_384_000 > 16_000_000
+    ("a.jpg", blobs.jpeg(4097, 10)), ("a.jpg", blobs.jpeg(65535, 65535)), ("a.jpg", blobs.jpeg(4096, 4096)),
+    ("a.webp", blobs.webp_vp8(4097, 10)), ("a.webp", blobs.webp_vp8(16383, 16383)), ("a.webp", blobs.webp_vp8(4096, 4096)),
     ("a.webp", blobs.webp_vp8l(5000, 5000)), ("a.webp", blobs.webp_vp8l(16384, 16384)),
     ("a.webp", blobs.webp_vp8x(5000, 5000)), ("a.webp", blobs.webp_vp8x(2 ** 24, 2 ** 24)),
 ])
-def test_oversized_or_empty_dimensions_are_too_many_pixels(media, name, data):
+def test_oversized_dimensions_are_too_many_pixels(media, name, data):
     assert codes(media, name, data) == "too_many_pixels"
     assert media.list() == [] and os.listdir(media._dir) in ([], ["index.json"])
+
+
+@pytest.mark.parametrize("name,data", [("a.png", blobs.png(0, 10)), ("a.png", blobs.png(10, 0)), ("a.jpg", blobs.jpeg(0, 5)),
+                                       ("a.jpg", blobs.jpeg(5, 0)), ("a.webp", blobs.webp_vp8(0, 5)),
+                                       ("a.webp", blobs.webp_vp8(5, 0))])
+def test_an_image_without_pixels_is_bad_image(media, name, data):
+    with pytest.raises(BlobError) as info:
+        put(media, name, data)
+    assert info.value.code == "bad_image" and "no pixels" in str(info.value)
 
 
 def test_jpeg_with_the_frame_header_after_app_segments(media):
@@ -183,15 +194,24 @@ def test_jpeg_with_the_frame_header_after_app_segments(media):
     assert codes(media, "a.jpg", blobs.jpeg(5000, 200, before=filler, size=700)) == "too_many_pixels"
 
 
+def test_jpeg_with_big_metadata_segments_before_the_frame_header_is_accepted(media):
+    app = b"\xff\xe1" + struct.pack(">H", 2 + 40000) + b"x" * 40000
+    data = blobs.jpeg(320, 200, before=app + app, size=100)
+    assert len(data) > 80000 and put(media, "a.jpg", data).size == len(data)
+
+
 def test_progressive_and_baseline_extended_frames_are_read(media):
     for marker in (b"\xc1", b"\xc2"):
         data = blobs.jpeg(10, 10).replace(b"\xff\xc0", b"\xff" + marker)
         assert put(media, "a.jpg", data)
 
 
-def test_jpeg_without_a_frame_header_in_64k_is_rejected(media):
-    big = b"\xff\xd8" + (b"\xff\xe1" + struct.pack(">H", 0xFFFF) + b"x" * 0xFFFD) * 2 + blobs.jpeg(10, 10)[2:]
-    assert codes(media, "a.jpg", big) == "bad_image"
+def test_jpeg_without_a_frame_header_in_256k_is_rejected(media):
+    segment = b"\xff\xe1" + struct.pack(">H", 0xFFFF) + b"x" * 0xFFFD
+    big = b"\xff\xd8" + segment * 5 + blobs.jpeg(10, 10)[2:]                  # 5 x 64 KiB of metadata: past 256 KiB
+    with pytest.raises(BlobError) as info:
+        put(media, "a.jpg", big)
+    assert info.value.code == "bad_image" and "re-export without embedded metadata" in str(info.value)
     scan_first = b"\xff\xd8\xff\xda\x00\x08" + b"\0" * 100
     assert codes(media, "a.jpg", scan_first) == "bad_image"
     assert codes(media, "a.jpg", b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 1) + b"\0" * 100) == "bad_image"   # length < 2
@@ -225,7 +245,7 @@ def test_files_under_64_bytes_are_too_small(media, name, data):
 
 
 def test_truncated_headers_longer_than_the_minimum_are_rejected(media):
-    assert codes(media, "a.png", PNG[:20] + b"\0" * 44) == "too_many_pixels"   # zeros where the size should be
+    assert codes(media, "a.png", PNG[:20] + b"\0" * 44) == "bad_image"          # zeros where the size should be: no pixels
     assert codes(media, "a.jpg", JPG[:12].ljust(64, b"\xff")) == "bad_image"
 
 
@@ -252,6 +272,8 @@ def test_the_first_index_load_removes_part_files_and_orphans_and_logs_once(tmp_p
     kept = put(first, "keep.png", PNG)
     directory = tmp_path / "media"
     (directory / "tmpabc.part").write_bytes(b"half")
+    old_age = time.time() - 3600
+    os.utime(directory / "tmpabc.part", (old_age, old_age))
     (directory / ("e" * 32 + ".png")).write_bytes(PNG)                 # crash between rename and index write
     (directory / ("f" * 32 + ".webp")).write_bytes(WEBP)
     (directory / "notes.txt").write_text("not a blob type")
@@ -270,6 +292,7 @@ def test_a_damaged_index_never_costs_the_user_their_files(tmp_path):
     blob = put(first, "keep.png", PNG)
     (tmp_path / "media" / "index.json").write_text("{ not json")
     (tmp_path / "media" / "x.part").write_bytes(b"1")
+    os.utime(tmp_path / "media" / "x.part", (time.time() - 3600,) * 2)
     Media(str(tmp_path)).list()
     assert os.path.exists(tmp_path / "media" / (blob.id + ".png"))      # kept: the index could not be read
     assert not os.path.exists(tmp_path / "media" / "x.part")            # a temp file is always stale
@@ -295,3 +318,69 @@ def test_a_media_upload_cut_off_by_disconnect_leaves_nothing(tmp_path):
     assert code_of(lambda: media.save("a.png", Cut(data), len(data))) == "incomplete"
     assert [e for e in os.listdir(tmp_path / "media") if e != "index.json"] == []
     assert media.list() == []
+
+
+def test_a_fresh_part_file_survives_the_sweep_and_an_old_one_does_not(tmp_path):
+    first = Media(str(tmp_path))
+    put(first, "keep.png", PNG)
+    directory = tmp_path / "media"
+    fresh, old, edge = directory / "fresh.part", directory / "old.part", directory / "edge.part"
+    for path in (fresh, old, edge):
+        path.write_bytes(b"in flight")
+    os.utime(old, (time.time() - 601,) * 2)
+    os.utime(edge, (time.time() - 590,) * 2)
+    Media(str(tmp_path)).list()                       # a second store object loads the index and sweeps
+    assert fresh.exists() and edge.exists() and not old.exists()
+
+
+# --- WebP wrapped in VP8X: the bitstream decides what a decoder allocates ----------------------------------------
+
+def webp_codes(media, data):
+    return codes(media, "a.webp", data)
+
+
+def test_vp8x_wrapping_an_oversized_bitstream_is_rejected(media):
+    assert webp_codes(media, blobs.webp_vp8x(100, 100, inner=blobs.vp8l_chunk(16384, 16384))) in ("bad_image", "too_many_pixels")
+    big = blobs.webp_vp8x(5000, 5000, inner=blobs.vp8l_chunk(5000, 5000))
+    assert webp_codes(media, big) == "too_many_pixels"
+    big_canvas_ok = blobs.webp_vp8x(4096, 4096, inner=blobs.vp8l_chunk(100, 100))      # the canvas alone is over the cap
+    assert webp_codes(media, big_canvas_ok) == "too_many_pixels"
+    assert webp_codes(media, blobs.webp_vp8x(100, 100, inner=blobs.vp8_chunk(16383, 16383))) == "bad_image"
+
+
+def test_vp8x_with_a_bitstream_larger_than_the_canvas_is_bad_image(media):
+    for inner in (blobs.vp8l_chunk(101, 100), blobs.vp8l_chunk(100, 101), blobs.vp8_chunk(120, 50), blobs.vp8_chunk(50, 120)):
+        with pytest.raises(BlobError) as info:
+            put(media, "a.webp", blobs.webp_vp8x(100, 100, inner=inner))
+        assert info.value.code == "bad_image" and "larger than its canvas" in str(info.value)
+
+
+def test_vp8x_with_metadata_chunks_first_then_a_small_bitstream_is_accepted(media):
+    before = blobs.chunk(b"ICCP", b"i" * 301) + blobs.chunk(b"ALPH", b"a" * 40) + blobs.chunk(b"ZZZZ", b"unknown")
+    assert put(media, "a.webp", blobs.webp_vp8x(100, 100, inner=blobs.vp8l_chunk(100, 100), before=before, size=900))
+    assert put(media, "b.webp", blobs.webp_vp8x(100, 100, inner=blobs.vp8l_chunk(60, 40), before=before, size=900))
+    assert put(media, "c.webp", blobs.webp_vp8x(100, 100, inner=blobs.vp8_chunk(100, 100), before=before, size=900))
+
+
+def test_animated_webp_is_not_supported(media):
+    for data in (blobs.webp_vp8x(100, 100, flags=0x02),
+                 blobs.webp_vp8x(100, 100, before=blobs.chunk(b"ANIM", b"\0" * 6)),
+                 blobs.webp_vp8x(100, 100, inner=blobs.chunk(b"ANMF", b"\0" * 30) + blobs.vp8l_chunk(10, 10))):
+        with pytest.raises(BlobError) as info:
+            put(media, "a.webp", data)
+        assert info.value.code == "bad_image" and "animated WebP is not supported" in str(info.value)
+
+
+def test_vp8x_without_an_image_chunk_in_the_window_is_rejected(media):
+    assert webp_codes(media, blobs.webp_vp8x(100, 100, inner=b"", before=blobs.chunk(b"EXIF", b"e" * 50))) == "bad_image"
+    huge = b"ICCP" + struct.pack("<I", 0xFFFFFFF0)                      # a chunk size that runs far past the window
+    assert webp_codes(media, blobs.webp_vp8x(100, 100, inner=huge)) == "bad_image"
+    zero_size = blobs.webp_vp8x(100, 100, inner=b"JUNK" + b"\0\0\0\0" * 200, size=900)   # the walk always moves forward
+    assert webp_codes(media, zero_size) == "bad_image"
+    many = blobs.webp_vp8x(100, 100, inner=blobs.chunk(b"ICCP", b"i" * 300000) + blobs.vp8l_chunk(10, 10), size=300200)
+    assert webp_codes(media, many) == "bad_image"                       # the image chunk lies beyond 256 KiB
+
+
+def test_plain_webp_headers_are_unchanged(media):
+    assert put(media, "a.webp", blobs.webp_vp8(64, 48)) and put(media, "b.webp", blobs.webp_vp8l(64, 48))
+    assert webp_codes(media, blobs.webp_vp8(5000, 100)) == "too_many_pixels"

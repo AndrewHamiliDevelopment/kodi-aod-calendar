@@ -63,12 +63,15 @@ _MESSAGES = {
     "bad_name": "The name is empty",
     "too_small": "The file is too small to be valid",
     "bad_image": "The image header is invalid",
-    "too_many_pixels": "The image dimensions are too large (at most 4096 pixels per side)",
+    "too_many_pixels": "The image dimensions are too large (at most 4096 pixels per side and 16 million in total)",
     "bad_audio": "The audio header is invalid",
     "too_large": "The file is too large",
     "quota": "Storage quota exceeded",
     "incomplete": "The upload was interrupted or too slow",
 }
+
+
+_VALIDATOR_CODES = ("bad_image", "bad_audio", "too_many_pixels")
 
 
 def _invalid(message: str) -> HttpError:
@@ -88,6 +91,8 @@ def _blob_error(exc: ValueError) -> HttpError:
         return HttpError(404, "not_found", "Not found")
     if code == "builtin":
         return HttpError(409, "builtin", "The built-in sound cannot be changed")
+    if code in _VALIDATOR_CODES:   # the validators' messages are fixed strings, never client text
+        return HttpError(422, code, str(exc) or _MESSAGES[code])
     if code in _MESSAGES:
         return HttpError(422, code, _MESSAGES[code])
     log.warning("api: unexpected upload refusal %r", code)

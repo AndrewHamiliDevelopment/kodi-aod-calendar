@@ -622,7 +622,9 @@ def test_headers_alone_then_a_few_bytes_then_the_rest(rig):
 def test_header_validation_errors_are_422_with_their_codes(rig):
     big = rig.put("/api/media/big.png", blobs.png(20000, 20000), ctype="image/png")
     assert big.status == 422 and big.code() == "too_many_pixels"
-    assert rig.put("/api/media/a.png", blobs.png(4096, 4096), ctype="image/png").status == 201
+    assert rig.put("/api/media/a.png", blobs.png(4000, 4000), ctype="image/png").status == 201
+    assert rig.put("/api/media/a.png", blobs.png(4096, 4000), ctype="image/png").code() == "too_many_pixels"
+    assert rig.put("/api/media/a.png", blobs.png(0, 4), ctype="image/png").code() == "bad_image"
     assert rig.put("/api/media/a.png", blobs.png(4097, 10), ctype="image/png").code() == "too_many_pixels"
     bad = rig.put("/api/media/a.png", PNG[:4] + b"\0" * 96, ctype="image/png")
     assert bad.status == 422 and bad.code() == "bad_image"
@@ -632,6 +634,11 @@ def test_header_validation_errors_are_422_with_their_codes(rig):
     assert rig.put("/api/sounds/a.mp3", b"ID3").code() == "too_small"
     assert rig.put("/api/media/a.jpg", PNG, ctype="image/jpeg").code() == "bad_magic"
     assert len(rig.get("/api/media").json()) == 1
+    animated = rig.put("/api/media/a.webp", blobs.webp_vp8x(10, 10, flags=0x02), ctype="image/webp")
+    assert animated.status == 422 and animated.code() == "bad_image" and "animated WebP" in animated.message()
+    big_meta = b"\xff\xd8" + (b"\xff\xe1" + (0xFFFF).to_bytes(2, "big") + b"x" * 0xFFFD) * 5 + blobs.jpeg()[2:]
+    r = rig.put("/api/media/a.jpg", big_meta, ctype="image/jpeg")
+    assert r.status == 422 and r.code() == "bad_image" and "re-export without embedded metadata" in r.message()
     for r in (big, bad, tiny):
         assert str(rig.tmp).encode() not in r.body
 

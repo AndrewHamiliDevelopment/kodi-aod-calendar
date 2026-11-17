@@ -1,7 +1,8 @@
 """Custom alarm sounds on top of BlobStore, plus the bundled default (SPEC: custom sounds).
 
-Only .wav and .mp3 are accepted. The magic bytes are checked, then the header structure within the first 64 bytes: a
-WAV needs a `fmt ` chunk of at least 16 bytes (channels 1-8 and a sample rate of 1..192000; for PCM also 8/16/24/32 bits;
+Only .wav and .mp3 are accepted. The magic bytes are checked (first 12 bytes), then the header structure: a
+WAV needs a `fmt ` chunk of at least 16 bytes, found by walking the RIFF chunks within the first 64 KiB (broadcast and
+editor files put JUNK, bext or LIST chunks first; a `data` chunk before `fmt ` is refused) (channels 1-8 and a sample rate of 1..192000; for PCM also 8/16/24/32 bits;
 other format tags that Kodi can play are accepted), an MP3 an ID3v2 header of 10 bytes or a valid-looking MPEG frame
 header (not a reserved version or layer, bitrate index not 0xF, sample-rate index not 3). Files under 64 bytes are
 refused. Pure Python, no Kodi modules.
@@ -16,7 +17,7 @@ from resources.lib.blobstore import Blob, BlobError, BlobStore
 MAX_SOUND_BYTES = 20 * 1024 * 1024
 MAX_TOTAL_SOUND_BYTES = 100 * 1024 * 1024
 MIN_SOUND_BYTES = 64
-SOUND_HEAD_BYTES = 64
+SOUND_HEAD_BYTES = 64 * 1024     # how far the WAV chunk walk looks for `fmt ` (JUNK, bext and LIST chunks come first)
 
 DEFAULT_ID = "default"
 
@@ -34,10 +35,13 @@ def _bad(message: str) -> BlobError:
 
 
 def validate_wav(head: bytes) -> None:
-    """Walk the RIFF chunks inside `head` until the `fmt ` chunk; raise BlobError("bad_audio") when it is missing or odd."""
+    """Walk the RIFF chunks inside `head` (always forward, never past it) to the `fmt ` chunk; raise BlobError("bad_audio")
+    when it is missing, comes after `data` or looks odd."""
     pos = 12
     while pos + 8 <= len(head):
         chunk_id, size = head[pos:pos + 4], int.from_bytes(head[pos + 4:pos + 8], "little")
+        if chunk_id == b"data":
+            raise _bad("the WAV data chunk comes before fmt")
         if chunk_id == b"fmt ":
             if size < 16 or pos + 8 + 16 > len(head):
                 raise _bad("the WAV fmt chunk is too short")
