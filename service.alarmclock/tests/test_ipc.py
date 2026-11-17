@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 import xbmc
@@ -157,7 +158,8 @@ def test_properties_use_documented_names_and_formats(window):
     ipc.publish_snooze(T(2026, 11, 16, 6, 39, 10))
     ipc.publish_aod_open(True)
     assert json.loads(window["alarmclock.ringing"]) == {"alarm_id": "a1"}
-    assert json.loads(window["alarmclock.preview"]) == {"mode": "analog"}
+    stored = json.loads(window["alarmclock.preview"])
+    assert stored["aod"] == {"mode": "analog"} and set(stored) == {"aod", "expires_at"}
     assert window["alarmclock.snooze_until"] == "2026-11-16T06:39:10"
     assert window["alarmclock.aod_open"] == "true"
 
@@ -263,7 +265,8 @@ def test_parse_rejects_non_text_data(data):
 # --- preview property: size cap and tolerant parsing ---------------------------------------------
 
 def test_preview_read_ignores_oversize_text(window):
-    window[ipc.PROP_PREVIEW] = '{"mode": "%s"}' % ("x" * (ipc.MAX_PREVIEW_BYTES + 1))
+    window[ipc.PROP_PREVIEW] = '{"aod": {"mode": "%s"}, "expires_at": %r}' % (
+        "x" * (ipc.MAX_PREVIEW_BYTES + ipc.PREVIEW_ENVELOPE_BYTES + 1), time.time() + 60)
     assert ipc.read_preview() is None
 
 
@@ -277,3 +280,79 @@ def test_preview_publish_refuses_oversize(window):
     with pytest.raises(ValueError):
         ipc.publish_preview({"x": "y" * (ipc.MAX_PREVIEW_BYTES + 1)})
     assert ipc.PROP_PREVIEW not in window
+
+
+# --- preview time-to-live ---------------------------------------------------------------------------
+
+class Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_preview_is_stored_in_an_envelope_with_an_expiry(window):
+    clock = Clock()
+    ipc.publish_preview({"mode": "analog"}, now=clock)
+    assert json.loads(window[ipc.PROP_PREVIEW]) == {"aod": {"mode": "analog"},
+                                                    "expires_at": 1000.0 + ipc.PREVIEW_TTL_SECONDS}
+    assert ipc.PREVIEW_TTL_SECONDS == 120.0
+    assert ipc.read_preview(now=clock) == {"mode": "analog"}
+
+
+def test_preview_expires_with_an_injected_clock(window):
+    clock = Clock()
+    ipc.publish_preview({"mode": "analog"}, now=clock)
+    clock.t += ipc.PREVIEW_TTL_SECONDS - 0.5
+    assert ipc.read_preview(now=clock) == {"mode": "analog"}
+    clock.t += 0.5
+    assert ipc.read_preview(now=clock) is None
+    clock.t += 1000
+    assert ipc.read_preview(now=clock) is None
+
+
+def test_republishing_restarts_the_clock(window):
+    clock = Clock()
+    ipc.publish_preview({"mode": "analog"}, now=clock)
+    clock.t += 100
+    ipc.publish_preview({"mode": "calendar"}, now=clock)
+    clock.t += 100                                         # 200 s after the first publish, 100 after the second
+    assert ipc.read_preview(now=clock) == {"mode": "calendar"}
+
+
+def test_publishing_none_clears_at_once(window):
+    clock = Clock()
+    ipc.publish_preview({"mode": "analog"}, now=clock)
+    ipc.publish_preview(None, now=clock)
+    assert ipc.PROP_PREVIEW not in window and ipc.read_preview(now=clock) is None
+
+
+@pytest.mark.parametrize("raw", [
+    '{"mode": "analog"}',                                   # a plain pre-upgrade payload
+    '{"aod": {"mode": "analog"}}',                          # no expiry
+    '{"aod": {"mode": "analog"}, "expires_at": "9999999999"}',
+    '{"aod": {"mode": "analog"}, "expires_at": true}',
+    '{"aod": {"mode": "analog"}, "expires_at": null}',
+    '{"aod": {"mode": "analog"}, "expires_at": NaN}',
+    '{"aod": {"mode": "analog"}, "expires_at": Infinity}',
+    '{"aod": {"mode": "analog"}, "expires_at": 1050}',      # already past
+    '{"aod": {"mode": "analog"}, "expires_at": 99999}',     # further ahead than the TTL allows
+    '{"aod": ["x"], "expires_at": 1060}',                   # aod is not an object
+    '{"aod": null, "expires_at": 1060}',
+])
+def test_preview_without_a_valid_expiry_is_ignored(window, raw):
+    window[ipc.PROP_PREVIEW] = raw
+    assert ipc.read_preview(now=Clock(1060.0)) is None
+
+
+def test_a_valid_hand_made_envelope_is_read(window):
+    window[ipc.PROP_PREVIEW] = '{"aod": {"mode": "analog"}, "expires_at": 1100}'
+    assert ipc.read_preview(now=Clock(1060.0)) == {"mode": "analog"}
+
+
+def test_the_size_cap_applies_to_the_aod_section_not_the_envelope(window):
+    ipc.publish_preview({"x": "y" * (ipc.MAX_PREVIEW_BYTES - 200)})          # fits with the wrapper on top
+    assert ipc.read_preview() is not None
+    with pytest.raises(ValueError):
+        ipc.publish_preview({"x": "y" * ipc.MAX_PREVIEW_BYTES})

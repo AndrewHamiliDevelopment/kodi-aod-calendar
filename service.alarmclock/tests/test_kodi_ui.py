@@ -254,7 +254,7 @@ def test_preview_json_round_trips_through_the_real_property(monkeypatch):
     monkeypatch.setattr(xbmcgui, "Window", W)
     monkeypatch.setattr(xbmc, "executebuiltin", lambda *a, **k: None)
     KodiAodPort().preview({"mode": "analog"})
-    assert json.loads(store[ipc.PROP_PREVIEW]) == {"mode": "analog"}
+    assert json.loads(store[ipc.PROP_PREVIEW])["aod"] == {"mode": "analog"}
     assert ipc.read_preview() == {"mode": "analog"}
     KodiAodPort().preview(None)
     assert ipc.read_preview() is None

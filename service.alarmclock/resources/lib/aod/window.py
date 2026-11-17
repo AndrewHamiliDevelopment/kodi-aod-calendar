@@ -382,7 +382,14 @@ class AodWindow(xbmcgui.WindowXML):
             if self._stop.wait(TICK_SECONDS):
                 break
 
+    def _check_preview_expiry(self) -> None:
+        """A preview nobody refreshes lapses silently (no notification): reload in place to the saved config."""
+        controller = self._controller
+        if controller is not None and controller.preview_expired():
+            self.reload_view()
+
     def _tick_once(self):
+        self._safe("preview expiry", self._check_preview_expiry, None)
         try:
             self._apply(self._controller.tick())
         except Exception:

@@ -487,3 +487,57 @@ def test_a_manually_opened_window_stays_after_dismiss_and_resume():
     for ringing, playing in ((True, True), (False, False), (False, True)):
         p.ringing, p.playing = ringing, playing
         assert c.tick().close is False
+
+
+# --- preview expiry (Task 22a) -----------------------------------------------------------------------
+
+def counting_controller(ports, preview):
+    state = {"preview": preview, "reads": 0}
+
+    def read():
+        state["reads"] += 1
+        return state["preview"]
+
+    c = AodController(auto_opened=False, is_playing=ports.is_playing, read_ringing=ports.read_ringing,
+                      read_config=ports.read_config, now=ports.clock, read_preview=read)
+    return c, state
+
+
+def test_a_vanished_preview_is_reported_expired_until_a_reload_drops_it():
+    p = Ports()
+    c, state = counting_controller(p, {"mode": "analog"})
+    assert c.view()["mode"] == "analog" and not c.preview_expired()
+    state["preview"] = None                              # the published preview lapsed
+    assert c.preview_expired() is True
+    assert c.view()["mode"] == "analog"                  # nothing changes until the window reloads
+    c.reload()
+    assert c.view()["mode"] == "digital" and c.preview_expired() is False
+
+
+def test_a_refreshed_preview_is_not_expired():
+    p = Ports()
+    c, state = counting_controller(p, {"mode": "analog"})
+    state["preview"] = {"mode": "analog"}                # re-published with a later expiry
+    assert c.preview_expired() is False
+
+
+def test_no_preview_applied_means_no_read_when_checking_expiry():
+    p = Ports()
+    c, state = counting_controller(p, None)
+    reads = state["reads"]
+    assert c.preview_expired() is False and c.preview_expired() is False
+    assert state["reads"] == reads
+
+
+def test_expiry_check_without_a_reader_or_with_a_failing_one_is_false():
+    p = Ports()
+    plain = AodController(auto_opened=False, is_playing=p.is_playing, read_ringing=p.read_ringing,
+                          read_config=p.read_config, now=p.clock)
+    assert plain.preview_expired() is False
+    c, state = preview_controller(p, {"mode": "analog"})
+
+    def boom():
+        raise RuntimeError("gone")
+
+    c._read_preview = boom
+    assert c.preview_expired() is False

@@ -49,6 +49,7 @@ class AodController:
         self._read_config = read_config
         self._now = now
         self._read_preview = read_preview
+        self._preview_applied = False           # the last view was built with a non-empty preview laid over it
         self._base = self._fresh_config(None)   # the saved config; the preview is laid over it
         self._cfg = self._with_preview(self._base)
         self._last_minute: Optional[int] = None
@@ -67,6 +68,7 @@ class AodController:
 
     def _with_preview(self, base: dict) -> dict:
         """The saved config with the preview override laid over its aod section (never mutates `base`)."""
+        self._preview_applied = False
         if self._read_preview is None:
             return base
         try:
@@ -76,6 +78,7 @@ class AodController:
             return base
         if not isinstance(preview, dict) or not preview:
             return base
+        self._preview_applied = True
         aod = dict(base.get("aod")) if isinstance(base.get("aod"), dict) else {}
         for key, value in preview.items():
             if isinstance(value, dict) and isinstance(aod.get(key), dict):
@@ -91,6 +94,21 @@ class AodController:
     def current_offset(self) -> Tuple[int, int]:
         """The shift the window should be at now: the last offset returned by tick(), or (0, 0)."""
         return self._offset
+
+    def preview_expired(self) -> bool:
+        """True when a preview is on screen but the published one is gone (expired or cleared): reload to drop it.
+
+        Reads the preview only while one is applied, so an idle window costs nothing. A failing reader is not
+        expiry (the preview stays until a reload says otherwise).
+        """
+        if not self._preview_applied or self._read_preview is None:
+            return False
+        try:
+            preview = self._read_preview()
+        except Exception as exc:
+            log.warning("AOD preview read failed: %r", exc)
+            return False
+        return not isinstance(preview, dict) or not preview
 
     def reload(self) -> None:
         self._base = self._fresh_config(self._base)

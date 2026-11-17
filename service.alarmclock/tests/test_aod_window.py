@@ -1385,7 +1385,12 @@ def test_the_tick_thread_step_drives_the_ringing_ui(ringer):
 class Preview:
     def __init__(self, win, monkeypatch):
         self.value = None
-        monkeypatch.setattr(window.ipc, "read_preview", lambda: self.value)
+        self.reads = 0
+        monkeypatch.setattr(window.ipc, "read_preview", self._read)
+
+    def _read(self):
+        self.reads += 1
+        return self.value
 
 
 @pytest.fixture
@@ -1424,6 +1429,70 @@ def test_a_preview_dim_level_reaches_the_renderer_and_a_junk_preview_is_harmless
     preview.value = {"mode": 5, "common": "junk"}
     win.reload_view()
     assert win.props["mode"] in ("digital", "analog", "calendar", "custom")
+
+
+def test_an_expired_preview_reverts_to_the_saved_config_on_the_tick_without_closing(lwin, preview):
+    win = lwin
+    win.onInit()
+    idle(win)
+    preview.value = {"mode": "analog"}
+    run_notification(win, "Other.config_changed")
+    assert win.props["mode"] == "analog"
+    win._tick_once()
+    assert win.props["mode"] == "analog"                 # still published: stays
+    preview.value = None                                 # lapsed; no notification arrives
+    win._tick_once()
+    assert win.props["mode"] == "digital" and win._analog is None and win.dynamic
+    assert win._native_close == [] and len(FakeThread.started) == 1
+
+
+def test_a_refreshed_preview_keeps_showing_across_ticks(lwin, preview):
+    win = lwin
+    win.onInit()
+    idle(win)
+    preview.value = {"mode": "calendar"}
+    run_notification(win, "Other.config_changed")
+    for _ in range(3):
+        preview.value = {"mode": "calendar"}             # each refresh re-publishes with a later expiry
+        win._tick_once()
+        assert win.props["mode"] == "calendar"
+
+
+def test_the_tick_reads_the_preview_only_while_one_is_active(lwin, preview):
+    win = lwin
+    win.onInit()
+    idle(win)
+    preview.reads = 0
+    win._tick_once()
+    win._tick_once()
+    assert preview.reads == 0                            # no preview applied: no extra property read
+    preview.value = {"mode": "analog"}
+    run_notification(win, "Other.config_changed")
+    preview.reads = 0
+    win._tick_once()
+    win._tick_once()
+    assert preview.reads == 2                            # exactly one read per tick while previewing
+    preview.value = None
+    win._tick_once()
+    preview.reads = 0
+    win._tick_once()
+    assert preview.reads == 0                            # back to saved: idle again
+
+
+def test_a_failing_expiry_check_does_not_stop_the_tick(lwin, preview):
+    win = lwin
+    win.onInit()
+    idle(win)
+    preview.value = {"mode": "analog"}
+    run_notification(win, "Other.config_changed")
+
+    def boom():
+        raise RuntimeError("property gone")
+
+    win._controller.preview_expired = boom
+    win._tick_once()
+    win._tick_once()
+    assert win.props["mode"] == "analog" and win._native_close == []
 
 
 def run_notification(win, method, data=""):

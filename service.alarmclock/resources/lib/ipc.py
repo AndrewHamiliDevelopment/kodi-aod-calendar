@@ -7,8 +7,10 @@ call time (not import time) so tests can monkeypatch them.
 from __future__ import annotations
 
 import json
+import math
+import time
 from datetime import datetime
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import xbmc
 import xbmcgui
@@ -16,7 +18,9 @@ import xbmcgui
 ADDON_ID = "service.alarmclock"
 COMMANDS = ("snooze", "dismiss", "close_aod")
 MAX_NOTIFICATION_BYTES = 4096  # real payloads are tiny; anything bigger is dropped unparsed
-MAX_PREVIEW_BYTES = 65536      # a preview is an aod config section; bigger is refused on write, ignored on read
+MAX_PREVIEW_BYTES = 65536      # an aod config section in a preview; bigger is refused on write, ignored on read
+PREVIEW_ENVELOPE_BYTES = 128   # room for the {"aod": ..., "expires_at": ...} wrapper around that section
+PREVIEW_TTL_SECONDS = 120.0    # a preview lapses this long after its last publish; the web client refreshes it
 
 PROP_RINGING = "alarmclock.ringing"
 PROP_PREVIEW = "alarmclock.preview"
@@ -91,14 +95,11 @@ def _window():
     return xbmcgui.Window(_HOME_WINDOW)
 
 
-def _publish_json(name: str, value: Optional[dict], max_bytes: Optional[int] = None) -> None:
+def _publish_json(name: str, value: Optional[dict]) -> None:
     if value is None:
         _window().clearProperty(name)
         return
-    text = json.dumps(value)
-    if max_bytes is not None and len(text) > max_bytes:
-        raise ValueError("%s is too large (%d > %d bytes)" % (name, len(text), max_bytes))
-    _window().setProperty(name, text)
+    _window().setProperty(name, json.dumps(value))
 
 
 def _read_json(name: str, max_bytes: Optional[int] = None) -> Optional[dict]:
@@ -120,14 +121,38 @@ def read_ringing() -> Optional[dict]:
     return _read_json(PROP_RINGING)
 
 
-def publish_preview(aod_cfg: Optional[dict]) -> None:
-    """Publish an aod config override (None clears it); raises ValueError when it is oversize."""
-    _publish_json(PROP_PREVIEW, aod_cfg, MAX_PREVIEW_BYTES)
+def publish_preview(aod_cfg: Optional[dict], now: Callable[[], float] = time.time) -> None:
+    """Publish an aod config override that lapses PREVIEW_TTL_SECONDS from now (None clears it at once).
+
+    Stored as {"aod": {...}, "expires_at": <epoch seconds>}; publishing again restarts the clock.
+    Raises ValueError when the aod section is oversize.
+    """
+    if aod_cfg is None:
+        _window().clearProperty(PROP_PREVIEW)
+        return
+    if len(json.dumps(aod_cfg)) > MAX_PREVIEW_BYTES:
+        raise ValueError("%s is too large (over %d bytes)" % (PROP_PREVIEW, MAX_PREVIEW_BYTES))
+    _window().setProperty(PROP_PREVIEW, json.dumps({"aod": aod_cfg, "expires_at": now() + PREVIEW_TTL_SECONDS}))
 
 
-def read_preview() -> Optional[dict]:
-    """The preview override, or None when absent, oversize, not JSON or not an object."""
-    return _read_json(PROP_PREVIEW, MAX_PREVIEW_BYTES)
+def read_preview(now: Callable[[], float] = time.time) -> Optional[dict]:
+    """The aod override while it is unexpired; None when absent, expired, oversize, malformed or not an envelope.
+
+    A payload without a valid `expires_at` (for example a plain dict left by an older version) is ignored, as is
+    one that claims to expire further ahead than the TTL (a clock that jumped), so a stale preview cannot stick.
+    """
+    value = _read_json(PROP_PREVIEW, MAX_PREVIEW_BYTES + PREVIEW_ENVELOPE_BYTES)
+    if value is None:
+        return None
+    aod, expires_at = value.get("aod"), value.get("expires_at")
+    if not isinstance(aod, dict) or isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+        return None
+    if not math.isfinite(expires_at):
+        return None
+    remaining = expires_at - now()
+    if remaining <= 0 or remaining > PREVIEW_TTL_SECONDS:
+        return None
+    return aod
 
 
 def publish_snooze(until: Optional[datetime]) -> None:
