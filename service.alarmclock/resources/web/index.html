@@ -3,10 +3,49 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Alarm Clock</title>
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/app.js"></script>
 </head>
 <body>
-<h1>Alarm Clock</h1>
-<p>Alarm Clock web UI: coming soon. The REST API is available at /api/ (login required).</p>
+<div id="app">
+  <noscript><p class="notice">The alarm clock page needs JavaScript.</p></noscript>
+
+  <section id="login-screen" class="wrap login" hidden>
+    <h1>Alarm Clock</h1>
+    <form id="login-form" class="login-form">
+      <input class="visually-hidden" type="text" name="username" value="alarmclock" autocomplete="username" tabindex="-1" aria-hidden="true">
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <p class="hint">The password is in the add-on settings on the Kodi device.</p>
+      </div>
+      <p id="login-error" class="notice" role="alert" hidden></p>
+      <button id="login-submit" class="btn btn-primary" type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <div id="main-screen" hidden>
+    <header class="topbar">
+      <div class="wrap">
+        <div id="status" class="status" aria-live="polite"></div>
+        <nav id="tabs" class="tabs" role="tablist" aria-label="Sections"></nav>
+      </div>
+    </header>
+    <main id="panel" class="wrap panel-area" role="tabpanel" tabindex="-1"></main>
+  </div>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+  <dialog id="confirm" class="dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <h2 id="confirm-title">Are you sure?</h2>
+    <p id="confirm-message"></p>
+    <div class="dialog-actions">
+      <button id="confirm-no" class="btn" type="button">Cancel</button>
+      <button id="confirm-yes" class="btn btn-primary" type="button">OK</button>
+    </div>
+  </dialog>
+</div>
 </body>
 </html>

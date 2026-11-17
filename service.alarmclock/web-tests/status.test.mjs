@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { formatFireAt, summarize } from '../resources/web/js/status.js';
+
+const NOW = new Date(2026, 10, 16, 5, 0, 0);   // Monday 16 November 2026, 05:00 local
+
+test('formatFireAt reads a naive local ISO string without timezone maths', () => {
+  assert.equal(formatFireAt('2026-11-16T06:30:00', NOW), 'today 06:30');
+  assert.equal(formatFireAt('2026-11-17T06:30:00', NOW), 'tomorrow 06:30');
+  assert.equal(formatFireAt('2026-11-20T07:05:00', NOW), 'Fri 07:05');
+  assert.equal(formatFireAt('2026-12-25T07:05:00', NOW), 'Fri 25 Dec 07:05');
+  assert.equal(formatFireAt('garbage', NOW), '');
+});
+
+const alarms = [{ id: 'a1', label: 'Weekday wake-up' }, { id: 'a2', label: '<b>x</b>' }];
+const base = (extra) => ({ config: { alarms }, next_alarm: null, ringing: { state: 'idle', alarm_id: null, next_fire: null }, config_error: null, using_last_good: false, ...extra });
+
+test('summarize: no alarm, idle', () => {
+  const s = summarize(base(), NOW);
+  assert.equal(s.nextText, 'No upcoming alarm');
+  assert.equal(s.mode, 'idle');
+  assert.equal(s.banner, null);
+});
+
+test('summarize: next alarm with its label', () => {
+  const s = summarize(base({ next_alarm: { id: 'a1', fire_at: '2026-11-16T06:30:00' } }), NOW);
+  assert.equal(s.nextText, 'Next: Weekday wake-up, today 06:30');
+});
+
+test('summarize: ringing shows the label and offers snooze and dismiss', () => {
+  const s = summarize(base({ ringing: { state: 'ringing', alarm_id: 'a2', next_fire: null } }), NOW);
+  assert.equal(s.mode, 'ringing');
+  assert.equal(s.ringingText, 'Ringing: <b>x</b>');           // plain text, rendered with textContent later
+});
+
+test('summarize: snoozed shows the time from ringing.next_fire', () => {
+  const s = summarize(base({ ringing: { state: 'snoozed', alarm_id: 'a1', next_fire: '2026-11-16T06:39:00' } }), NOW);
+  assert.equal(s.mode, 'snoozed');
+  assert.equal(s.ringingText, 'Snoozed until 06:39');
+});
+
+test('summarize: config problems say which copy is running', () => {
+  const lastGood = summarize(base({ config_error: 'alarms[0].time: bad', using_last_good: true }), NOW);
+  assert.match(lastGood.banner, /last good/i);
+  assert.match(lastGood.banner, /alarms\[0\]\.time: bad/);
+  const defaults = summarize(base({ config_error: 'broken', using_last_good: false }), NOW);
+  assert.match(defaults.banner, /defaults/i);
+});
+
+test('summarize survives a malformed state', () => {
+  for (const bad of [null, {}, { ringing: null }, { next_alarm: { id: 'zz', fire_at: 5 } }]) {
+    const s = summarize(bad, NOW);
+    assert.equal(typeof s.nextText, 'string');
+    assert.equal(s.mode, 'idle');
+  }
+});

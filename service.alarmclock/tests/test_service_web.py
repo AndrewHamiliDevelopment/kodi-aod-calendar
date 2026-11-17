@@ -416,7 +416,7 @@ def test_lan_ip_guesses_cheaply_and_never_raises(monkeypatch):
 
 # ---------------------------------------------------------------- over real HTTP
 
-def test_started_server_serves_the_api_the_placeholder_page_and_uploads(tmp_path, started):
+def test_started_server_serves_the_api_the_web_page_and_uploads(tmp_path, started):
     svc, clock = make_svc(tmp_path)
     server = service.start_web(svc, FakeSettings(web_ui_port=free_port()), Notes())
     started.append(server)
@@ -431,7 +431,7 @@ def test_started_server_serves_the_api_the_placeholder_page_and_uploads(tmp_path
     assert len(svc.sounds.list()) == 2                       # the default plus the upload, in the one shared store
 
     status, body = http_call(port, "GET", "/", token=None)
-    assert status == 200 and b"Alarm Clock web UI" in body and b"/api/" in body
+    assert status == 200 and b"<title>Alarm Clock</title>" in body and b"js/app.js" in body
 
     assert http_call(port, "GET", "/api/state", token=None)[0] == 401
     assert http_call(port, "GET", "/api/state", token="wrong")[0] == 401
@@ -847,13 +847,14 @@ def test_kodi_settings_getters_never_raise_when_the_addon_fails(monkeypatch):
     assert s.get_bool("k", True) is True and s.get_int("k", 3) == 3 and s.get_str("k", "d") == "d"
 
 
-# ---------------------------------------------------------------- the placeholder page
+# ---------------------------------------------------------------- the web page
 
-def test_placeholder_page_is_self_contained_html5():
+def test_index_page_is_self_contained_html5():
+    """No inline script, no external resources (the full CSP scan is in test_web_assets.py)."""
     text = open(os.path.join(service.WEB_ROOT, "index.html"), encoding="utf-8").read()
     assert text.lstrip().lower().startswith("<!doctype html>")
-    assert "<script" not in text.lower() and "http://" not in text and "https://" not in text
-    assert "coming soon" in text and "/api/" in text
+    assert "http://" not in text and "https://" not in text
+    assert "<script>" not in text.lower()
 
 
 # ---------------------------------------------------------------- review round 1

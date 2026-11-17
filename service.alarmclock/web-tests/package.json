@@ -1,0 +1,6 @@
+{
+  "name": "alarmclock-web-tests",
+  "private": true,
+  "type": "module",
+  "main": "run-all.mjs"
+}
