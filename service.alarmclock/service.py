@@ -151,8 +151,14 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
         ringing_opener = RingingOpener(
             read_ringing=ipc.read_ringing, window_open=ipc.is_aod_open,
             open_window=lambda: ipc.open_aod(auto=True), now=now)
+    media = Media(data_dir)
+    for blobs in (sounds.list, media.list):  # first index load: removes leftover temp files and orphans
+        try:
+            blobs()
+        except Exception:
+            log.error("cannot load an upload store at start: %s", traceback.format_exc())
     services = Services(store=store, sounds=sounds, engine=engine, playback=playback, ui=ui,
-                        auto_opener=auto_opener, ringing_opener=ringing_opener, media=Media(data_dir))
+                        auto_opener=auto_opener, ringing_opener=ringing_opener, media=media)
     if store.last_error is not None:  # the file was already invalid at startup
         services.notified_error = store.last_error
         services._notify("config.json is invalid: using the last saved copy" if store.using_last_good

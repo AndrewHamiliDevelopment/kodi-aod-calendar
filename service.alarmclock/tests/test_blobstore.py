@@ -456,3 +456,69 @@ def test_concurrent_saves_cannot_both_exceed_quota(d):
     assert sorted(results) == ["ok", "quota"]
     assert len(s.list()) == 1
     assert not [n for n in os.listdir(d) if n.endswith(".part")]
+
+
+# --- short reads (a socket-backed stream returns what one receive gave) ---------------------------------------
+
+class TrickleStream(io.RawIOBase):
+    """Hands out at most `step` bytes per read, like BodyReader over a slow TCP connection."""
+
+    def __init__(self, data, step=1):
+        self._data, self._pos, self._step = data, 0, step
+        self.sizes = []
+
+    def readable(self):
+        return True
+
+    def read(self, n=-1):
+        self.sizes.append(n)
+        chunk = self._data[self._pos:self._pos + min(n, self._step)]
+        self._pos += len(chunk)
+        return chunk
+
+
+@pytest.mark.parametrize("step", [1, 2, 5, 15, 16, 17, 100])
+def test_short_reads_do_not_fail_the_magic_check_or_corrupt_the_file(s, step):
+    data = WAV + bytes(range(200))
+    b = s.save("a.wav", TrickleStream(data, step), len(data))
+    with open(s.path(b.id), "rb") as fh:
+        assert fh.read() == data
+    assert b.size == len(data)
+
+
+def test_short_reads_with_a_validator_window(d):
+    seen = []
+
+    def validator(head):
+        seen.append(bytes(head))
+
+    store = BlobStore(d, KINDS, 1000, 5000, validators={".wav": validator}, head_bytes=64)
+    data = WAV + bytes(range(100))
+    store.save("a.wav", TrickleStream(data, 3), len(data))
+    assert seen == [data[:64]]                                     # the validator sees the complete window, once
+
+
+def test_a_head_cut_short_by_the_end_of_the_stream_is_incomplete_not_bad_magic(s):
+    assert code_of(lambda: s.save("a.wav", TrickleStream(WAV[:5], 1), len(WAV))) == "incomplete"
+    assert code_of(lambda: s.save("a.wav", TrickleStream(b"", 1), len(WAV))) == "incomplete"
+    assert [e for e in os.listdir(s._dir) if e != "index.json"] == []
+
+
+def test_a_validator_window_cut_short_is_incomplete(d):
+    store = BlobStore(d, KINDS, 1000, 5000, validators={".wav": lambda head: None}, head_bytes=64)
+    assert code_of(lambda: store.save("a.wav", TrickleStream(WAV[:30], 4), len(WAV) + 100)) == "incomplete"
+
+
+def test_a_validator_refusal_commits_nothing(d):
+    def refuse(head):
+        raise BlobError("bad_audio", "no")
+
+    store = BlobStore(d, KINDS, 1000, 5000, validators={".wav": refuse}, head_bytes=64)
+    assert code_of(lambda: store.save("a.wav", io.BytesIO(WAV + b"\0" * 100), len(WAV) + 100)) == "bad_audio"
+    assert [e for e in os.listdir(d) if e != "index.json"] == [] and store.list() == []
+
+
+def test_min_file_bytes(d):
+    store = BlobStore(d, KINDS, 1000, 5000, min_file_bytes=64)
+    assert code_of(lambda: store.save("a.wav", io.BytesIO(WAV[:40]), 40)) == "too_small"
+    assert store.save("a.wav", io.BytesIO(WAV + b"\0" * 30), len(WAV) + 30)

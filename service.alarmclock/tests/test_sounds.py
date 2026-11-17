@@ -5,12 +5,11 @@ import os
 
 import pytest
 
+from tests import blobs
 from resources.lib.blobstore import BlobError
 from resources.lib.sounds import MAX_SOUND_BYTES, MAX_TOTAL_SOUND_BYTES, Sounds
 
-WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 40
-MP3_ID3 = b"ID3\x04\x00" + b"\0" * 40
-MP3_SYNC = b"\xff\xfb\x90\x00" + b"\0" * 40
+WAV, MP3_ID3, MP3_SYNC = blobs.wav(), blobs.mp3_id3(), blobs.mp3_sync()
 
 
 class ExplodingStream:
@@ -164,3 +163,76 @@ def test_resolve_custom_when_file_vanished_from_disk(sounds, bundled):
 ])
 def test_resolve_malformed_input_gives_default(sounds, bundled, bad):
     assert sounds.resolve(bad) == bundled
+
+
+# --- header validation -------------------------------------------------------------------------------------
+
+def codes(sounds, name, data):
+    return code_of(lambda: put(sounds, name, data))
+
+
+@pytest.mark.parametrize("data", [blobs.wav(), blobs.wav(tag=1, channels=8, rate=192000, bits=32),
+                                  blobs.wav(tag=1, channels=2, rate=44100, bits=8), blobs.wav(tag=1, bits=24),
+                                  blobs.wav(tag=0x55, bits=0), blobs.wav(tag=2, bits=4),                 # compressed tags
+                                  blobs.wav(tag=3, bits=32),
+                                  blobs.wav(before=b"LIST" + (4).to_bytes(4, "little") + b"abcd")])        # fmt after a chunk
+def test_valid_wav_headers_are_accepted(sounds, data):
+    assert put(sounds, "a.wav", data)["size"] == len(data)
+
+
+@pytest.mark.parametrize("data", [blobs.wav(channels=0), blobs.wav(channels=9), blobs.wav(rate=0), blobs.wav(rate=192001),
+                                  blobs.wav(tag=1, bits=12), blobs.wav(tag=1, bits=0)])
+def test_implausible_wav_formats_are_bad_audio(sounds, data):
+    assert codes(sounds, "a.wav", data) == "bad_audio"
+
+
+def test_wav_without_a_usable_fmt_chunk_is_bad_audio(sounds):
+    good = blobs.wav()
+    assert codes(sounds, "a.wav", good[:12] + b"data" + good[16:]) == "bad_audio"               # no fmt chunk
+    short = good[:16] + (15).to_bytes(4, "little") + good[20:]                                     # fmt shorter than 16
+    assert codes(sounds, "a.wav", short) == "bad_audio"
+    far = good[:12] + b"LIST" + (1000).to_bytes(4, "little") + good[20:]                           # fmt beyond the head
+    assert codes(sounds, "a.wav", far) == "bad_audio"
+    assert codes(sounds, "a.wav", b"RIFF\x24\x00\x00\x00WAVE" + b"\xff" * 92) == "bad_audio"
+
+
+def test_the_old_magic_only_files_are_refused(sounds):
+    assert codes(sounds, "a.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ") == "too_small"
+    assert codes(sounds, "a.wav", b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 80) == "bad_audio"      # fmt size 0
+    assert codes(sounds, "a.mp3", b"ID3") == "too_small"
+    assert codes(sounds, "a.mp3", b"\xff\xfb\x90\x00") == "too_small"
+    assert codes(sounds, "a.mp3", b"\xff\xfb") == "too_small"
+
+
+@pytest.mark.parametrize("head", [b"\xff\xfb\x90\x00", b"\xff\xfa\x90\x00", b"\xff\xf3\x90\x00", b"\xff\xe3\x10\x00",
+                                  b"\xff\xfb\xe0\x00", b"\xff\xf5\x90\x00"])
+def test_valid_mp3_frame_headers(sounds, head):
+    assert put(sounds, "a.mp3", blobs.pad(head))["size"] == 100
+
+
+@pytest.mark.parametrize("head", [b"\xff\xeb\x90\x00",       # version 01 (reserved)
+                                  b"\xff\xf9\x90\x00",       # layer 00 (reserved)
+                                  b"\xff\xfb\xf0\x00",       # bitrate index 15
+                                  b"\xff\xfb\x9c\x00",       # sample-rate index 3
+                                  b"\xff\xe0\x00\x00"])      # nothing set
+def test_invalid_mp3_frame_headers_are_bad_audio(sounds, head):
+    assert codes(sounds, "a.mp3", blobs.pad(head)) == "bad_audio"
+
+
+def test_mp3_with_an_id3_header_and_the_two_forms(sounds):
+    assert put(sounds, "a.mp3", blobs.mp3_id3())["size"] == 100
+    assert put(sounds, "b.mp3", blobs.mp3_sync())["size"] == 100
+
+
+def test_the_bundled_default_sound_passes_its_own_validator():
+    from pathlib import Path
+    from resources.lib.sounds import validate_wav
+    import resources.lib.sounds as sounds_module
+    path = Path(sounds_module.__file__).resolve().parents[2] / "resources" / "sounds" / "default_alarm.wav"
+    validate_wav(path.read_bytes()[:64])
+
+
+def test_sound_validation_leaves_nothing_behind(sounds, data_dir):
+    codes(sounds, "a.wav", blobs.wav(channels=0))
+    codes(sounds, "a.mp3", b"ID3")
+    assert [e for e in os.listdir(os.path.join(data_dir, "sounds")) if e != "index.json"] == []

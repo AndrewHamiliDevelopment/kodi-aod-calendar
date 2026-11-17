@@ -13,11 +13,12 @@ import xbmcaddon
 import xbmcvfs
 
 import service
+from tests import blobs
 from resources.lib import config
 from tests.fakes import FakeKodi
 from tests.helpers import T, make_alarm, make_cfg
 
-WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 40
+WAV = blobs.wav()
 EVERY_DAY = [1, 2, 3, 4, 5, 6, 7]
 
 

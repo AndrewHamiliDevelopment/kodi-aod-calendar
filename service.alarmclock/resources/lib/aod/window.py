@@ -310,8 +310,12 @@ class AodWindow(xbmcgui.WindowXML):
         """Create the renderer if needed, hand it the layers of the view, and draw once; never raises."""
         try:
             if self._layers is None:
-                self._layers = LayerRenderer(self, make_resolver(self._addon_path, check_exists=True,
-                                                                 stored=self._stored_media_path()))
+                stored = None
+                try:                             # a media failure drops the uploaded images only, never the clock
+                    stored = self._stored_media_path()
+                except Exception:
+                    log.error("AOD media store unavailable, uploaded images are skipped: %s", traceback.format_exc())
+                self._layers = LayerRenderer(self, make_resolver(self._addon_path, check_exists=True, stored=stored))
                 self._layers.set_offset(*self._controller.current_offset())
                 self._layers.set_suspended(self._ringing)    # born suspended when an alarm is ringing
             layers, error = select_layers(view["mode"], view["digital"], view["custom"],

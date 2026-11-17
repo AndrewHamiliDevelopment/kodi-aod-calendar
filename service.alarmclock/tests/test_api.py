@@ -21,6 +21,7 @@ from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine
 from resources.lib.playback import Playback
 from resources.lib.server import ApiServer, Router
+from tests import blobs
 from tests.fakes import FakeKodi
 from tests.helpers import T, make_alarm, make_cfg
 
@@ -680,8 +681,8 @@ BODIES = {
 }
 # Upload routes take a raw body: (bytes, Content-Type, status on a fresh rig).
 RAW = {
-    ("PUT", "/api/sounds/{filename}"): (b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 40, "audio/wav", 201),
-    ("PUT", "/api/media/{filename}"): (b"\x89PNG\r\n\x1a\n" + b"\0" * 40, "image/png", 201),
+    ("PUT", "/api/sounds/{filename}"): (blobs.wav(), "audio/wav", 201),
+    ("PUT", "/api/media/{filename}"): (blobs.png(), "image/png", 201),
 }
 NO_BODY = {
     ("GET", "/api/state"): 200,
@@ -734,9 +735,30 @@ def exercise_all_routes(rig):
         assert r.status == expected, (method, pattern, r.status, r.text)
 
 
+# The upload routes that only do real work on an existing file: exercised on their SUCCESS path with a real upload.
+# Every key must be a registered route (checked below), so a rename or removal fails closed.
+SUCCESS_PATHS = {
+    ("PATCH", "/api/sounds/{id}"): 200, ("GET", "/api/sounds/{id}/file"): 200, ("DELETE", "/api/sounds/{id}"): 204,
+    ("GET", "/api/media/{id}"): 200, ("DELETE", "/api/media/{id}"): 204,
+}
+
+
+def exercise_upload_success_paths(rig):
+    assert set(SUCCESS_PATHS) <= route_keys(rig)
+    sound = rig.request("PUT", "/api/sounds/mine.wav", raw=blobs.wav(), headers={"Content-Type": "audio/wav"})
+    image = rig.request("PUT", "/api/media/mine.png", raw=blobs.png(), headers={"Content-Type": "image/png"})
+    assert (sound.status, image.status) == (201, 201)
+    ids = {"/api/sounds": sound.json()["id"], "/api/media": image.json()["id"]}
+    for (method, pattern), expected in sorted(SUCCESS_PATHS.items(), key=lambda kv: kv[0][0] == "DELETE"):
+        path = pattern.replace("{id}", ids["/api/sounds" if pattern.startswith("/api/sounds") else "/api/media"])
+        r = rig.request(method, path, body={"name": "renamed"} if method == "PATCH" else None)
+        assert r.status == expected, (method, pattern, r.status, r.text)
+
+
 def test_every_non_test_route_makes_zero_player_calls(rig):
     test_every_route_is_listed(rig)
     exercise_all_routes(rig)
+    exercise_upload_success_paths(rig)
     assert rig.kodi.mutating_calls == []
     assert [c for c in rig.kodi.calls if c[0] != "Player.GetActivePlayers"] == []
 
@@ -745,6 +767,7 @@ def test_zero_player_calls_with_media_playing(rig):
     rig.kodi.start_playing(VIDEO)
     rig.get("/api/state")
     exercise_all_routes(rig)
+    exercise_upload_success_paths(rig)
     assert rig.kodi.mutating_calls == []
 
 

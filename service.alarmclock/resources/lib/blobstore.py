@@ -69,14 +69,37 @@ def _ext_of(name: str) -> str:
     return name[dot:].lower() if dot >= 0 else ""
 
 
+def _read_exact(stream: BinaryIO, count: int) -> bytes:
+    """Read `count` bytes, looping over short reads (a socket-backed stream returns what one receive gave). Fewer
+    bytes come back only at end of stream. OSError propagates."""
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = stream.read(count - len(buf))
+        if not chunk:
+            break
+        buf += chunk
+    return bytes(buf)
+
+
 def _valid_id(blob_id: Any) -> bool:
     return isinstance(blob_id, str) and _ID_RE.match(blob_id) is not None
 
 
 class BlobStore:
+    """`kinds` maps an allowed extension to a cheap magic check over the first HEAD_BYTES bytes. Optional, all
+    backward compatible: `validators` maps an extension to a structural check of the first `head_bytes` bytes (it raises
+    `BlobError` with its own code, e.g. a malformed or oversized image); `min_file_bytes` refuses tiny files
+    (`too_small`)."""
+
     def __init__(self, directory: str, kinds: Dict[str, Callable[[bytes], bool]],
-                 max_file_bytes: int, max_total_bytes: int) -> None:
+                 max_file_bytes: int, max_total_bytes: int,
+                 validators: Optional[Dict[str, Callable[[bytes], None]]] = None,
+                 head_bytes: int = HEAD_BYTES, min_file_bytes: int = 1) -> None:
         self._dir = directory
+        self._validators = dict(validators or {})
+        self._head_bytes = max(int(head_bytes), HEAD_BYTES)
+        self._min_file = max(int(min_file_bytes), 1)
+        self._trusted = False  # the loaded index was read successfully (or there was none yet)
         self._kinds = dict(kinds)
         self._max_file = max_file_bytes
         self._max_total = max_total_bytes
@@ -94,31 +117,78 @@ class BlobStore:
     def _entries(self) -> List[Blob]:
         if self._blobs is None:
             os.makedirs(self._dir, exist_ok=True)
-            self._blobs = self._load_index()
+            blobs, self._trusted = self._read_index(quiet=False)
+            self._blobs = blobs
+            self._sweep(blobs)
         return self._blobs
 
     def _load_index(self) -> List[Blob]:
+        return self._read_index(quiet=False)[0]
+
+    def _read_index(self, quiet: bool) -> "tuple":
+        """(blobs, trusted). `trusted` is False when the index exists but could not be read as a blob index."""
         path = self._index_path()
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
         except FileNotFoundError:
-            return []
+            return [], True
         except (OSError, ValueError) as exc:
-            log.warning("blob index %s unreadable (%s); starting empty", path, exc)
-            return []
+            if not quiet:
+                log.warning("blob index %s unreadable (%s); starting empty", path, exc)
+            return [], False
         items = raw.get("blobs") if isinstance(raw, dict) else None
         if not isinstance(items, list):
-            log.warning("blob index %s has the wrong shape; starting empty", path)
-            return []
+            if not quiet:
+                log.warning("blob index %s has the wrong shape; starting empty", path)
+            return [], False
         blobs = []  # type: List[Blob]
         for item in items:
             blob = self._parse_entry(item)
             if blob is None:
-                log.warning("dropping malformed blob index entry %r", item)
+                if not quiet:
+                    log.warning("dropping malformed blob index entry %r", item)
             else:
                 blobs.append(blob)
-        return blobs
+        return blobs, True
+
+    def _sweep(self, blobs: List[Blob]) -> None:
+        """Once per store object, when it first loads its index: remove leftover `.part` files and files of an allowed
+        type that the index does not list (a crash between the rename and the index write). Orphans are only removed
+        when the index was readable, so a damaged index can never cost the user their files. Only the owner of the
+        store (the service) loads it this way; the AOD process reads through `indexed_path` and never sweeps."""
+        known = {b.id + b.ext for b in blobs}
+        removed = 0
+        try:
+            names = os.listdir(self._dir)
+        except OSError:
+            return
+        for name in names:
+            path = os.path.join(self._dir, name)
+            stale = name.endswith(".part") or (self._trusted and name not in known and name != INDEX_NAME
+                                               and _ext_of(name) in self._kinds)
+            if not stale or os.path.isdir(path) and not os.path.islink(path):
+                continue
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError:
+                pass
+        if removed:
+            log.info("blob store %s: removed %d leftover file(s)", os.path.basename(self._dir), removed)
+
+    def indexed_path(self, blob_id: Any) -> Optional[str]:
+        """The file of a blob that is listed in the index on disk right now (read fresh: no cache, no sweep, safe to
+        call from another process), or None. A symlink or a missing file is None."""
+        if not _valid_id(blob_id):
+            return None
+        for blob in self._read_index(quiet=True)[0]:
+            if blob.id == blob_id:
+                path = self._file_path(blob)
+                if os.path.isfile(path) and not os.path.islink(path):
+                    return path
+                return None
+        return None
 
     def _parse_entry(self, item: Any) -> Optional[Blob]:
         if not isinstance(item, dict):
@@ -187,6 +257,8 @@ class BlobStore:
             raise BlobError("bad_extension", "unsupported file type %r" % ext)
         if isinstance(length, bool) or not isinstance(length, int) or length < 1:
             raise BlobError("bad_length", "a positive Content-Length is required")
+        if length < self._min_file:
+            raise BlobError("too_small", "file is smaller than %d bytes" % self._min_file)
         if length > self._max_file:
             raise BlobError("too_large", "file exceeds %d bytes" % self._max_file)
         with self._lock:
@@ -194,14 +266,25 @@ class BlobStore:
                 raise BlobError("quota", "storage quota of %d bytes exceeded" % self._max_total)
             os.makedirs(self._dir, exist_ok=True)
 
+        # The head is read in a loop (a short read is normal on a socket) and only then judged: first the cheap magic
+        # check on the first HEAD_BYTES, then the rest of the validation window and the structural check.
         try:
-            head = stream.read(min(HEAD_BYTES, length))
+            head = _read_exact(stream, min(HEAD_BYTES, length))
+            if len(head) < min(HEAD_BYTES, length):
+                raise BlobError("incomplete", "upload ended early")
+            if not check(head):
+                raise BlobError("bad_magic", "file content does not match its extension")
+            validate = self._validators.get(ext)
+            if validate is not None:
+                wanted = min(self._head_bytes, length)
+                if wanted > len(head):
+                    more = _read_exact(stream, wanted - len(head))
+                    if len(more) < wanted - len(head):
+                        raise BlobError("incomplete", "upload ended early")
+                    head += more
+                validate(head)
         except OSError:
             raise BlobError("incomplete", "upload was interrupted")
-        if not check(head):
-            raise BlobError("bad_magic", "file content does not match its extension")
-        if len(head) < min(HEAD_BYTES, length):
-            raise BlobError("incomplete", "upload ended early")
 
         blob_id = uuid.uuid4().hex
         fd, tmp = tempfile.mkstemp(dir=self._dir, suffix=".part")

@@ -369,5 +369,14 @@ def test_build_provides_the_media_store_for_the_web_server(tmp_path):
     from resources.lib.media import Media
     services = service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi())
     assert isinstance(services.media, Media)
-    assert services.media.path_for("a" * 32) is None       # no server is started and nothing is created by build
-    assert not (tmp_path / "media").exists()
+    assert services.media.path_for("a" * 32) is None       # no server is started by build
+
+
+def test_build_sweeps_leftover_upload_files(tmp_path):
+    (tmp_path / "media").mkdir()
+    (tmp_path / "sounds").mkdir()
+    (tmp_path / "media" / "x.part").write_bytes(b"1")
+    (tmp_path / "media" / ("a" * 32 + ".png")).write_bytes(b"2")     # an orphan: no index entry
+    (tmp_path / "sounds" / ("b" * 32 + ".wav")).write_bytes(b"3")
+    service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi())
+    assert os.listdir(tmp_path / "media") == [] and os.listdir(tmp_path / "sounds") == []

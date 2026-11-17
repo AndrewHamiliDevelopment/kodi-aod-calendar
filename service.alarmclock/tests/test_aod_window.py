@@ -1483,7 +1483,8 @@ def test_the_layer_renderer_resolves_stored_media_from_the_profile_directory(lwi
     import xbmcvfs
     from resources.lib.media import Media
     monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
-    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
+    from tests import blobs
+    png = blobs.png()
     blob = Media(str(tmp_path)).save("pic.png", io.BytesIO(png), len(png))
     win = lwin
     layers = [{"id": "i", "type": "image", "x": 0, "y": 0, "w": 100, "h": 100, "opacity": 1.0, "src": blob.id,
@@ -1493,3 +1494,25 @@ def test_the_layer_renderer_resolves_stored_media_from_the_profile_directory(lwi
     win.state["cfg"] = custom_config("freeform", layers=layers, dim_level=0.0)
     win.onInit()
     assert [c.spec.texture for c in win.dynamic] == [str(tmp_path / "media" / (blob.id + ".png"))]
+
+
+def test_a_media_failure_drops_only_the_images_never_the_clock(lwin, monkeypatch, tmp_path):
+    import xbmcvfs
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+
+    class BrokenMedia:
+        def __init__(self, directory):
+            raise OSError("profile unreadable")
+
+    monkeypatch.setattr(window, "Media", BrokenMedia)
+    win = lwin
+    text = {"id": "t", "type": "text", "x": 10, "y": 20, "w": 500, "h": 60, "opacity": 1.0, "text": "hello",
+            "size": 45, "color": "#00FF00", "align": "left"}
+    image = {"id": "i", "type": "image", "x": 0, "y": 0, "w": 100, "h": 100, "opacity": 1.0, "src": "a" * 32,
+             "fit": "fit"}
+    builtin = dict(image, id="b", src="builtin:black")
+    win.state["cfg"] = custom_config("freeform", layers=[text, image, builtin], dim_level=0.0)
+    win.onInit()
+    assert win._layers is not None
+    kinds = sorted(c.spec.kind + ":" + (c.spec.text or c.spec.texture) for c in win.dynamic)
+    assert kinds == ["image:" + modes_custom.resolve_builtin(win._addon_path, "builtin:black"), "label:hello"]

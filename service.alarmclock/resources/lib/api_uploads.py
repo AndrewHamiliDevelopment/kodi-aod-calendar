@@ -13,10 +13,13 @@ Upload rules:
  * the URL's `{filename}` supplies the extension (allow-list, case-insensitive) and the display name only (the stem,
    control and format characters removed, whitespace collapsed, at most 100 characters); the file is stored as
    `<generated id>.<ext>` and the extension must agree with the magic bytes (else 422);
+ * after the magic check the header is parsed before anything is committed (images: size limits, see `media.py`;
+   sounds: WAV `fmt ` chunk, MP3 frame or ID3 header, see `sounds.py`); files under 64 bytes are refused;
  * the body is streamed by `BlobStore.save` in chunks of at most 64 KiB into a temp file in the store directory and moved
    into place only when complete, so a client that disconnects early leaves nothing and no index entry;
  * at most 2 uploads run at once across both routes; a third gets 429 `busy` with `Retry-After: 2`;
- * errors: 413 `too_large` / `quota_exceeded`, 422 (`bad_extension`, `bad_magic`, `bad_length`, `bad_name`, `invalid`),
+ * errors: 413 `too_large` / `quota_exceeded`, 422 (`bad_extension`, `bad_magic`, `bad_length`, `too_small`, `bad_image`,
+   `too_many_pixels`, `bad_audio`, `bad_name`, `invalid`),
    400 `incomplete` (the body ended early or was too slow). Messages never echo the client's file name or a path.
 
 Serving: the Content-Type comes from the stored extension, `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
@@ -58,6 +61,10 @@ _MESSAGES = {
     "bad_magic": "The file content does not match its extension",
     "bad_length": "A non-empty body is required",
     "bad_name": "The name is empty",
+    "too_small": "The file is too small to be valid",
+    "bad_image": "The image header is invalid",
+    "too_many_pixels": "The image dimensions are too large (at most 4096 pixels per side)",
+    "bad_audio": "The audio header is invalid",
     "too_large": "The file is too large",
     "quota": "Storage quota exceeded",
     "incomplete": "The upload was interrupted or too slow",

@@ -1,6 +1,10 @@
 """Custom alarm sounds on top of BlobStore, plus the bundled default (SPEC: custom sounds).
 
-Only .wav and .mp3 are accepted and the magic bytes are checked. Pure Python, no Kodi modules.
+Only .wav and .mp3 are accepted. The magic bytes are checked, then the header structure within the first 64 bytes: a
+WAV needs a `fmt ` chunk of at least 16 bytes (channels 1-8 and a sample rate of 1..192000; for PCM also 8/16/24/32 bits;
+other format tags that Kodi can play are accepted), an MP3 an ID3v2 header of 10 bytes or a valid-looking MPEG frame
+header (not a reserved version or layer, bitrate index not 0xF, sample-rate index not 3). Files under 64 bytes are
+refused. Pure Python, no Kodi modules.
 """
 from __future__ import annotations
 
@@ -11,6 +15,8 @@ from resources.lib.blobstore import Blob, BlobError, BlobStore
 
 MAX_SOUND_BYTES = 20 * 1024 * 1024
 MAX_TOTAL_SOUND_BYTES = 100 * 1024 * 1024
+MIN_SOUND_BYTES = 64
+SOUND_HEAD_BYTES = 64
 
 DEFAULT_ID = "default"
 
@@ -23,6 +29,43 @@ def mp3_check(head: bytes) -> bool:
     return head[:3] == b"ID3" or (len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)
 
 
+def _bad(message: str) -> BlobError:
+    return BlobError("bad_audio", message)
+
+
+def validate_wav(head: bytes) -> None:
+    """Walk the RIFF chunks inside `head` until the `fmt ` chunk; raise BlobError("bad_audio") when it is missing or odd."""
+    pos = 12
+    while pos + 8 <= len(head):
+        chunk_id, size = head[pos:pos + 4], int.from_bytes(head[pos + 4:pos + 8], "little")
+        if chunk_id == b"fmt ":
+            if size < 16 or pos + 8 + 16 > len(head):
+                raise _bad("the WAV fmt chunk is too short")
+            tag = int.from_bytes(head[pos + 8:pos + 10], "little")
+            channels = int.from_bytes(head[pos + 10:pos + 12], "little")
+            rate = int.from_bytes(head[pos + 12:pos + 16], "little")
+            bits = int.from_bytes(head[pos + 22:pos + 24], "little")
+            if not 1 <= channels <= 8 or not 1 <= rate <= 192000:
+                raise _bad("the WAV format is not plausible")
+            if tag == 1 and bits not in (8, 16, 24, 32):
+                raise _bad("the WAV sample size is not supported")
+            return
+        pos += 8 + size + (size & 1)
+    raise _bad("the WAV has no fmt chunk near its start")
+
+
+def validate_mp3(head: bytes) -> None:
+    if head[:3] == b"ID3":
+        if len(head) < 10:
+            raise _bad("the ID3 header is truncated")
+        return
+    if len(head) < 4 or head[0] != 0xFF or head[1] & 0xE0 != 0xE0:
+        raise _bad("the MP3 frame header is invalid")
+    version, layer = (head[1] >> 3) & 3, (head[1] >> 1) & 3
+    if version == 1 or layer == 0 or head[2] >> 4 == 0xF or (head[2] >> 2) & 3 == 3:
+        raise _bad("the MP3 frame header is invalid")
+
+
 def _entry(blob: Blob) -> Dict[str, Any]:
     return {"id": blob.id, "name": blob.display_name, "builtin": False, "size": blob.size, "ext": blob.ext}
 
@@ -32,7 +75,9 @@ class Sounds:
         self._bundled = bundled_default
         self._store = BlobStore(os.path.join(data_dir, "sounds"),
                                 {".wav": wav_check, ".mp3": mp3_check},
-                                MAX_SOUND_BYTES, MAX_TOTAL_SOUND_BYTES)
+                                MAX_SOUND_BYTES, MAX_TOTAL_SOUND_BYTES,
+                                validators={".wav": validate_wav, ".mp3": validate_mp3},
+                                head_bytes=SOUND_HEAD_BYTES, min_file_bytes=MIN_SOUND_BYTES)
 
     def _default_entry(self) -> Dict[str, Any]:
         try:

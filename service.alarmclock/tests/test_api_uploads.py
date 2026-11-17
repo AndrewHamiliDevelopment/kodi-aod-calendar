@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import resources.lib.api_uploads as uploads_module
+from tests import blobs
 from resources.lib.api_uploads import register_upload_routes
 from resources.lib.blobstore import BlobError
 from resources.lib.httpcore import Headers, Request
@@ -23,11 +24,8 @@ from tests.test_api import PW, Resp
 from tests.test_server_core import raw_exchange, status_of
 
 BUNDLED = str(Path(uploads_module.__file__).resolve().parents[2] / "resources" / "sounds" / "default_alarm.wav")
-WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(range(40))
-MP3_ID3 = b"ID3\x04\x00" + b"\0" * 40
-PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(40))
-JPG = b"\xff\xd8\xff\xe0" + b"\0" * 40
-WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\0" * 40
+WAV, MP3_ID3, PNG, JPG = blobs.wav(), blobs.mp3_id3(), blobs.png(), blobs.jpeg()
+WEBP = blobs.webp_vp8()
 
 
 class Rig:
@@ -569,3 +567,93 @@ def test_register_twice_is_an_error():
     register_upload_routes(router, Sounds("/nonexistent-x", BUNDLED), Media("/nonexistent-x"))
     with pytest.raises(ValueError):
         register_upload_routes(router, Sounds("/nonexistent-x", BUNDLED), Media("/nonexistent-x"))
+
+
+# ---------------------------------------------------------------- short reads over a real socket
+
+def dribble(rig, path, ctype, data, cuts, pause=0.05, ones=0):
+    """Send the request head, then the body in segments split at `cuts` with pauses; the first `ones` bytes one by one."""
+    s = socket.create_connection(("127.0.0.1", rig.port), timeout=5)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    s.sendall(rig.head(len(data), path, ctype))
+    time.sleep(pause)
+    pieces, last = [], 0
+    for cut in [*range(1, ones + 1), *cuts]:
+        if cut > last:
+            pieces.append(data[last:cut])
+            last = cut
+    pieces.append(data[last:])
+    for piece in pieces:
+        if piece:
+            s.sendall(piece)
+            time.sleep(pause if len(piece) > 1 else 0.003)
+    out = b""
+    while b"\r\n\r\n" not in out:
+        out += s.recv(4096)
+    s.close()
+    return status_of(out)
+
+
+@pytest.mark.parametrize("cuts,ones", [([5], 0), ([3], 0), ([11], 0), ([16], 0), ([20, 30], 0), ([], 64), ([7], 64)])
+def test_a_body_arriving_in_tiny_segments_is_stored_exactly(rig, cuts, ones):
+    cases = [("/api/sounds/slow.wav", "audio/wav", WAV + bytes(range(250)) * 3, rig.sounds_dir, ".wav"),
+             ("/api/media/slow.png", "image/png", blobs.png(32, 32, size=900), rig.media_dir, ".png")]
+    for path, ctype, data, directory, ext in cases:
+        before = set(os.listdir(directory)) if os.path.isdir(directory) else set()
+        assert dribble(rig, path, ctype, data, cuts, ones=ones) == 201, (path, cuts, ones)
+        (name,) = [e for e in set(os.listdir(directory)) - before if e.endswith(ext)]
+        assert Path(directory, name).read_bytes() == data
+
+
+def test_headers_alone_then_a_few_bytes_then_the_rest(rig):
+    data = WAV + b"\0" * 300
+    s = socket.create_connection(("127.0.0.1", rig.port), timeout=5)
+    s.sendall(rig.head(len(data)))
+    time.sleep(0.3)
+    s.sendall(data[:5])
+    time.sleep(0.3)
+    s.sendall(data[5:])
+    assert status_of(s.recv(4096)) == 201
+    s.close()
+
+
+# ---------------------------------------------------------------- validation codes over HTTP
+
+def test_header_validation_errors_are_422_with_their_codes(rig):
+    big = rig.put("/api/media/big.png", blobs.png(20000, 20000), ctype="image/png")
+    assert big.status == 422 and big.code() == "too_many_pixels"
+    assert rig.put("/api/media/a.png", blobs.png(4096, 4096), ctype="image/png").status == 201
+    assert rig.put("/api/media/a.png", blobs.png(4097, 10), ctype="image/png").code() == "too_many_pixels"
+    bad = rig.put("/api/media/a.png", PNG[:4] + b"\0" * 96, ctype="image/png")
+    assert bad.status == 422 and bad.code() == "bad_image"
+    tiny = rig.put("/api/media/a.png", PNG[:4], ctype="image/png")
+    assert tiny.status == 422 and tiny.code() == "too_small"
+    assert rig.put("/api/sounds/a.wav", blobs.wav(channels=0)).code() == "bad_audio"
+    assert rig.put("/api/sounds/a.mp3", b"ID3").code() == "too_small"
+    assert rig.put("/api/media/a.jpg", PNG, ctype="image/jpeg").code() == "bad_magic"
+    assert len(rig.get("/api/media").json()) == 1
+    for r in (big, bad, tiny):
+        assert str(rig.tmp).encode() not in r.body
+
+
+def test_a_media_upload_cut_off_mid_body_leaves_nothing_and_the_server_keeps_serving(rig):
+    done = threading.Event()
+    real = rig.media.save
+
+    def spy(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        finally:
+            done.set()
+
+    rig.media.save = spy
+    data = blobs.png(10, 10, size=5000)
+    s = socket.create_connection(("127.0.0.1", rig.port), timeout=5)
+    s.sendall(rig.head(len(data), "/api/media/a.png", "image/png") + data[:1500])
+    time.sleep(0.1)
+    s.close()
+    assert done.wait(3), "the handler never finished"
+    assert [e for e in rig.store_files(rig.media_dir) if e != "index.json"] == []     # no .part either
+    assert rig.get("/api/media").json() == []
+    rig.media.save = real
+    assert rig.put("/api/media/ok.png", PNG, ctype="image/png").status == 201
