@@ -221,7 +221,7 @@ def test_run_clears_a_stale_aod_open_flag_before_the_loop(monkeypatch, tmp_path)
     monkeypatch.setattr(ipc, "publish_aod_open", lambda is_open: events.append(("aod_open", is_open)))
 
     class OneShotMonitor:
-        def __init__(self, engine):
+        def __init__(self, engine, on_settings_changed=None):
             pass
 
         def waitForAbort(self, t):
@@ -306,7 +306,7 @@ def test_run_clears_stale_aod_open_ringing_and_snooze_before_the_loop(monkeypatc
     monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
 
     class OneShotMonitor:
-        def __init__(self, engine):
+        def __init__(self, engine, on_settings_changed=None):
             pass
 
         def waitForAbort(self, t):
@@ -342,7 +342,7 @@ def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypat
     monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
 
     class OneShotMonitor:
-        def __init__(self, engine):
+        def __init__(self, engine, on_settings_changed=None):
             pass
 
         def waitForAbort(self, t):

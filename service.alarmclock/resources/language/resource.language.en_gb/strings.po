@@ -44,3 +44,39 @@ msgstr ""
 msgctxt "#30008"
 msgid "Dismiss"
 msgstr ""
+
+msgctxt "#30009"
+msgid "Web UI"
+msgstr ""
+
+msgctxt "#30010"
+msgid "Enable the web UI"
+msgstr ""
+
+msgctxt "#30011"
+msgid "Serves the alarm and display editor to other devices on your home network. Only devices on the local network (private, loopback or link-local addresses) can connect; any other address gets a 403 error. Changes apply within a few seconds."
+msgstr ""
+
+msgctxt "#30012"
+msgid "Web UI port"
+msgstr ""
+
+msgctxt "#30013"
+msgid "Port the web UI listens on (1024 to 65535, default 8099). The address is http://<this device's IP>:<port>/ and is written to the Kodi log when the web UI starts."
+msgstr ""
+
+msgctxt "#30014"
+msgid "Web UI password"
+msgstr ""
+
+msgctxt "#30015"
+msgid "Shown here in plain text so you can read it. A random password is generated the first time the web UI starts; you can replace it with your own (at least 8 characters recommended). Clearing it generates a new one."
+msgstr ""
+
+msgctxt "#30016"
+msgid "Alarm screen"
+msgstr ""
+
+msgctxt "#30017"
+msgid "Display"
+msgstr ""

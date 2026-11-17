@@ -22,7 +22,8 @@ def test_settings_schema_and_structure():
     assert root.tag == "settings" and root.get("version") == "1"
     assert len(root.findall("section")) == 1
     assert len(root.find("section").findall("category")) == 1
-    assert len(root.find("section").find("category").findall("group")) == 1
+    groups = root.find("section").find("category").findall("group")
+    assert [g.get("label") for g in groups] == ["30009", "30016", "30017"]       # Web UI, Alarm screen, Display
 
 
 def test_auto_open_setting_definition():

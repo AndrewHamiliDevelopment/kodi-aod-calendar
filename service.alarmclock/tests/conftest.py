@@ -22,3 +22,27 @@ def us_eastern():
         else:
             os.environ["TZ"] = old
         time.tzset()
+
+
+class _NoWebController:
+    """Stands in for service.WebController in tests that run service.run(): no real server, no settings access."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def on_settings_changed(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def no_real_web_server(request, monkeypatch):
+    """Tests never start the real web server by accident; tests marked `real_web` (test_service_web.py) do."""
+    if request.node.get_closest_marker("real_web") is None:
+        import service
+        monkeypatch.setattr(service, "WebController", _NoWebController, raising=False)

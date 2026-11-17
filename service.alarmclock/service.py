@@ -1,28 +1,52 @@
 """Background service entry point: builds the alarm engine and runs the one-second loop."""
 from __future__ import annotations
 
+import errno
 import json
 import os
+import secrets
+import socket
+import threading
+import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
+
+try:
+    from typing import Protocol
+except ImportError:  # Python 3.7
+    Protocol = object  # type: ignore
 
 import xbmc
 import xbmcaddon
 import xbmcvfs
 
 from resources.lib import config, ipc, log
+from resources.lib.api import ApiDeps, register_routes
+from resources.lib.api_uploads import register_upload_routes
 from resources.lib.aod.auto_open import AutoOpener, RingingOpener
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine, UiPort
-from resources.lib.kodi_ui import KodiUi
+from resources.lib.httpcore import Router
+from resources.lib.kodi_ui import KodiAodPort, KodiUi
 from resources.lib.media import Media
 from resources.lib.playback import Playback
+from resources.lib.server import ApiServer
 from resources.lib.sounds import Sounds
 
-DEFAULT_SOUND_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                  "resources", "sounds", "default_alarm.wav")
+ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_SOUND_PATH = os.path.join(ADDON_DIR, "resources", "sounds", "default_alarm.wav")
+WEB_ROOT = os.path.join(ADDON_DIR, "resources", "web")
+BUILTIN_ROOT = os.path.join(ADDON_DIR, "resources", "media")
+
+WEB_HOST = "0.0.0.0"          # all interfaces; the server itself refuses every non-LAN client with a 403
+DEFAULT_WEB_PORT = 8099
+MIN_WEB_PORT, MAX_WEB_PORT = 1024, 65535
+WEB_BODY_DEADLINE = 300       # seconds: a 20 MB sound over wifi (see api_uploads); the core default is 60
+SHORT_PASSWORD = 8
+STOP_TIMEOUT = 2.0            # longest the service waits for a web server to stop
+PASSWORD_KEY, ENABLED_KEY, PORT_KEY = "web_ui_password", "web_ui_enabled", "web_ui_port"
 
 
 class FileTickStore:
@@ -56,7 +80,7 @@ class Services:
     notified_error: Optional[str] = field(default=None, repr=False)  # the last config problem shown
     auto_opener: Optional[AutoOpener] = None
     ringing_opener: Optional[RingingOpener] = None
-    media: Optional[Media] = None    # uploaded images; the web server (started by a later task) serves and stores them
+    media: Optional[Media] = None    # uploaded images; the one Media object the web server serves and stores through
 
     def _notify(self, message: str) -> None:
         try:
@@ -166,6 +190,312 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
     return services
 
 
+# --- web server: settings, generated password, lifecycle ------------------------------------------------------
+#
+# Alarms come first. Nothing below is called from `Services.poll()`; the server runs on its own daemon threads,
+# `start_web` and `WebController` never raise, and a settings-change restart runs on a worker thread so the
+# one-second loop is never held up by binding or stopping a socket. The password is never logged, never put in an
+# exception message and never shown in a notification.
+
+class SettingsPort(Protocol):
+    """The add-on settings the web server needs. `default` is what a missing, empty or garbage value reads as."""
+
+    def get_bool(self, key: str, default: bool = False) -> bool: ...
+
+    def get_int(self, key: str, default: int = 0) -> int: ...
+
+    def get_str(self, key: str, default: str = "") -> str: ...
+
+    def set_str(self, key: str, value: str) -> None: ...
+
+
+class KodiSettings:
+    """SettingsPort over `xbmcaddon.Addon()`. Every call makes a fresh Addon: a long-lived one caches its values."""
+
+    @staticmethod
+    def _raw(key: str) -> Optional[str]:
+        try:
+            return xbmcaddon.Addon().getSetting(key)
+        except Exception as exc:
+            log.error("cannot read the setting %s: %r", key, exc)
+            return None
+
+    def get_bool(self, key: str, default: bool = False) -> bool:
+        raw = self._raw(key)
+        text = raw.strip().lower() if isinstance(raw, str) else ""
+        return True if text == "true" else False if text == "false" else default
+
+    def get_int(self, key: str, default: int = 0) -> int:
+        raw = self._raw(key)
+        try:
+            return int(raw.strip()) if isinstance(raw, str) else default
+        except ValueError:
+            return default
+
+    def get_str(self, key: str, default: str = "") -> str:
+        raw = self._raw(key)
+        return raw if isinstance(raw, str) and raw != "" else default
+
+    def set_str(self, key: str, value: str) -> None:
+        try:
+            stored = xbmcaddon.Addon().setSettingString(key, value)
+        except Exception:
+            stored = False
+        if not stored:
+            raise RuntimeError("cannot store the setting %s" % key)  # never the value, never the cause
+
+
+def _safe_notify(notify: Optional[Callable[[str], None]], message: str) -> None:
+    if notify is None:
+        return
+    try:
+        notify(message)
+    except Exception:
+        log.error("cannot show the notice %r: %s", message, traceback.format_exc())
+
+
+def ensure_password(settings: SettingsPort, notify: Optional[Callable[[str], None]] = None) -> str:
+    """The web UI password: the stored one, or a new random one stored first and announced once.
+
+    The notification says where to read the password, never the password itself (it is shown on the TV).
+    Raises RuntimeError (without the value) when a generated password could not be stored: nobody could ever
+    read it, so the server must not run with it.
+    """
+    current = settings.get_str(PASSWORD_KEY)
+    if current and current.strip():
+        if len(current) < SHORT_PASSWORD:
+            log.warning("the web UI password is shorter than %d characters: consider a longer one", SHORT_PASSWORD)
+        return current
+    fresh = secrets.token_urlsafe(12)
+    try:
+        settings.set_str(PASSWORD_KEY, fresh)
+        stored = settings.get_str(PASSWORD_KEY) == fresh
+    except Exception:
+        stored = False
+    if not stored:
+        raise RuntimeError("cannot store the generated web UI password") from None
+    log.info("generated a web UI password; it is shown in the add-on settings")
+    _safe_notify(notify, "A web UI password was generated. Read it in Settings > Add-ons > Alarm Clock > Web UI")
+    return fresh
+
+
+def _port_valid(port: int) -> bool:
+    return MIN_WEB_PORT <= port <= MAX_WEB_PORT
+
+
+def _lan_ip() -> Optional[str]:
+    """This device's LAN address, or None. A UDP connect only picks a route; nothing is sent."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            ip = probe.getsockname()[0]
+        return ip if ip and not ip.startswith(("0.", "127.")) else None
+    except Exception:
+        return None
+
+
+def _start_web(services: Services, settings: SettingsPort,
+               notify: Callable[[str], None]) -> Tuple[Optional[ApiServer], Optional[tuple]]:
+    """Start the web server; returns (server or None, the settings it was started with). Never raises.
+
+    The second value is what a later settings change is compared against: None when the settings could not even
+    be read (any change then retries), `(False,)` when disabled, else `(True, port, password)`.
+    """
+    used = None
+    try:
+        if not settings.get_bool(ENABLED_KEY, True):
+            log.info("the web UI is disabled in the add-on settings")
+            return None, (False,)
+        port = settings.get_int(PORT_KEY, DEFAULT_WEB_PORT)
+        if not _port_valid(port):
+            log.warning("web UI port %d is outside %d-%d: using %d", port, MIN_WEB_PORT, MAX_WEB_PORT,
+                        DEFAULT_WEB_PORT)
+            _safe_notify(notify, "Alarm Clock web UI port %d is not allowed (use %d-%d): using %d"
+                         % (port, MIN_WEB_PORT, MAX_WEB_PORT, DEFAULT_WEB_PORT))
+            port = DEFAULT_WEB_PORT
+        password = ensure_password(settings, notify)
+        used = (True, port, password)
+        if services.sounds is None or services.media is None:
+            raise RuntimeError("the sound and media stores are missing")
+        router = Router()
+        register_routes(router, ApiDeps(store=services.store, engine=services.engine, aod=KodiAodPort(),
+                                        reader=services.playback))
+        register_upload_routes(router, services.sounds, services.media)
+        server = ApiServer(host=WEB_HOST, port=port, password=password, web_root=WEB_ROOT,
+                           builtin_root=BUILTIN_ROOT, router=router, body_deadline=WEB_BODY_DEADLINE)
+        try:
+            server.start()
+        except OSError as exc:
+            log.error("the web UI cannot listen on port %d: %s", port, exc)
+            if exc.errno == errno.EADDRINUSE:
+                _safe_notify(notify, "Alarm Clock web UI could not start: port %d is in use" % port)
+            else:
+                _safe_notify(notify, "Alarm Clock web UI could not start on port %d (see the Kodi log)" % port)
+            return None, used
+        ip = _lan_ip()
+        if ip:
+            log.info("web UI listening: http://%s:%d/", ip, port)
+        else:
+            log.info("web UI listening on port %d", port)
+        return server, used
+    except Exception:
+        log.error("the web UI failed to start: %s", traceback.format_exc())
+        _safe_notify(notify, "Alarm Clock web UI could not start (see the Kodi log)")
+        return None, used
+
+
+def start_web(services: Services, settings: SettingsPort, notify: Callable[[str], None]) -> Optional[ApiServer]:
+    """Start the web server from the current settings; None when disabled or it cannot start. Never raises."""
+    return _start_web(services, settings, notify)[0]
+
+
+class WebController:
+    """Owns the web server for the life of the service and restarts it when its settings change.
+
+    `on_settings_changed()` only marks work and starts a worker thread (the Kodi Monitor calls it on the service
+    thread, which is also the alarm loop); the worker stops the old server before the new one binds. Neither
+    `start`, `stop` nor `on_settings_changed` ever raises, and stopping waits at most `stop_timeout` per server.
+    """
+
+    def __init__(self, services: Services, settings: SettingsPort, notify: Callable[[str], None],
+                 stop_timeout: float = STOP_TIMEOUT):
+        self._services = services
+        self._settings = settings
+        self._notify = notify
+        self._stop_timeout = stop_timeout
+        self._state = threading.Lock()   # guards the fields below
+        self._ops = threading.Lock()     # one start/stop/restart of the server at a time
+        self._server: Optional[ApiServer] = None
+        self._used: Optional[tuple] = None
+        self._closed = False
+        self._busy = False               # a restart worker is running
+        self._dirty = False              # settings changed since the worker last looked
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def server(self) -> Optional[ApiServer]:
+        return self._server
+
+    # -- lifecycle ---------------------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        try:
+            with self._ops:
+                with self._state:
+                    if self._closed or self._server is not None:
+                        return
+                self._bring_up()
+        except Exception:
+            log.error("the web UI failed to start: %s", traceback.format_exc())
+
+    def stop(self) -> None:
+        try:
+            with self._state:
+                self._closed = True
+                server, self._server = self._server, None
+            if server is not None:
+                self._halt(server)
+            worker = self._thread
+            if worker is not None and worker is not threading.current_thread():
+                worker.join(self._stop_timeout)
+        except Exception:
+            log.error("the web UI failed to stop: %s", traceback.format_exc())
+
+    def on_settings_changed(self) -> None:
+        try:
+            with self._state:
+                if self._closed:
+                    return
+                self._dirty = True
+                if self._busy:
+                    return                  # the running worker looks again before it exits
+                self._busy = True
+                self._thread = threading.Thread(target=self._work, name="alarmclock-web-restart", daemon=True)
+                thread = self._thread
+            thread.start()
+        except Exception:
+            with self._state:
+                self._busy = False
+            log.error("cannot schedule the web UI restart: %s", traceback.format_exc())
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait until no restart is running (tests, shutdown)."""
+        end = time.monotonic() + timeout
+        while True:
+            thread = self._thread
+            if thread is None or not thread.is_alive():
+                return True
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return False
+            thread.join(remaining)
+
+    # -- internals ---------------------------------------------------------------------------------------------
+
+    def _bring_up(self) -> None:
+        """Start from the current settings (holding `_ops`). A server that finishes starting after stop() is stopped."""
+        with self._state:
+            if self._closed:
+                return
+        server, used = _start_web(self._services, self._settings, self._notify)
+        with self._state:
+            closed = self._closed
+            if not closed:
+                self._server, self._used = server, used
+        if closed and server is not None:
+            self._halt(server)
+
+    def _halt(self, server: ApiServer) -> None:
+        """Stop a server on a helper thread and wait at most `stop_timeout`; never raises."""
+
+        def stop_it() -> None:
+            try:
+                server.stop()
+            except Exception:
+                log.error("the web server failed to stop: %s", traceback.format_exc())
+
+        helper = threading.Thread(target=stop_it, name="alarmclock-web-stop", daemon=True)
+        helper.start()
+        helper.join(self._stop_timeout)
+        if helper.is_alive():
+            log.warning("the web server did not stop within %.1f seconds: carrying on", self._stop_timeout)
+
+    def _current(self) -> tuple:
+        """The settings as `_start_web` would use them, without side effects."""
+        if not self._settings.get_bool(ENABLED_KEY, True):
+            return (False,)
+        port = self._settings.get_int(PORT_KEY, DEFAULT_WEB_PORT)
+        return (True, port if _port_valid(port) else DEFAULT_WEB_PORT, self._settings.get_str(PASSWORD_KEY))
+
+    def _work(self) -> None:
+        while True:
+            with self._state:
+                self._dirty = False
+            try:
+                with self._ops:
+                    self._apply_changes()
+            except Exception:
+                log.error("the web UI restart failed: %s", traceback.format_exc())
+                with self._state:
+                    self._used = None        # unknown state: the next change tries again
+                _safe_notify(self._notify, "Alarm Clock web UI could not restart (see the Kodi log)")
+            with self._state:
+                if self._closed or not self._dirty:
+                    self._busy = False
+                    return
+
+    def _apply_changes(self) -> None:
+        current = self._current()
+        with self._state:
+            if self._closed or current == self._used:
+                return
+            old, self._server = self._server, None
+        log.info("web UI settings changed: restarting")
+        if old is not None:
+            self._halt(old)                  # the old server releases the port before the new one binds
+        self._bring_up()
+
+
 def handle_notification(engine, sender: str, method: str, data) -> None:
     """Map an ipc command notification to the engine; never raises."""
     try:
@@ -185,15 +515,25 @@ def handle_notification(engine, sender: str, method: str, data) -> None:
 
 
 class AlarmMonitor(xbmc.Monitor):
-    def __init__(self, engine):
+    def __init__(self, engine, on_settings_changed: Optional[Callable[[], None]] = None):
         super().__init__()
         self._engine = engine
+        self._on_settings_changed = on_settings_changed
 
     def onNotification(self, sender, method, data):
         handle_notification(self._engine, sender, method, data)
 
+    def onSettingsChanged(self):
+        if self._on_settings_changed is None:
+            return
+        try:
+            self._on_settings_changed()
+        except Exception:
+            log.error("settings change handler failed: %s", traceback.format_exc())
+
 
 def run() -> None:
+    web = None
     try:
         data_dir = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
         os.makedirs(data_dir, exist_ok=True)
@@ -207,7 +547,9 @@ def run() -> None:
                 clear()
             except Exception:
                 log.error("cannot clear a stale %s: %s", what, traceback.format_exc())
-        monitor = AlarmMonitor(services.engine)
+        web = WebController(services, KodiSettings(), lambda message: services._notify(message))
+        web.start()                              # never raises; alarms do not depend on it
+        monitor = AlarmMonitor(services.engine, web.on_settings_changed)
         log.info("service started with %d alarms", len(services.store.get()["alarms"]))
         while not monitor.waitForAbort(1):
             services.poll()
@@ -215,6 +557,11 @@ def run() -> None:
         log.error("service failed: %s", traceback.format_exc())
         raise
     finally:
+        if web is not None:
+            try:
+                web.stop()
+            except Exception:
+                log.error("cannot stop the web UI: %s", traceback.format_exc())
         log.info("service stopped")
 
 
