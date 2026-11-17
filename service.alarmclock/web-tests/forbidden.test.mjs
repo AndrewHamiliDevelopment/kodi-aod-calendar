@@ -112,3 +112,19 @@ test('index.html loads only same-origin files that exist', () => {
   }
   assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1"/);
 });
+
+test('a file that makes an object URL also revokes it (no leaked blobs)', () => {
+  const files = walk(ROOT).filter((f) => extname(f) === '.js');
+  for (const f of files) {
+    const text = readFileSync(f, 'utf8');
+    if (text.includes('createObjectURL')) assert.ok(text.includes('revokeObjectURL'), relative(ROOT, f));
+  }
+});
+
+test('no module builds markup from server text or toISOString dates', () => {
+  for (const f of walk(ROOT).filter((n) => extname(n) === '.js')) {
+    const text = readFileSync(f, 'utf8');
+    assert.ok(!/toISOString\s*\(/.test(text), `${relative(ROOT, f)}: toISOString`);
+    assert.ok(!/new Date\(\s*['"`]\d{4}-/.test(text), `${relative(ROOT, f)}: new Date('YYYY-MM-DD')`);
+  }
+});

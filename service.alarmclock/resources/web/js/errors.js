@@ -1,4 +1,5 @@
 // Error codes of the REST API turned into plain English, in one table. Pure: no DOM, no network.
+import { SOUND_LIMITS, IMAGE_LIMITS, megabytes } from './limits.js';
 
 export class ApiError extends Error {
   constructor(status, code, message, retryAfter = null) {
@@ -21,9 +22,22 @@ export const ERROR_TEXT = {
     const seconds = Math.ceil(wait);
     return `Too many attempts. Try again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`;
   },
-  payload_too_large: 'That is too large to send.',
-  too_large: 'That file is too large.',
-  quota_exceeded: 'There is no storage space left for that file.',
+  payload_too_large: `That file is too large. Sounds can be at most ${megabytes(SOUND_LIMITS.maxBytes)} and images at most ${megabytes(IMAGE_LIMITS.maxBytes)}.`,
+  too_large: `That file is too large. Sounds can be at most ${megabytes(SOUND_LIMITS.maxBytes)} and images at most ${megabytes(IMAGE_LIMITS.maxBytes)}.`,
+  quota_exceeded: 'There is no storage space left for that file. Delete something you no longer need and try again.',
+  bad_magic: 'The file does not look like the type its extension says (a renamed file, perhaps). Use a genuine file of that type.',
+  incomplete: 'The upload was interrupted or too slow. Try again.',
+  too_small: 'That file is too small to be valid.',
+  bad_audio: 'That is not a supported audio file. Use a standard .wav or .mp3 file.',
+  bad_image: 'That is not a supported image. Use a standard .png, .jpg or .webp file.',
+  too_many_pixels: `That image is too large. Images can be at most ${IMAGE_LIMITS.maxSide} pixels on each side and 16 million pixels in total.`,
+  bad_extension: 'That kind of file is not supported. Use .wav or .mp3 for sounds and .png, .jpg or .webp for images.',
+  bad_length: 'The file was empty.',
+  bad_name: 'The name cannot be empty.',
+  length_required: 'The upload could not be sent because its size is unknown. Reload the page and try again.',
+  builtin: 'The built-in sound cannot be renamed or deleted.',
+  aborted: 'The upload was cancelled.',
+  timeout: 'The upload took too long and was stopped. Check the connection and try again.',
   invalid: (err) => `Not accepted: ${err.message || 'a value is invalid'}`,
   not_found: 'That no longer exists. Reload the page.',
   already_ringing: 'An alarm is already ringing.',

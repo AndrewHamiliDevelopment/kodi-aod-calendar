@@ -8,16 +8,19 @@ const JS = fileURLToPath(new URL('../resources/web/js/', import.meta.url));
 
 test('every module in js/ imports cleanly without a DOM', async () => {
   const names = readdirSync(JS).filter((n) => n.endsWith('.js')).sort();
-  assert.ok(names.length >= 10, names.join(','));
+  assert.ok(names.length >= 20, names.join(','));
   for (const name of names) await import(`../resources/web/js/${name}`);
 });
 
 test('the tab modules follow the mount/unmount contract', async () => {
-  const display = await import('../resources/web/js/display.js');
-  assert.equal(typeof display.mount, 'function');
-  assert.equal(typeof display.unmount, 'function');
+  for (const name of ['display', 'alarms', 'sounds', 'playback_options']) {
+    const tab = await import(`../resources/web/js/${name}.js`);
+    assert.equal(typeof tab.mount, 'function', name);
+    assert.equal(typeof tab.unmount, 'function', name);
+    assert.equal(typeof tab.canLeave, 'function', name);
+  }
   const { TABS } = await import('../resources/web/js/tabs.js');
-  assert.deepEqual(TABS.map((t) => t.id), ['alarms', 'sounds', 'display']);
+  assert.deepEqual(TABS.map((t) => t.id), ['alarms', 'sounds', 'playback', 'display']);
   for (const tab of TABS) {
     assert.equal(typeof tab.label, 'string');
     assert.ok(tab.load === null || typeof tab.load === 'function');

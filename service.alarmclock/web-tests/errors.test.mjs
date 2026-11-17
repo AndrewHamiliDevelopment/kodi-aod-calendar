@@ -45,3 +45,47 @@ test('unknown codes fall back to the status, and non-ApiErrors never throw', () 
   assert.equal(typeof describeError(null), 'string');
   assert.equal(typeof describeError(undefined), 'string');
 });
+
+// --- upload and sound codes (Task 23) -----------------------------------------------------------------------------
+
+const UPLOAD_CODES = [
+  'bad_magic', 'incomplete', 'too_small', 'bad_audio', 'bad_image', 'too_many_pixels', 'too_large', 'payload_too_large',
+  'quota_exceeded', 'busy', 'length_required', 'unsupported_media_type', 'bad_extension', 'bad_length', 'bad_name', 'builtin',
+  'offline', 'aborted', 'timeout', 'invalid', 'rate_limited', 'already_ringing', 'not_found',
+];
+
+test('every upload code has friendly text and none says undefined', () => {
+  for (const code of UPLOAD_CODES) {
+    assert.ok(code in ERROR_TEXT, code);
+    for (const err of [new ApiError(422, code, 'server words', 3), new ApiError(0, code, '')]) {
+      const text = describeError(err);
+      assert.equal(typeof text, 'string', code);
+      assert.ok(text.length > 8, code);
+      assert.ok(!/undefined|null|\[object/i.test(text), `${code}: ${text}`);
+    }
+  }
+});
+
+test('upload error texts say what to do', () => {
+  assert.match(describeError(new ApiError(422, 'bad_magic', 'x')), /does not look like|extension/i);
+  assert.match(describeError(new ApiError(400, 'incomplete', 'x')), /interrupted|try again/i);
+  assert.match(describeError(new ApiError(422, 'too_small', 'x')), /too small|short/i);
+  assert.match(describeError(new ApiError(422, 'bad_audio', 'x')), /supported audio/i);
+  assert.match(describeError(new ApiError(422, 'bad_image', 'x')), /image/i);
+  assert.match(describeError(new ApiError(422, 'too_many_pixels', 'x')), /4096/);
+  assert.match(describeError(new ApiError(422, 'too_many_pixels', 'x')), /16 million/);
+  assert.match(describeError(new ApiError(413, 'too_large', 'x')), /20 MB/);
+  assert.match(describeError(new ApiError(413, 'too_large', 'x')), /5 MB/);
+  assert.match(describeError(new ApiError(413, 'payload_too_large', 'x')), /20 MB/);
+  assert.match(describeError(new ApiError(413, 'quota_exceeded', 'x')), /delete|space/i);
+  assert.match(describeError(new ApiError(429, 'busy', 'x', 2)), /shortly|busy/i);
+  assert.match(describeError(new ApiError(411, 'length_required', 'x')), /size|reload/i);
+  assert.match(describeError(new ApiError(415, 'unsupported_media_type', 'x')), /not supported|unsupported/i);
+  assert.match(describeError(new ApiError(409, 'builtin', 'x')), /built-in/i);
+  assert.match(describeError(new ApiError(0, 'aborted', '')), /cancel/i);
+  assert.match(describeError(new ApiError(0, 'timeout', '')), /too long|timed out/i);
+});
+
+test('a 422 with a generic invalid code shows the server message', () => {
+  assert.match(describeError(new ApiError(422, 'invalid', 'snooze_minutes: must be between 1 and 180')), /snooze_minutes: must be between 1 and 180/);
+});

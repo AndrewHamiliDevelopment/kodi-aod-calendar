@@ -3,6 +3,7 @@ the real server serves it with the right types and headers, and the Node test su
 from __future__ import annotations
 
 import http.client
+import json
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from resources.lib import api, blobstore, config, media, sounds
 from resources.lib.server import ApiServer, HTML_CSP, Router
 
 ADDON = Path(__file__).resolve().parents[1]
@@ -120,6 +122,78 @@ def test_every_static_module_import_resolves():
             assert (path.parent / ref).is_file(), "%s imports missing %s" % (path.name, ref)
 
 
+def test_every_dynamic_and_static_import_resolves_including_tab_loaders():
+    """The tab registry's import('./x.js') loaders are covered by the pattern above; check them by name as well."""
+    tabs = (WEB / "js" / "tabs.js").read_text(encoding="utf-8")
+    loaders = re.findall(r"import\('\./([a-z_]+\.js)'\)", tabs)
+    assert set(loaders) >= {"alarms.js", "sounds.js", "playback_options.js", "display.js"}
+    for name in loaders:
+        assert (WEB / "js" / name).is_file(), name
+
+
+def test_object_urls_are_revoked():
+    """A file that creates a blob: preview URL must also revoke it (a leak otherwise)."""
+    for path in (WEB / "js").glob("*.js"):
+        text = path.read_text(encoding="utf-8")
+        if "createObjectURL" in text:
+            assert "revokeObjectURL" in text, path.name
+
+
+# ---------------------------------------------------------------- the JS limits equal the server's
+
+def _js_limits():
+    script = ("import * as l from './resources/web/js/limits.js';"
+              "console.log(JSON.stringify({BOUNDS: l.BOUNDS, DEFAULT_ALARM: l.DEFAULT_ALARM, SOUND_LIMITS: l.SOUND_LIMITS,"
+              "IMAGE_LIMITS: l.IMAGE_LIMITS, LABEL_MAX: l.LABEL_MAX, NAME_MAX: l.NAME_MAX, MAX_ALARMS: l.MAX_ALARMS,"
+              "TEST: l.TEST_RETRY_DEFAULT_S}));")
+    result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ADDON), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not on PATH")
+
+
+@needs_node
+def test_js_default_alarm_equals_config_new_alarm():
+    expected = config.new_alarm()
+    del expected["id"]
+    assert _js_limits()["DEFAULT_ALARM"] == expected
+
+
+@needs_node
+def test_js_numeric_limits_equal_the_servers():
+    js = _js_limits()
+    assert js["BOUNDS"] == {
+        "snooze_minutes": {"min": 1, "max": config.MAX_SNOOZE_MINUTES},
+        "max_snoozes": {"min": 0, "max": config.MAX_SNOOZES},
+        "auto_stop_minutes": {"min": 1, "max": config.MAX_AUTO_STOP_MINUTES},
+        "ramp_seconds": {"min": 0, "max": config.MAX_RAMP_SECONDS},
+        "volume": {"min": 0, "max": 100},
+        "grace_minutes": {"min": 0, "max": config.MAX_GRACE_MINUTES},
+    }
+    assert js["MAX_ALARMS"] == api.MAX_ALARMS
+    assert js["TEST"] == int(api.TEST_INTERVAL)
+    assert js["NAME_MAX"] == blobstore.MAX_NAME_CHARS
+    sound = js["SOUND_LIMITS"]
+    assert (sound["maxBytes"], sound["totalBytes"], sound["minBytes"]) == (
+        sounds.MAX_SOUND_BYTES, sounds.MAX_TOTAL_SOUND_BYTES, sounds.MIN_SOUND_BYTES)
+    from resources.lib import api_uploads
+    assert sound["extensions"] == list(api_uploads.SOUND_EXTS)
+    assert set(sound["acceptedTypes"]) == set(api_uploads.SOUND_CONTENT_TYPES)
+    for ext, ctype in sound["typeByExtension"].items():
+        assert api_uploads.TYPE_BY_EXT[ext] == ctype
+    assert js["IMAGE_LIMITS"] == {"maxBytes": media.MAX_IMAGE_BYTES, "maxSide": media.MAX_IMAGE_SIDE, "maxPixels": media.MAX_IMAGE_PIXELS}
+
+
+@needs_node
+def test_the_label_limit_is_the_servers():
+    assert _js_limits()["LABEL_MAX"] == 100
+    assert config.validate({"alarms": [config.new_alarm(label="x" * 100)]})
+    with pytest.raises(config.ConfigError):
+        config.validate({"alarms": [config.new_alarm(label="x" * 101)]})
+
+
 # ---------------------------------------------------------------- served by the real server
 
 @pytest.fixture
@@ -159,7 +233,8 @@ def test_server_serves_the_ui_with_types_and_csp(served):
     status, headers, body = fetch(served, "/js/app.js")
     assert status == 200 and headers["Content-Type"].startswith("text/javascript")
     assert b"import" in body
-    for rel in ("preview.js", "display.js", "api.js", "status.js", "tabs.js"):
+    for rel in ("preview.js", "display.js", "api.js", "status.js", "tabs.js", "alarms.js", "alarm_form.js", "alarm_editor.js",
+                "sounds.js", "playback_options.js", "limits.js", "upload.js"):
         status, headers, _ = fetch(served, "/js/" + rel)
         assert status == 200 and headers["Content-Type"].startswith("text/javascript"), rel
 

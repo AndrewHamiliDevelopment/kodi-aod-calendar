@@ -7,10 +7,12 @@
 //                           preview) while the session is still valid; awaited (2 s at most) before signing out
 //   canLeave()              optional, () => Promise<boolean>|boolean; false keeps the tab (unsaved edits)
 // ctx = {status, toast(text, kind), confirm({title, message, confirmLabel, cancelLabel}) -> Promise<boolean>}
-// A tab whose load is null shows a "coming soon" panel (Tasks 23 and 24 replace those entries).
+// A tab whose load is null shows a "coming soon" panel (none left now; kept for the loader in app.js).
+// ctx.status also offers refresh() (poll /api/state now), getState() and onState(cb) -> unsubscribe.
 
 export const TABS = [
-  { id: 'alarms', label: 'Alarms', load: null },
-  { id: 'sounds', label: 'Sounds', load: null },
+  { id: 'alarms', label: 'Alarms', load: () => import('./alarms.js') },
+  { id: 'sounds', label: 'Sounds', load: () => import('./sounds.js') },
+  { id: 'playback', label: 'Playback', load: () => import('./playback_options.js') },
   { id: 'display', label: 'Display', load: () => import('./display.js') },
 ];
