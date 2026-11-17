@@ -23,6 +23,13 @@ with `Allow`), `payload_too_large` (413), `length_required` (411), `bad_request`
 Content-Length, bad query), `bad_json` (400), `range_not_satisfiable` (416), `uri_too_long` (414),
 `headers_too_large` (431), `not_implemented` (501), `internal` (500); handlers may raise any other code.
 
+Route existence is public: an unknown `/api/x` is 404 and a known route is 401 (no credentials) or 405 (wrong method)
+even when unauthenticated. `ApiServer.router` is a snapshot of the caller's `Router` taken at construction time.
+
+Resource limits: at most `max_connections` live connections (extra sockets are closed at once), a per-receive idle
+timeout, an absolute `header_deadline` for the request line plus headers and an absolute `body_deadline` for reading
+a body; non-LAN peers are dropped at accept time without a thread.
+
 Login sessions live in memory only (random, at most 32, 12 h of age), the password is compared with
 `hmac.compare_digest`, and failed logins and failed Bearer attempts share one per-IP limiter (5 per 60 s, then 429).
 """
@@ -45,11 +52,14 @@ from urllib.parse import parse_qsl, urlsplit
 
 from resources.lib import log
 from resources.lib.httpcore import (  # noqa: F401  (re-exported: `from resources.lib.server import ...`)
-    UNSATISFIABLE, BodyReader, Handler, Headers, HttpError, RateLimiter, Request, Response, Route, Router, SessionStore,
-    cookie_value, is_lan_ip, mime_for, parse_range, resolve_static)
+    UNSATISFIABLE, BodyReader, Handler, HeaderReader, Headers, HttpError, RateLimiter, Request, Response, Route, Router,
+    SessionStore, cookie_value, cookie_values, is_lan_ip, mime_for, parse_range, rate_key, resolve_static)
 
 CHUNK_BYTES = 64 * 1024
-DEFAULT_TIMEOUT = 30.0
+DEFAULT_TIMEOUT = 30.0  # per receive; also the limit for an idle keep-alive connection
+DEFAULT_HEADER_DEADLINE = 10.0  # request line + all headers, in total, from the first byte
+DEFAULT_BODY_DEADLINE = 60.0  # reading a request body, in total (uploads on slow Wi-Fi: raise it)
+DEFAULT_MAX_CONNECTIONS = 32
 SESSION_TTL = 12 * 3600
 MAX_SESSIONS = 32
 LOGIN_MAX_BODY = 4096
@@ -73,6 +83,7 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     _expect_100 = False
     _body: Optional[BodyReader] = None
+    _head_sent = False
 
     # -- plumbing ---------------------------------------------------------------------------------------------
 
@@ -82,6 +93,9 @@ class _Handler(BaseHTTPRequestHandler):
     def setup(self) -> None:
         self.timeout = self.server.api.timeout  # type: ignore[attr-defined]
         super().setup()
+        api = self.server.api  # type: ignore[attr-defined]
+        self._real_rfile = self.rfile
+        self.rfile = HeaderReader(self.rfile, self.connection, api.timeout, api.header_deadline)  # type: ignore[assignment]
         self.server.track(self.connection)  # type: ignore[attr-defined]
 
     def finish(self) -> None:
@@ -89,6 +103,10 @@ class _Handler(BaseHTTPRequestHandler):
             super().finish()
         finally:
             self.server.untrack(self.connection)  # type: ignore[attr-defined]
+
+    def handle_one_request(self) -> None:
+        self.rfile.begin_request()  # type: ignore[attr-defined]
+        super().handle_one_request()
 
     def log_message(self, format: str, *args: Any) -> None:  # never echo request lines (they carry query strings)
         try:
@@ -121,9 +139,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self) -> None:
         self._body = None
+        self._head_sent = False
+        self.rfile.end_headers()  # type: ignore[attr-defined]  # the header deadline ends here; the body has its own
         try:
             try:
-                response = self._route()
+                response = self._materialize(self._route())
             except HttpError as exc:
                 response = self._error_response(exc)
             except _DISCONNECTS:
@@ -132,11 +152,47 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 log.error("http: handler failed for %s %r\n%s", self.command, self.path.split("?", 1)[0], traceback.format_exc())
                 response = self._error_response(HttpError(500, "internal", "Internal server error"))
-            self._send(response)
-        except _DISCONNECTS:
-            self.close_connection = True
+            try:
+                self._send(response)
+            except _DISCONNECTS:
+                self.close_connection = True
+            except Exception:  # noqa: BLE001
+                # Never a second response once the status line may be out; before that, a generic 500.
+                log.error("http: sending the response for %s %r failed\n%s", self.command, self.path.split("?", 1)[0], traceback.format_exc())
+                self.close_connection = True
+                if not self._head_sent:
+                    try:
+                        self._send(self._error_response(HttpError(500, "internal", "Internal server error")), force_close=True)
+                    except Exception:  # noqa: BLE001
+                        pass
         finally:
             self._expect_100 = False
+            try:
+                self.connection.settimeout(self.timeout)  # undo any per-read deadline shrinking
+            except OSError:
+                pass
+
+    def _materialize(self, response: Response) -> Response:
+        """Turn the handler's body into bytes now, inside the guarded block, so a bad body becomes a clean 500."""
+        if not isinstance(response.status, int) or isinstance(response.status, bool) or not 200 <= response.status <= 599:
+            raise TypeError("invalid response status %r" % (response.status,))
+        if response.file_path is not None:
+            return response
+        body, content_type = response.body, response.content_type
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            content_type = content_type or "application/json; charset=utf-8"
+        elif body is None:
+            data = b""
+        elif isinstance(body, str):
+            data = body.encode("utf-8")
+            content_type = content_type or "text/plain; charset=utf-8"
+        elif isinstance(body, (bytes, bytearray, memoryview)):
+            data = bytes(body)
+            content_type = content_type or "application/octet-stream"
+        else:
+            raise TypeError("unsupported response body type %r" % type(body))
+        return Response(response.status, data, response.headers, None, content_type)
 
     def _route(self) -> Response:
         api: ApiServer = self.server.api  # type: ignore[attr-defined]
@@ -184,7 +240,7 @@ class _Handler(BaseHTTPRequestHandler):
             query = dict(reversed(parse_qsl(raw_query, keep_blank_values=True, max_num_fields=100)))
         except ValueError:
             raise HttpError(400, "bad_request", "Bad query string") from None
-        self._body = BodyReader(self.rfile, length)
+        self._body = BodyReader(self._real_rfile, length, self.connection, time.monotonic() + api.body_deadline, api.timeout)
         request = Request(method, raw_path, query, Headers(self.headers.items()), length, self._body, match.params, ip, route.max_body)
         if self._expect_100 and length > 0:
             self.send_response_only(HTTPStatus.CONTINUE)
@@ -219,13 +275,13 @@ class _Handler(BaseHTTPRequestHandler):
     # -- responses --------------------------------------------------------------------------------------------
 
     def _error_response(self, exc: HttpError) -> Response:
-        headers = dict(exc.headers)
-        return Response(exc.status, {"error": {"code": exc.code, "message": exc.message}}, headers)
+        body = {"error": {"code": exc.code, "message": exc.message}}
+        return self._materialize(Response(exc.status, body, dict(exc.headers)))
 
     def _respond_error(self, exc: HttpError) -> None:
         try:
             self._send(self._error_response(exc), force_close=True)
-        except _DISCONNECTS:
+        except Exception:  # noqa: BLE001
             self.close_connection = True
 
     def _body_unread(self) -> bool:
@@ -258,6 +314,7 @@ class _Handler(BaseHTTPRequestHandler):
             headers["Content-Length"] = str(length)
         if force_close or self._body_unread():
             headers["Connection"] = "close"
+        self._head_sent = True  # from here on a failure can only close the connection
         self.send_response(status)
         for key, value in headers.items():
             self.send_header(_sanitize(key), _sanitize(value))
@@ -270,16 +327,8 @@ class _Handler(BaseHTTPRequestHandler):
         if response.file_path is not None and status < 400:
             self._send_file(response, extra, head, force_close)
             return
-        body = response.body
+        data = response.body if isinstance(response.body, bytes) else b""
         content_type = response.content_type
-        if isinstance(body, (dict, list)):
-            data = json.dumps(body, separators=(",", ":")).encode("utf-8")
-            content_type = content_type or "application/json; charset=utf-8"
-        elif body is None:
-            data = b""
-        else:
-            data = bytes(body)
-            content_type = content_type or "application/octet-stream"
         no_body = status in (204, 304) or 100 <= status < 200
         if no_body:
             data, content_type = b"", None
@@ -339,6 +388,7 @@ class _Server(ThreadingHTTPServer):
 
     def __init__(self, address: Tuple[str, int], api: "ApiServer") -> None:
         self.api = api
+        self._slots = threading.BoundedSemaphore(api.max_connections)
         self._conns: Set[socket.socket] = set()
         self._conns_lock = threading.Lock()
         if ":" in address[0]:
@@ -352,6 +402,32 @@ class _Server(ThreadingHTTPServer):
             except OSError:
                 pass
         super().server_bind()
+
+    def verify_request(self, request: Any, client_address: Any) -> bool:
+        """Drop non-LAN peers at accept time: no thread, no answer. Uses the socket's own peer address, not the
+        overridable `resolve_client_ip` seam (the handler still applies the seam and answers 403)."""
+        if is_lan_ip(client_address[0]):
+            return True
+        log.debug("http: dropped connection from non-LAN address %s", client_address[0])
+        return False
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """Cap the live connections: when every slot is taken the new socket is closed straight away."""
+        if not self._slots.acquire(blocking=False):
+            log.debug("http: connection limit reached, dropping %s", client_address[0])
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()  # the handler thread never started
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def track(self, conn: socket.socket) -> None:
         with self._conns_lock:
@@ -381,7 +457,9 @@ class _Server(ThreadingHTTPServer):
 class ApiServer:
     def __init__(self, *, host: str, port: int, password: str, web_root: str, builtin_root: str, router: Router,
                  clock: Callable[[], float] = time.monotonic, timeout: float = DEFAULT_TIMEOUT,
-                 session_ttl: float = SESSION_TTL, max_sessions: int = MAX_SESSIONS, poll_interval: float = 0.25) -> None:
+                 session_ttl: float = SESSION_TTL, max_sessions: int = MAX_SESSIONS, poll_interval: float = 0.25,
+                 max_connections: int = DEFAULT_MAX_CONNECTIONS, header_deadline: float = DEFAULT_HEADER_DEADLINE,
+                 body_deadline: float = DEFAULT_BODY_DEADLINE) -> None:
         if not isinstance(password, str) or not password:
             raise ValueError("a non-empty password is required")
         self.host = host
@@ -389,6 +467,9 @@ class ApiServer:
         self.web_root = web_root
         self.builtin_root = builtin_root
         self.timeout = timeout
+        self.max_connections = max_connections
+        self.header_deadline = header_deadline
+        self.body_deadline = body_deadline  # Task 20 may raise it for big uploads
         self._poll_interval = poll_interval  # also the worst-case delay of stop()
         self._clock = clock
         self._password_digest = hashlib.sha256(password.encode("utf-8", "surrogatepass")).digest()
@@ -449,12 +530,12 @@ class ApiServer:
         return hmac.compare_digest(hashlib.sha256(candidate).digest(), self._password_digest)
 
     def _limited(self, ip: str) -> None:
-        wait = self.limiter.retry_after(ip)
+        wait = self.limiter.retry_after(rate_key(ip))
         if wait:
             raise HttpError(429, "rate_limited", "Too many failed attempts; try again later", {"Retry-After": str(wait)})
 
     def _failed(self, ip: str) -> None:
-        count = self.limiter.record_failure(ip)
+        count = self.limiter.record_failure(rate_key(ip))
         if count == 1:
             log.info("web server: failed authentication from %s", ip)
         elif count == 5:
@@ -471,7 +552,7 @@ class ApiServer:
                     return "bearer"
                 self._failed(ip)
                 raise HttpError(401, "unauthorized", "Invalid credentials")
-        if self.sessions.valid(cookie_value(headers.get("Cookie"), "session")):
+        if any(self.sessions.valid(token) for token in cookie_values(headers.get("Cookie"), "session")):
             return "cookie"
         raise HttpError(401, "unauthorized", "Authentication required")
 
@@ -498,13 +579,15 @@ class ApiServer:
         data = req.json()
         password = data.get("password") if isinstance(data, dict) else None
         if isinstance(password, str) and self._password_ok(password.encode("utf-8", "surrogatepass")):
-            self.limiter.reset(req.client_ip)
-            self.sessions.revoke(cookie_value(req.headers.get("Cookie"), "session"))
+            self.limiter.reset(rate_key(req.client_ip))
+            for old in cookie_values(req.headers.get("Cookie"), "session"):
+                self.sessions.revoke(old)
             token = self.sessions.create()
             return Response(body={"ok": True}, headers={"Set-Cookie": self._cookie(token, int(self.sessions.ttl))})
         self._failed(req.client_ip)
         raise HttpError(401, "unauthorized", "Wrong password")
 
     def _logout(self, req: Request) -> Response:
-        self.sessions.revoke(cookie_value(req.headers.get("Cookie"), "session"))
+        for old in cookie_values(req.headers.get("Cookie"), "session"):
+            self.sessions.revoke(old)
         return Response(body={"ok": True}, headers={"Set-Cookie": self._cookie("", 0)})

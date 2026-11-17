@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 from collections import OrderedDict
@@ -367,15 +368,37 @@ class SessionStore:
             self._sessions.clear()
 
 
-def cookie_value(header: Optional[str], name: str) -> Optional[str]:
-    """One cookie from a `Cookie` header (no exceptions on garbage)."""
+def cookie_values(header: Optional[str], name: str) -> List[str]:
+    """Every value of the cookie `name` in a `Cookie` header, in order (no exceptions on garbage)."""
     if not header:
-        return None
+        return []
+    values = []
     for part in header.split(";"):
         key, sep, value = part.strip().partition("=")
         if sep and key == name:
-            return value
-    return None
+            values.append(value)
+    return values
+
+
+def cookie_value(header: Optional[str], name: str) -> Optional[str]:
+    """The first value of the cookie `name`, or None."""
+    values = cookie_values(header, name)
+    return values[0] if values else None
+
+
+def rate_key(ip: str) -> str:
+    """The rate-limiter key: IPv6 clients share one budget per /64 (one host owns a whole /64 of addresses);
+    IPv4 and IPv4-mapped IPv6 stay per address; anything unparsable is its own key."""
+    text = ip.split("%", 1)[0] if ":" in ip else ip
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return ip
+    if addr.version == 6:
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network("%s/64" % addr, strict=False))
+    return str(addr)
 
 
 # ---------------------------------------------------------------- static files, MIME, ranges
@@ -441,7 +464,7 @@ def resolve_static(root: str, rel_raw: str, index: Optional[str] = "index.html")
 
 
 UNSATISFIABLE = object()
-_RANGE = re.compile(r"^bytes=\s*([0-9]*)-([0-9]*)$", re.IGNORECASE)
+_RANGE = re.compile(r"^bytes=\s*([0-9]{0,18})-([0-9]{0,18})$", re.IGNORECASE)  # bounded: int() of a huge digit string can raise
 
 
 def parse_range(header: str, size: int) -> Any:
@@ -468,12 +491,20 @@ def parse_range(header: str, size: int) -> Any:
 
 
 class BodyReader(io.RawIOBase):
-    """The request body, bounded to Content-Length; tracks how much the handler left unread."""
+    """The request body, bounded to Content-Length; tracks how much the handler left unread.
 
-    def __init__(self, raw: BinaryIO, length: int) -> None:
+    With a `deadline` (absolute, `time.monotonic()` based) and a `sock`, every read first shrinks the socket
+    timeout to the time left (at most `idle`) and raises `socket.timeout` once the deadline has passed, so a
+    client that drips the body cannot hold the connection past it. Reads use `read1` (one receive at most) so
+    the deadline is re-checked between receives."""
+
+    def __init__(self, raw: BinaryIO, length: int, sock: Any = None, deadline: Optional[float] = None, idle: Optional[float] = None) -> None:
         super().__init__()
         self._raw = raw
         self.remaining = length
+        self._sock = sock
+        self._deadline = deadline
+        self._idle = idle
 
     def readable(self) -> bool:
         return True
@@ -482,7 +513,72 @@ class BodyReader(io.RawIOBase):
         n = min(len(buffer), self.remaining)
         if n <= 0:
             return 0
-        data = self._raw.read(n)
+        if self._deadline is not None and self._sock is not None:
+            left = self._deadline - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("request body deadline passed")
+            self._sock.settimeout(min(self._idle, left) if self._idle else left)
+        reader = getattr(self._raw, "read1", None) or self._raw.read
+        data = reader(n)
         buffer[: len(data)] = data
         self.remaining -= len(data) if data else self.remaining  # EOF: nothing more will come
         return len(data)
+
+
+class HeaderReader:
+    """Wraps the connection's buffered reader while a request line and headers are read.
+
+    Waiting for the first byte of a request is bounded by the per-receive idle timeout only; from the first byte
+    on, the *whole* request line plus headers must arrive within `deadline` seconds in total (a client dripping
+    one header per second is cut off). `readline` is the only call http.server makes; everything else is
+    delegated to the real reader."""
+
+    def __init__(self, raw: BinaryIO, sock: Any, idle: float, deadline: float) -> None:
+        self._raw = raw
+        self._sock = sock
+        self._idle = idle
+        self._span = deadline
+        self._deadline: Optional[float] = None
+        self._waiting = True
+
+    def begin_request(self) -> None:
+        self._deadline = None
+        self._waiting = True
+        self._sock.settimeout(self._idle)
+
+    def end_headers(self) -> None:
+        self._deadline = None
+        self._waiting = False
+        self._sock.settimeout(self._idle)
+
+    def _arm(self) -> None:
+        if self._deadline is None:
+            self._sock.settimeout(self._idle)
+            return
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("request header deadline passed")
+        self._sock.settimeout(min(self._idle, left))
+
+    def readline(self, limit: Optional[int] = -1) -> bytes:
+        if limit is None or limit < 0:
+            limit = 65537
+        out = bytearray()
+        while len(out) < limit:
+            self._arm()
+            available = self._raw.peek(1)  # at most one receive when the buffer is empty
+            if not available:
+                break  # EOF
+            if self._waiting:
+                self._waiting = False
+                self._deadline = time.monotonic() + self._span
+            room = limit - len(out)
+            newline = available.find(b"\n", 0, room)
+            take = newline + 1 if newline >= 0 else min(len(available), room)
+            out += self._raw.read(take)  # served from the buffer: no receive
+            if newline >= 0:
+                break
+        return bytes(out)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._raw, name)

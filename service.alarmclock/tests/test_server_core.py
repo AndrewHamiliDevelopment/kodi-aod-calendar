@@ -8,7 +8,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -155,6 +155,12 @@ def build_router(test_file: str) -> Router:
     r.add("GET", "/api/html", lambda req: Response(body=b"<p>x</p>", content_type="text/html; charset=utf-8"))
     r.add("GET", "/api/open", lambda req: Response(body={"open": True}), auth=False)
     r.add("GET", "/api/info", lambda req: Response(body={"ua": req.headers.get("USER-AGENT"), "ip": req.client_ip, "q": req.query, "path": req.path}))
+    r.add("GET", "/api/bad-json", lambda req: Response(body={"x": {1, 2}}))
+    r.add("GET", "/api/nan", lambda req: Response(body={"x": float("nan")}))
+    r.add("GET", "/api/str-body", lambda req: Response(body="h\u00e9llo"))
+    r.add("GET", "/api/str-html", lambda req: Response(body="<b>x</b>", content_type="text/html; charset=utf-8"))
+    r.add("GET", "/api/bad-type", lambda req: Response(body=12345))
+    r.add("GET", "/api/bad-status", lambda req: Response(status="200", body={"a": 1}))
     r.add("GET", "/api/nocontent", lambda req: Response(status=204))
     r.add("GET", "/api/headers", lambda req: Response(body={"x": 1}, headers={"X-Custom": "yes\r\nInjected: 1"}))
     return r
@@ -1106,3 +1112,302 @@ def test_concurrent_requests(env):
     [t.start() for t in threads]
     [t.join(10) for t in threads]
     assert results == [200] * 60
+
+
+# ---------------------------------------------------------------- fix round 1: response hygiene
+
+def test_unencodable_bodies_become_a_clean_500(env, monkeypatch):
+    import xbmc
+    logged: List[str] = []
+    monkeypatch.setattr(xbmc, "log", lambda msg, level=0: logged.append(str(msg)))
+    conn = http.client.HTTPConnection("127.0.0.1", env.port, timeout=5)
+    try:
+        for path in ("/api/bad-json", "/api/nan", "/api/bad-type", "/api/bad-status"):
+            conn.request("GET", path, headers={"Authorization": "Bearer pw"})
+            r = conn.getresponse()
+            body = r.read()
+            assert r.status == 500, path
+            assert json.loads(body) == {"error": {"code": "internal", "message": "Internal server error"}}, path
+        # the same keep-alive connection is still in sync
+        conn.request("GET", "/api/ping", headers={"Authorization": "Bearer pw"})
+        assert conn.getresponse().status == 200
+    finally:
+        conn.close()
+    assert any("Traceback" in m for m in logged)
+
+
+def test_str_body_is_utf8_text(env):
+    r = env.client.get("/api/str-body", auth="Bearer pw")
+    assert r.status == 200 and r.body == "h\u00e9llo".encode("utf-8") and r.header("Content-Type") == "text/plain; charset=utf-8"
+    r = env.client.get("/api/str-html", auth="Bearer pw")
+    assert r.body == b"<b>x</b>" and r.header("Content-Type") == "text/html; charset=utf-8"
+    assert r.header("Content-Security-Policy")
+
+
+@pytest.mark.parametrize("value", ["bytes=" + "9" * 5000 + "-", "bytes=0-" + "9" * 5000, "bytes=" + "1" * 19 + "-", "bytes=-" + "7" * 4300])
+def test_huge_range_numbers_are_ignored(env, value):
+    r = env.client.get("/js/app.js", headers={"Range": value})
+    assert r.status == 200 and r.body == b"console.log('hi');"
+    r = get_range(env, value)
+    assert r.status == 200 and r.body == FILE_BYTES
+    from resources.lib.httpcore import parse_range
+    assert parse_range(value, 1000) is None
+
+
+def test_failure_mid_stream_closes_without_a_second_response(env, tmp_path, monkeypatch):
+    big = tmp_path / "mid.bin"
+    big.write_bytes(b"\0" * (1024 * 1024))
+    calls = {"n": 0}
+
+    class Boom:
+        def __init__(self, f):
+            self._f = f
+
+        def read(self, n=-1):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise RuntimeError("boom mid-stream")
+            return self._f.read(n)
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return self._f.close()
+
+    real_open = open
+    monkeypatch.setattr(server_module, "open", lambda p, mode="r": Boom(real_open(p, mode)) if str(p) == str(big) else real_open(p, mode), raising=False)
+    r = Router()
+    r.add("GET", "/api/mid", lambda req: Response(file_path=str(big)))
+    srv = ApiServer(host="127.0.0.1", port=0, password=PW, web_root=str(tmp_path), builtin_root=str(tmp_path), router=r, poll_interval=0.01)
+    srv.start()
+    try:
+        raw = raw_exchange(srv.port, b"GET /api/mid HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n")
+        assert raw.count(b"HTTP/1.1 ") == 1 and status_of(raw) == 200 and b"internal" not in raw
+        assert len(raw.partition(b"\r\n\r\n")[2]) < 1024 * 1024
+        assert Client(srv.port).get("/api/ping", auth="Bearer pw").status == 200
+    finally:
+        srv.stop()
+
+
+# ---------------------------------------------------------------- fix round 1: connection cap and deadlines
+
+def _handler_threads(before):
+    return [t for t in threading.enumerate() if t not in before and t.is_alive() and t.name != "alarmclock-http"]
+
+
+def _eventually(predicate, timeout=3.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def test_connection_cap_limits_handler_threads(make_env):
+    before = set(threading.enumerate())
+    e = make_env(max_connections=4, timeout=10)
+    socks = []
+    try:
+        for _ in range(12):
+            socks.append(socket.create_connection(("127.0.0.1", e.port), timeout=3))  # idle: nothing sent
+        time.sleep(0.3)
+        assert len(_handler_threads(before)) <= 4
+        # the excess connections were closed by the server, the first ones are held open
+        closed = 0
+        for sk in socks:
+            sk.settimeout(0.2)
+            try:
+                if sk.recv(1) == b"":
+                    closed += 1
+            except socket.timeout:
+                pass
+            except OSError:
+                closed += 1
+        assert closed >= 12 - 4
+        assert len(_handler_threads(before)) <= 4
+        for sk in socks:
+            sk.close()
+        socks = []
+
+        def serves():
+            try:
+                return e.client.get("/api/ping", auth="Bearer pw").status == 200
+            except (OSError, http.client.HTTPException):
+                return False
+        assert _eventually(serves)  # slots come back once the idle clients are gone
+    finally:
+        for sk in socks:
+            sk.close()
+
+
+def test_connection_slots_are_released_on_every_path(make_env):
+    e = make_env(max_connections=2, timeout=0.3)
+    for _ in range(3 * 2 + 4):
+        assert e.client.get("/api/ping", auth="Bearer pw").status == 200
+        assert e.client.get("/api/ping").status == 401
+        assert e.client.get("/api/nothing", auth="Bearer pw").status == 404
+        assert e.client.request("POST", "/api/small", body=b"x" * 50, auth="Bearer pw").status == 413
+        assert e.client.get("/api/boom", auth="Bearer pw").status == 500
+        assert e.client.get("/api/bad-json", auth="Bearer pw").status == 500
+        assert e.client.get("/api/test-file", auth="Bearer pw", headers={"Range": "bytes=5000-"}).status == 416
+        raw_exchange(e.port, b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n", read_timeout=1)  # 411
+    # timeout path: fill both slots with silent clients, the server's own timeout frees them
+    stalled = [socket.create_connection(("127.0.0.1", e.port), timeout=3) for _ in range(2)]
+    try:
+        for sk in stalled:
+            sk.settimeout(3)
+            assert sk.recv(1) == b""
+    finally:
+        for sk in stalled:
+            sk.close()
+    assert _eventually(lambda: e.client.get("/api/ping", auth="Bearer pw").status == 200)
+
+
+def test_slot_released_when_the_thread_cannot_start(make_env, monkeypatch):
+    e = make_env(max_connections=1)
+    httpd = e.server._httpd
+    original = threading.Thread.start
+    state = {"fail": True}
+
+    def flaky(self):
+        if state["fail"] and "process_request_thread" in repr(getattr(self, "_target", None)):
+            state["fail"] = False
+            raise RuntimeError("can't start new thread")
+        return original(self)
+
+    monkeypatch.setattr(threading.Thread, "start", flaky)
+    try:
+        e.client.get("/api/ping", auth="Bearer pw")
+    except (OSError, http.client.HTTPException):
+        pass
+    assert not state["fail"], "the thread start failure was not triggered"
+    assert _eventually(lambda: e.client.get("/api/ping", auth="Bearer pw").status == 200)
+    assert _eventually(lambda: httpd._slots.acquire(blocking=False))  # the slot is free again (handler thread finished)
+    assert not httpd._slots.acquire(blocking=False)  # and there is exactly one
+    httpd._slots.release()
+
+
+def _drip(port, prefix, chunk_for, limit=60):
+    """Send `prefix`, then one small chunk every ~0.1 s until the server closes the connection; return seconds taken."""
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    started = time.time()
+    end = None
+    try:
+        s.sendall(prefix)
+        for i in range(limit):
+            try:
+                s.sendall(chunk_for(i))
+            except OSError:
+                end = time.time()
+                break
+            s.settimeout(0.1)
+            try:
+                if s.recv(1) == b"":
+                    end = time.time()
+                    break
+            except socket.timeout:
+                pass
+            except OSError:
+                end = time.time()
+                break
+    finally:
+        s.close()
+    return None if end is None else end - started
+
+
+def test_drip_feeding_headers_is_cut_at_the_header_deadline(make_env):
+    e = make_env(timeout=5, header_deadline=0.6)
+    took = _drip(e.port, b"GET /api/ping HTTP/1.1\r\n", lambda i: b"X-Drip-%d: 1\r\n" % i)
+    assert took is not None and took < 3.5
+    assert e.client.get("/api/ping", auth="Bearer pw").status == 200
+
+
+def test_drip_inside_one_header_line_is_cut(make_env):
+    e = make_env(timeout=5, header_deadline=0.5)
+    took = _drip(e.port, b"GET /api/ping HTTP/1.1\r\nX-Long: ", lambda i: b"a")
+    assert took is not None and took < 3.5
+
+
+def test_idle_keepalive_is_not_cut_by_the_header_deadline(make_env):
+    e = make_env(timeout=5, header_deadline=0.4)
+    conn = http.client.HTTPConnection("127.0.0.1", e.port, timeout=5)
+    try:
+        conn.request("GET", "/api/ping", headers={"Authorization": "Bearer pw"})
+        assert conn.getresponse().read()
+        time.sleep(0.9)  # idle longer than the header deadline, shorter than the idle timeout
+        conn.request("GET", "/api/ping", headers={"Authorization": "Bearer pw"})
+        assert conn.getresponse().status == 200
+    finally:
+        conn.close()
+
+
+def test_drip_feeding_a_body_is_cut_at_the_body_deadline(make_env):
+    e = make_env(timeout=5, body_deadline=0.6)
+    prefix = b"PUT /api/upload HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nContent-Length: 100000\r\n\r\n"
+    took = _drip(e.port, prefix, lambda i: b"z")
+    assert took is not None and took < 3.5
+    assert e.client.get("/api/ping", auth="Bearer pw").status == 200
+    big = b"q" * (2 * 1024 * 1024)  # a normal upload inside the deadline is unaffected
+    assert e.client.request("PUT", "/api/upload", body=big, auth="Bearer pw").json() == {"n": len(big)}
+
+
+def test_non_lan_peer_is_dropped_at_accept_without_a_thread(make_env):
+    before = set(threading.enumerate())
+    e = make_env(max_connections=3)
+    httpd = e.server._httpd
+    assert httpd.verify_request(None, ("127.0.0.1", 1)) and httpd.verify_request(None, ("::1", 1, 0, 0))
+    assert not httpd.verify_request(None, ("8.8.8.8", 1)) and not httpd.verify_request(None, ("2001:4860:4860::8888", 1, 0, 0))
+    ours, theirs = socket.socketpair()
+    theirs.settimeout(3)
+    real_get_request = httpd.get_request
+    httpd.get_request = lambda: (ours, ("8.8.8.8", 4444))  # type: ignore[assignment]
+    try:
+        httpd._handle_request_noblock()
+    finally:
+        httpd.get_request = real_get_request  # type: ignore[assignment]
+    assert theirs.recv(10) == b""  # closed, nothing answered
+    theirs.close()
+    assert not _handler_threads(before)
+    for _ in range(3):
+        assert httpd._slots.acquire(blocking=False)  # the dropped peer never took a slot
+    for _ in range(3):
+        httpd._slots.release()
+
+
+# ---------------------------------------------------------------- fix round 1: rate-limit key, cookies
+
+def test_rate_key_unit():
+    from resources.lib.httpcore import rate_key
+    assert rate_key("192.168.1.5") == "192.168.1.5"
+    assert rate_key("::ffff:192.168.1.5") == "192.168.1.5"
+    assert rate_key("fd00::1") == rate_key("fd00::ffff:1:2") == rate_key("fd00:0:0:0:ffff::9") == "fd00::/64"
+    assert rate_key("fd00:0:0:1::1") != rate_key("fd00::1")
+    assert rate_key("fe80::1%eth0") == rate_key("fe80::5")
+    assert rate_key("junk") == "junk"
+
+
+def test_ipv6_clients_share_the_budget_per_64(make_env, monkeypatch):
+    e = make_env()
+    addresses = iter(["fd00::1", "fd00::2", "fd00::3", "fd00::dead:beef", "fd00::4", "fd00::5"])
+    monkeypatch.setattr(ApiServer, "resolve_client_ip", lambda self, addr: next(addresses))
+    codes = [e.client.post_json("/api/login", {"password": "bad"}).status for _ in range(6)]
+    assert codes == [401] * 5 + [429]
+    monkeypatch.setattr(ApiServer, "resolve_client_ip", lambda self, addr: "fd00:0:0:1::7")  # another /64
+    assert e.client.post_json("/api/login", {"password": "bad"}).status == 401
+    monkeypatch.setattr(ApiServer, "resolve_client_ip", lambda self, addr: "::ffff:192.168.1.9")  # IPv4-mapped: per address
+    assert e.client.post_json("/api/login", {"password": "bad"}).status == 401
+
+
+def test_any_valid_session_cookie_authenticates(env):
+    good = env.client.login()
+    header = "session=forged1; session=forged2; " + good + "; session=forged3"
+    assert env.client.get("/api/ping", cookie=header).status == 200
+    assert env.client.get("/api/ping", cookie="session=forged1; session=forged2").status == 401
+    r = env.client.request("POST", "/api/logout", body=b"", cookie="session=forged1; " + good)
+    assert r.status == 200
+    assert env.client.get("/api/ping", cookie=good).status == 401  # logout revoked every session cookie it carried
