@@ -6,6 +6,7 @@ import http.client
 import json
 import threading
 import time
+from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
@@ -13,6 +14,9 @@ import pytest
 from resources.lib import config as config_module
 from resources.lib.aod import templates
 from resources.lib.api import MAX_ALARMS, ApiDeps, register_routes
+from resources.lib.api_uploads import register_upload_routes
+from resources.lib.media import MAX_IMAGE_BYTES, Media
+from resources.lib.sounds import MAX_SOUND_BYTES, Sounds
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine
 from resources.lib.playback import Playback
@@ -21,6 +25,7 @@ from tests.fakes import FakeKodi
 from tests.helpers import T, make_alarm, make_cfg
 
 PW = "s3cret-pw"
+DEFAULT_WAV = str(Path(__file__).resolve().parents[1] / "resources" / "sounds" / "default_alarm.wav")
 VIDEO = dict(type="video", file="/m/a.mkv", position_s=123.4, paused=True, playlist_id=1, playlist_position=2)
 MONDAY_6 = T(2026, 11, 16, 6, 0, 0)
 
@@ -128,6 +133,7 @@ class Rig:
         self.router = Router()
         register_routes(self.router, ApiDeps(self.store, self.engine, self.aod, self.playback, clock=self.clock,
                                              now=lambda: self.now))
+        register_upload_routes(self.router, Sounds(str(tmp_path / "data"), DEFAULT_WAV), Media(str(tmp_path / "data")))
         self.server = ApiServer(host="127.0.0.1", port=0, password=PW, web_root=str(tmp_path), builtin_root=str(tmp_path),
                                 router=self.router, poll_interval=0.01)
         self.server.start()
@@ -531,8 +537,10 @@ def test_put_aod_invalid_is_422_with_path_and_does_not_notify(rig):
 
 def test_aod_routes_accept_larger_bodies_others_do_not(rig):
     limits = {(m, p): mb for m, p, _, mb in rig.router.routes}
+    uploads = {("PUT", "/api/sounds/{filename}"): MAX_SOUND_BYTES, ("PUT", "/api/media/{filename}"): MAX_IMAGE_BYTES}
     for (method, pattern), max_body in limits.items():
-        assert max_body == (262144 if pattern.startswith("/api/aod") else 65536), (method, pattern)
+        expected = uploads.get((method, pattern), 262144 if pattern.startswith("/api/aod") else 65536)
+        assert max_body == expected, (method, pattern)
     layers = [{"id": "t%d" % i, "type": "text", "x": 0, "y": 0, "w": 100, "h": 50, "opacity": 1.0, "text": "x" * 4000,
                "size": 45, "color": "#FFFFFF", "align": "left"} for i in range(20)]
     draft = aod_cfg("custom")
@@ -668,6 +676,12 @@ BODIES = {
     ("POST", "/api/aod/expand"): ({"template": "clock", "params": {}}, 200),
     ("POST", "/api/aod/controls"): ({"aod": aod_cfg()}, 200),
     ("PUT", "/api/playback"): (make_cfg()["playback"], 200),
+    ("PATCH", "/api/sounds/{id}"): ({"name": "x"}, 409),             # the default sound cannot be renamed
+}
+# Upload routes take a raw body: (bytes, Content-Type, status on a fresh rig).
+RAW = {
+    ("PUT", "/api/sounds/{filename}"): (b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\0" * 40, "audio/wav", 201),
+    ("PUT", "/api/media/{filename}"): (b"\x89PNG\r\n\x1a\n" + b"\0" * 40, "image/png", 201),
 }
 NO_BODY = {
     ("GET", "/api/state"): 200,
@@ -680,6 +694,12 @@ NO_BODY = {
     ("POST", "/api/aod/close"): 200,
     ("GET", "/api/aod/templates"): 200,
     ("GET", "/api/playback"): 200,
+    ("GET", "/api/sounds"): 200,
+    ("GET", "/api/sounds/{id}/file"): 200,                           # the bundled default sound
+    ("DELETE", "/api/sounds/{id}"): 409,                             # the default sound cannot be deleted
+    ("GET", "/api/media"): 200,
+    ("GET", "/api/media/{id}"): 404,
+    ("DELETE", "/api/media/{id}"): 404,
 }
 PLAYER_ROUTES = {("POST", "/api/alarms/{id}/test")}  # the only route that may take over the player (a test alarm)
 
@@ -689,18 +709,28 @@ def route_keys(rig):
 
 
 def test_every_route_is_listed(rig):
-    listed = set(BODIES) | set(NO_BODY) | PLAYER_ROUTES
+    listed = set(BODIES) | set(NO_BODY) | set(RAW) | PLAYER_ROUTES
     unlisted = sorted(route_keys(rig) - listed)
     assert not unlisted, "add these routes to BODIES or NO_BODY in tests/test_api.py: %r" % (unlisted,)
     assert not sorted(listed - route_keys(rig)), "the tables name routes that do not exist"
-    assert not (set(BODIES) | set(NO_BODY)) & PLAYER_ROUTES
+    assert not (set(BODIES) | set(NO_BODY) | set(RAW)) & PLAYER_ROUTES
+
+
+def fill(pattern):
+    """A concrete path: sound routes use the built-in `default` id, everything else the alarm `a1`."""
+    sounds = pattern.startswith("/api/sounds")
+    ext = "a.wav" if sounds else "a.png"
+    return pattern.replace("{id}", "default" if sounds else "a1").replace("{filename}", ext)
 
 
 def exercise_all_routes(rig):
     calls = [(k, v[0], v[1]) for k, v in BODIES.items()] + [(k, None, v) for k, v in NO_BODY.items()]
     calls.sort(key=lambda c: c[0][0] == "DELETE")  # deletes last, so the other routes find alarm a1
     for (method, pattern), body, expected in calls:
-        r = rig.request(method, pattern.replace("{id}", "a1"), body=body)
+        r = rig.request(method, fill(pattern), body=body)
+        assert r.status == expected, (method, pattern, r.status, r.text)
+    for (method, pattern), (data, ctype, expected) in RAW.items():
+        r = rig.request(method, fill(pattern), raw=data, headers={"Content-Type": ctype})
         assert r.status == expected, (method, pattern, r.status, r.text)
 
 

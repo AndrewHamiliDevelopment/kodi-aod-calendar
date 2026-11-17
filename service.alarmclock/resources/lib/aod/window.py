@@ -30,6 +30,7 @@ from resources.lib.aod.modes_calendar import (CalendarMode, ID_DATE as ID_CALEND
                                               ID_WEEK_FIRST as ID_CALENDAR_WEEK_FIRST,
                                               ID_WEEKDAY_FIRST as ID_CALENDAR_WEEKDAY_FIRST)
 from resources.lib.aod.modes_custom import LayerRenderer, RenderContext, make_resolver, select_layers
+from resources.lib.media import Media
 from resources.lib.playback import PlaybackReader
 
 ID_ROOT = 9000
@@ -82,6 +83,8 @@ class AodWindow(xbmcgui.WindowXML):
         # Kodi builds the native window from the positional arguments; extra keywords stay ours.
         self._auto_opened = auto_opened
         self._addon_path = ""
+        self._profile = ""                             # the add-on profile directory (config, media), like the service's
+        self._media: Optional[Media] = None
         self._controller: Optional[AodController] = None
         self._monitor: Optional[_AodMonitor] = None
         self._analog: Optional[AnalogMode] = None
@@ -117,6 +120,7 @@ class AodWindow(xbmcgui.WindowXML):
             addon = xbmcaddon.Addon()
             self._addon_path = addon.getAddonInfo("path")
             profile = xbmcvfs.translatePath(addon.getAddonInfo("profile"))
+            self._profile = profile
             config_path = os.path.join(profile, "config.json")
             reader = PlaybackReader()
             self._controller = AodController(
@@ -294,11 +298,20 @@ class AodWindow(xbmcgui.WindowXML):
 
     # --- digital and custom modes (LayerRenderer) ----------------------------------------
 
+    def _stored_media_path(self) -> Optional[Callable[[str], Optional[str]]]:
+        """`Media.path_for` over the profile directory (uploaded images), or None before the profile is known."""
+        if not self._profile:
+            return None
+        if self._media is None:
+            self._media = Media(self._profile)
+        return self._media.path_for
+
     def _apply_layers(self, view: dict) -> None:
         """Create the renderer if needed, hand it the layers of the view, and draw once; never raises."""
         try:
             if self._layers is None:
-                self._layers = LayerRenderer(self, make_resolver(self._addon_path, check_exists=True))
+                self._layers = LayerRenderer(self, make_resolver(self._addon_path, check_exists=True,
+                                                                 stored=self._stored_media_path()))
                 self._layers.set_offset(*self._controller.current_offset())
                 self._layers.set_suspended(self._ringing)    # born suspended when an alarm is ringing
             layers, error = select_layers(view["mode"], view["digital"], view["custom"],

@@ -79,7 +79,7 @@ class Plan(NamedTuple):
 def resolve_builtin(addon_dir: str, media_id) -> Optional[str]:
     """`builtin:<name>` -> <addon>/resources/media/<name>.png; anything else (or an unsafe name) -> None."""
     if not isinstance(media_id, str) or not media_id.startswith(BUILTIN_PREFIX):
-        return None                 # stored media ids resolve through the media store (a later task)
+        return None                 # stored (uploaded) media ids resolve through `make_resolver(stored=...)`
     name = media_id[len(BUILTIN_PREFIX):]
     if not name or "\\" in name or "\x00" in name or ".." in name or ":" in name or "%" in name:
         return None
@@ -90,11 +90,23 @@ def resolve_builtin(addon_dir: str, media_id) -> Optional[str]:
     return os.path.join(base, *parts) + ".png"
 
 
-def make_resolver(addon_dir: str, check_exists: bool = False) -> Callable[[str], Optional[str]]:
-    """A `resolve_media` for the renderer; with `check_exists` missing files resolve to None (remembered)."""
+def make_resolver(addon_dir: str, check_exists: bool = False,
+                  stored: Optional[Callable[[str], Optional[str]]] = None) -> Callable[[str], Optional[str]]:
+    """A `resolve_media` for the renderer. Built-in ids map into the add-on; with `check_exists` a missing built-in
+    file resolves to None (remembered). Any other id is an uploaded image: `stored` (e.g. `Media.path_for`) maps it to
+    a file path or None. Those answers are NOT remembered, because the uploader is another process and an image can
+    arrive after a first miss. Without `stored`, non-built-in ids resolve to None."""
     cache: Dict[str, Optional[str]] = {}
 
     def resolve(media_id: str) -> Optional[str]:
+        if isinstance(media_id, str) and not media_id.startswith(BUILTIN_PREFIX):
+            if stored is None:
+                return None
+            try:
+                return stored(media_id)
+            except Exception as exc:  # noqa: BLE001  (a broken media store must not break the clock)
+                log.warning("stored media lookup failed: %r", exc)
+                return None
         if media_id in cache:
             return cache[media_id]
         path = resolve_builtin(addon_dir, media_id)

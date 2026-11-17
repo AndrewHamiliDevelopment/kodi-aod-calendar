@@ -363,3 +363,11 @@ def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypat
     monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
     service.run()
     assert events == [("ringing", None), ("snooze", None)]
+
+
+def test_build_provides_the_media_store_for_the_web_server(tmp_path):
+    from resources.lib.media import Media
+    services = service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi())
+    assert isinstance(services.media, Media)
+    assert services.media.path_for("a" * 32) is None       # no server is started and nothing is created by build
+    assert not (tmp_path / "media").exists()

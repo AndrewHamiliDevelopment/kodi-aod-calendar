@@ -54,6 +54,16 @@ def _clean_name(name: Any) -> str:
     return text.strip()
 
 
+def clean_display_name(text: Any, limit: Optional[int] = MAX_NAME_CHARS) -> str:
+    """A display name for the UI: basename, whitespace runs become one space, control and format characters
+    (NUL, CR/LF, bidi overrides) are removed, trimmed and clipped to `limit` (None: not clipped). May be empty."""
+    text = str(text).replace("\\", "/").rsplit("/", 1)[-1]
+    text = "".join(" " if c.isspace() else c for c in text)
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
+    text = " ".join(text.split())
+    return text if limit is None else text[:limit].strip()
+
+
 def _ext_of(name: str) -> str:
     dot = name.rfind(".")
     return name[dot:].lower() if dot >= 0 else ""
@@ -125,7 +135,9 @@ class BlobStore:
             {"id": b.id, "display_name": b.display_name, "ext": b.ext, "size": b.size} for b in blobs]})
 
     def _present(self) -> List[Blob]:
-        return [b for b in self._entries() if os.path.isfile(self._file_path(b))]
+        # a symlink planted in the store directory is never a blob (it could point anywhere)
+        return [b for b in self._entries()
+                if os.path.isfile(self._file_path(b)) and not os.path.islink(self._file_path(b))]
 
     def _used(self) -> int:
         return sum(b.size for b in self._present())
@@ -163,7 +175,11 @@ class BlobStore:
         stem = stem[:max(MAX_NAME_CHARS - len(suffix), 0)].strip()
         return (stem or "unnamed") + suffix
 
-    def save(self, filename: str, stream: BinaryIO, length: int) -> Blob:
+    def save(self, filename: str, stream: BinaryIO, length: int, display_name: Optional[str] = None) -> Blob:
+        """Validate and store `length` bytes of `stream` (read in chunks of at most CHUNK_BYTES, never all at once).
+
+        `filename` supplies the extension (and, by default, the display name, extension included). With
+        `display_name` the name shown is that text, cleaned by `clean_display_name` ("unnamed" when empty)."""
         cleaned = _clean_name(filename)
         ext = _ext_of(cleaned)
         check = self._kinds.get(ext)
@@ -207,7 +223,9 @@ class BlobStore:
                     remaining -= len(chunk)
                 fh.flush()
                 os.fsync(fh.fileno())
-            blob = Blob(blob_id, self._display_name(cleaned, ext), ext, length)
+            shown = self._display_name(cleaned, ext) if display_name is None else (
+                clean_display_name(display_name) or "unnamed")
+            blob = Blob(blob_id, shown, ext, length)
             with self._lock:
                 if self._used() + length > self._max_total:  # another upload may have won meanwhile
                     raise BlobError("quota", "storage quota of %d bytes exceeded" % self._max_total)
@@ -226,7 +244,7 @@ class BlobStore:
             raise
 
     def rename(self, blob_id: str, name: str) -> Blob:
-        cleaned = _clean_name(name)[:MAX_NAME_CHARS].strip()
+        cleaned = clean_display_name(name)
         if not cleaned:
             raise BlobError("bad_name", "name is empty")
         with self._lock:

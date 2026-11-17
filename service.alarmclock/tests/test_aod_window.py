@@ -38,6 +38,8 @@ def test_window_module_has_no_player_api():
 
 # --- lifecycle (review fixes) ----------------------------------------------------------
 
+import io
+
 import pytest
 
 from resources.lib import config, ipc
@@ -125,7 +127,8 @@ def win(monkeypatch, published):
     w.addControl = lambda control: w.dynamic.append(control)
     w.removeControl = lambda control: w.dynamic.remove(control)
     monkeypatch.setattr(modes_custom, "make_control", lambda spec, dx, dy: DynamicControl(spec, dx, dy))
-    monkeypatch.setattr(window, "make_resolver", lambda addon_dir, check_exists=False: make_resolver(addon_dir))
+    monkeypatch.setattr(window, "make_resolver",
+                        lambda addon_dir, check_exists=False, stored=None: make_resolver(addon_dir, stored=stored))
     w._names = formats.ENGLISH
     native = []
     w._native_close = native
@@ -1473,3 +1476,20 @@ def test_a_notification_handler_failure_is_contained(lwin, monkeypatch):
 
 def test_the_window_reads_the_preview_property_through_ipc():
     assert "read_preview=ipc.read_preview" in SOURCE
+
+
+def test_the_layer_renderer_resolves_stored_media_from_the_profile_directory(lwin, monkeypatch, tmp_path):
+    """The AOD runs in its own process: it builds `Media` over the add-on profile, like the service does."""
+    import xbmcvfs
+    from resources.lib.media import Media
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
+    blob = Media(str(tmp_path)).save("pic.png", io.BytesIO(png), len(png))
+    win = lwin
+    layers = [{"id": "i", "type": "image", "x": 0, "y": 0, "w": 100, "h": 100, "opacity": 1.0, "src": blob.id,
+               "fit": "fit"},
+              {"id": "j", "type": "image", "x": 0, "y": 0, "w": 100, "h": 100, "opacity": 1.0, "src": "f" * 32,
+               "fit": "fit"}]
+    win.state["cfg"] = custom_config("freeform", layers=layers, dim_level=0.0)
+    win.onInit()
+    assert [c.spec.texture for c in win.dynamic] == [str(tmp_path / "media" / (blob.id + ".png"))]

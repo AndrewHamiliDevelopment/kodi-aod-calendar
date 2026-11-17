@@ -17,6 +17,7 @@ from resources.lib.aod.auto_open import AutoOpener, RingingOpener
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine, UiPort
 from resources.lib.kodi_ui import KodiUi
+from resources.lib.media import Media
 from resources.lib.playback import Playback
 from resources.lib.sounds import Sounds
 
@@ -55,6 +56,7 @@ class Services:
     notified_error: Optional[str] = field(default=None, repr=False)  # the last config problem shown
     auto_opener: Optional[AutoOpener] = None
     ringing_opener: Optional[RingingOpener] = None
+    media: Optional[Media] = None    # uploaded images; the web server (started by a later task) serves and stores them
 
     def _notify(self, message: str) -> None:
         try:
@@ -150,7 +152,7 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
             read_ringing=ipc.read_ringing, window_open=ipc.is_aod_open,
             open_window=lambda: ipc.open_aod(auto=True), now=now)
     services = Services(store=store, sounds=sounds, engine=engine, playback=playback, ui=ui,
-                        auto_opener=auto_opener, ringing_opener=ringing_opener)
+                        auto_opener=auto_opener, ringing_opener=ringing_opener, media=Media(data_dir))
     if store.last_error is not None:  # the file was already invalid at startup
         services.notified_error = store.last_error
         services._notify("config.json is invalid: using the last saved copy" if store.using_last_good

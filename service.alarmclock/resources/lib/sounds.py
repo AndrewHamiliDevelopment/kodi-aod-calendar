@@ -44,8 +44,8 @@ class Sounds:
     def list(self) -> List[Dict[str, Any]]:
         return [self._default_entry()] + [_entry(b) for b in self._store.list()]
 
-    def save(self, filename: str, stream: BinaryIO, length: int) -> Dict[str, Any]:
-        return _entry(self._store.save(filename, stream, length))
+    def save(self, filename: str, stream: BinaryIO, length: int, display_name: Optional[str] = None) -> Dict[str, Any]:
+        return _entry(self._store.save(filename, stream, length, display_name))
 
     def rename(self, sound_id: str, name: str) -> Dict[str, Any]:
         if sound_id == DEFAULT_ID:
