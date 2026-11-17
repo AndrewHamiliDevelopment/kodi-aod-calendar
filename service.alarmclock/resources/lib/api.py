@@ -1,0 +1,376 @@
+"""REST routes for state, alarms, display (AOD) and playback options (SPEC section 8).
+
+Thin handlers over `ConfigStore.update`, the alarm engine and the AOD port. Hard rules (SPEC section 2):
+ * this module never touches the player or the volume. The one route that makes sound is
+   `POST /api/alarms/{id}/test`, which asks the engine, and the engine goes through `Playback`'s gated take-over
+   exactly like a scheduled alarm. `PlaybackReader` is used read-only (`is_playing`);
+ * it imports nothing from Kodi, and `modes_custom.plan_controls` (pure) is the only AOD code it runs.
+
+Conventions:
+ * every body must be a JSON object (else 400 `bad_json`); a `ConfigError` becomes 422 `invalid` and its message
+   (which starts with the dotted field path) is clipped to 200 characters, so a client value is never echoed in full;
+ * `POST /api/alarms` generates the id on the server and rejects a client-supplied `id` with 422; `PUT
+   /api/alarms/{id}` replaces the alarm (fields left out fall back to the defaults) and the body `id`, when given,
+   must equal the path id; unknown alarm fields (also inside `volume` and `sound`) are 422, because the config
+   validator would silently drop them;
+ * the AOD routes accept bodies up to 256 KiB (custom layer sets, previews); every other route keeps 64 KiB.
+
+`register_routes` must run before the `ApiServer` is built (the server snapshots the router).
+"""
+from __future__ import annotations
+
+import functools
+import re
+import threading
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any, Callable, Dict, Iterable, Optional
+
+try:  # typing.Protocol exists from Python 3.8
+    from typing import Protocol
+except ImportError:  # pragma: no cover
+    Protocol = object  # type: ignore
+
+from resources.lib import config, log, scheduler
+from resources.lib.aod import formats, modes_custom, templates
+from resources.lib.config import ConfigError, ConfigStore
+from resources.lib.engine import AlarmEngine
+from resources.lib.httpcore import HttpError, Request, Response, Router
+from resources.lib.playback import PlaybackReader
+
+MAX_ALARMS = 50                 # the config validator has no cap of its own; this is the API's (creates only)
+TEST_INTERVAL = 5.0             # seconds between two test alarms of the same alarm id
+MESSAGE_MAX = 200               # longest error message returned for a validation failure
+AOD_MAX_BODY = 262144
+ALARM_FIELDS = frozenset(config.new_alarm())
+ALARM_NESTED = {"volume": frozenset(("start", "end", "ramp_seconds")), "sound": frozenset(("type", "id"))}
+_MEDIA_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_BUILTIN_PREFIX = modes_custom.BUILTIN_PREFIX
+
+
+class AodPort(Protocol):
+    def open(self) -> None: ...
+
+    def close(self) -> None: ...
+
+    def preview(self, aod_cfg: Optional[dict]) -> None: ...
+
+    def config_changed(self) -> None: ...
+
+
+@dataclass
+class ApiDeps:
+    store: ConfigStore
+    engine: AlarmEngine
+    aod: AodPort
+    reader: PlaybackReader
+    clock: Callable[[], float] = time.monotonic            # test-alarm rate limit
+    now: Callable[[], datetime] = datetime.now             # default `now` of /api/aod/controls (naive local)
+
+
+# --- small helpers ---------------------------------------------------------------------------------------
+
+def _clip(text: Any) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= MESSAGE_MAX else text[:MESSAGE_MAX - 3] + "..."
+
+
+def _invalid(message: Any) -> HttpError:
+    return HttpError(422, "invalid", _clip(message))
+
+
+def _body(req: Request) -> Dict[str, Any]:
+    data = req.json()
+    if not isinstance(data, dict):
+        raise HttpError(400, "bad_json", "Request body must be a JSON object")
+    return data
+
+
+def _only(data: Dict[str, Any], allowed: Iterable[str], path: str = "") -> None:
+    unknown = sorted(str(k) for k in data if k not in allowed)
+    if unknown:
+        raise _invalid("%s%s: unknown field" % (path, unknown[0]))
+
+
+def _ok() -> Response:
+    return Response(body={"ok": True})
+
+
+def _mapped(handler: Callable[[Request], Response]) -> Callable[[Request], Response]:
+    """The single place where a `ConfigError` turns into 422 (every other exception is the server's generic 500)."""
+    @functools.wraps(handler)
+    def wrapper(req: Request) -> Response:
+        try:
+            return handler(req)
+        except ConfigError as exc:
+            raise _invalid(exc) from None
+    return wrapper
+
+
+def _normalized_aod(value: Any) -> Dict[str, Any]:
+    """Validate an aod section with the store's own validator (a copy; paths start with `aod.`)."""
+    return config.validate({"aod": value})["aod"]
+
+
+def _alarm_input(data: Dict[str, Any]) -> Dict[str, Any]:
+    _only(data, ALARM_FIELDS)
+    for key, allowed in ALARM_NESTED.items():
+        if isinstance(data.get(key), dict):
+            _only(data[key], allowed, key + ".")
+    return data
+
+
+def _find(cfg: Dict[str, Any], alarm_id: str) -> Optional[Dict[str, Any]]:
+    for alarm in cfg["alarms"]:
+        if alarm["id"] == alarm_id:
+            return alarm
+    return None
+
+
+def _not_found() -> HttpError:
+    return HttpError(404, "not_found", "No such alarm")
+
+
+def _builtin_url(media_id: str) -> Optional[str]:
+    """`builtin:<name>` -> `/builtin/<name>.png`, with the on-device resolver's safe-name rule; else None."""
+    if modes_custom.resolve_builtin("/", media_id) is None:
+        return None
+    return "/builtin/%s.png" % media_id[len(_BUILTIN_PREFIX):]
+
+
+def _browser_media(media_id: str) -> Optional[str]:
+    if not isinstance(media_id, str):
+        return None
+    if media_id.startswith(_BUILTIN_PREFIX):
+        return _builtin_url(media_id)
+    return "/api/media/" + media_id if _MEDIA_ID.fullmatch(media_id) else None
+
+
+# --- routes ---------------------------------------------------------------------------------------------
+
+def register_routes(router: Router, deps: ApiDeps) -> None:
+    store, engine, aod, reader = deps.store, deps.engine, deps.aod, deps.reader
+    test_lock = threading.Lock()
+    test_last: Dict[str, float] = {}
+    player_read_failing = [False]
+
+    def route(method: str, pattern: str, handler: Callable[[Request], Response], max_body: Optional[int] = None) -> None:
+        if max_body is None and pattern.startswith("/api/aod"):
+            max_body = AOD_MAX_BODY
+        extra = {} if max_body is None else {"max_body": max_body}
+        router.add(method, pattern, _mapped(handler), **extra)
+
+    # state ----------------------------------------------------------------------------------------------
+
+    def is_playing() -> Optional[bool]:
+        try:
+            value = bool(reader.is_playing())
+        except Exception as exc:  # noqa: BLE001  (a player read must never take the state route down)
+            if not player_read_failing[0]:
+                player_read_failing[0] = True
+                log.warning("api: reading the player state failed: %r", exc)
+            return None
+        player_read_failing[0] = False
+        return value
+
+    def get_state(req: Request) -> Response:
+        upcoming = engine.next_alarm()
+        return Response(body={
+            "config": store.get(),
+            "next_alarm": {"id": upcoming[0], "fire_at": upcoming[1].isoformat()} if upcoming else None,
+            "ringing": engine.status(),
+            "playing": is_playing(),
+            "config_error": store.last_error,
+            "using_last_good": store.using_last_good,
+        })
+
+    # alarms ---------------------------------------------------------------------------------------------
+
+    def list_alarms(req: Request) -> Response:
+        return Response(body=store.get()["alarms"])
+
+    def create_alarm(req: Request) -> Response:
+        data = _alarm_input(_body(req))
+        if "id" in data:
+            raise _invalid("id: is generated by the server")
+        alarm = config.new_alarm(**data)
+
+        def add(cfg: Dict[str, Any]) -> None:
+            if len(cfg["alarms"]) >= MAX_ALARMS:
+                raise _invalid("alarms: at most %d alarms are allowed" % MAX_ALARMS)
+            cfg["alarms"].append(alarm)
+
+        saved = _find(store.update(add), alarm["id"])
+        return Response(201, saved, {"Location": "/api/alarms/" + alarm["id"]})
+
+    def replace_alarm(req: Request) -> Response:
+        alarm_id = req.params["id"]
+        data = _alarm_input(_body(req))
+        if "id" in data and data["id"] != alarm_id:
+            raise _invalid("id: must match the id in the URL")
+        data["id"] = alarm_id
+        alarm = config.new_alarm(**data)
+
+        def replace(cfg: Dict[str, Any]) -> None:
+            for index, existing in enumerate(cfg["alarms"]):
+                if existing["id"] == alarm_id:
+                    cfg["alarms"][index] = alarm
+                    return
+            raise _not_found()
+
+        return Response(body=_find(store.update(replace), alarm_id))
+
+    def delete_alarm(req: Request) -> Response:
+        alarm_id = req.params["id"]
+
+        def remove(cfg: Dict[str, Any]) -> None:
+            kept = [a for a in cfg["alarms"] if a["id"] != alarm_id]
+            if len(kept) == len(cfg["alarms"]):
+                raise _not_found()
+            cfg["alarms"] = kept
+
+        store.update(remove)  # a ringing or snoozed alarm is cancelled by the engine itself on its next tick
+        return Response(204)
+
+    def test_alarm(req: Request) -> Response:
+        alarm_id = req.params["id"]
+        if _find(store.get(), alarm_id) is None:
+            raise _not_found()
+        with test_lock:
+            now = deps.clock()
+            for key in [k for k, t in test_last.items() if now - t >= TEST_INTERVAL]:
+                del test_last[key]
+            last = test_last.get(alarm_id)
+            if last is not None:
+                wait = max(1, int(TEST_INTERVAL - (now - last) + 0.999))
+                raise HttpError(429, "rate_limited", "A test alarm was just started; wait a few seconds",
+                                {"Retry-After": str(wait)})
+            test_last[alarm_id] = now
+        if not engine.fire_test(alarm_id):
+            with test_lock:
+                test_last.pop(alarm_id, None)  # nothing started: do not use up the budget
+            if engine.status()["state"] != "idle":
+                raise HttpError(409, "already_ringing", "An alarm is already active")
+            raise _not_found()
+        return Response(202, {"ok": True})
+
+    def snooze(req: Request) -> Response:
+        if not engine.snooze():
+            raise HttpError(409, "not_ringing", "No alarm is ringing")
+        return _ok()
+
+    def dismiss(req: Request) -> Response:
+        if not engine.dismiss():
+            raise HttpError(409, "not_ringing", "No alarm is ringing")
+        return _ok()
+
+    # aod ------------------------------------------------------------------------------------------------
+
+    def get_aod(req: Request) -> Response:
+        return Response(body=store.get()["aod"])
+
+    def put_aod(req: Request) -> Response:
+        data = _body(req)
+        saved = store.update(lambda cfg: cfg.__setitem__("aod", data))
+        aod.preview(None)       # a saved config replaces any draft on the TV
+        aod.config_changed()
+        return Response(body=saved["aod"])
+
+    def open_aod(req: Request) -> Response:
+        aod.open()
+        return _ok()
+
+    def close_aod(req: Request) -> Response:
+        aod.close()
+        return _ok()
+
+    def preview_aod(req: Request) -> Response:
+        data = _body(req)
+        _only(data, ("aod",))
+        if "aod" not in data:
+            raise _invalid("aod: is required (an object, or null to clear the preview)")
+        draft = data["aod"]
+        if draft is None:
+            aod.preview(None)
+        elif isinstance(draft, dict):
+            aod.preview(_normalized_aod(draft))
+        else:
+            raise _invalid("aod: must be an object or null")
+        return _ok()
+
+    def expand(req: Request) -> Response:
+        data = _body(req)
+        _only(data, ("template", "params"))
+        try:
+            return Response(body={"layers": templates.expand(data.get("template"), data.get("params", {}))})
+        except ValueError as exc:
+            raise _invalid(exc) from None
+
+    def describe(req: Request) -> Response:
+        return Response(body=templates.describe())
+
+    def controls(req: Request) -> Response:
+        data = _body(req)
+        _only(data, ("aod", "now"))
+        if "aod" not in data:
+            raise _invalid("aod: is required")
+        cfg = _normalized_aod(data["aod"])
+        raw_now = data.get("now")
+        if raw_now is None:
+            now = deps.now()
+        else:
+            try:
+                if not isinstance(raw_now, str):
+                    raise ValueError("not a string")
+                now = datetime.fromisoformat(raw_now)
+            except ValueError:
+                raise _invalid("now: must be an ISO 8601 date and time, e.g. 2026-11-16T06:30:05") from None
+            if now.tzinfo is not None:
+                now = now.astimezone().replace(tzinfo=None)
+        mode = cfg["mode"]
+        try:
+            if mode == "digital":
+                layers = templates.digital_layers(cfg["digital"], cfg["common"]["show_next_alarm"])
+            elif mode == "custom":
+                layers = templates.effective_layers(cfg["custom"])
+            else:
+                raise HttpError(400, "unsupported_mode", "Mode %s is drawn by the browser itself" % mode)
+        except ValueError as exc:
+            raise _invalid("aod.custom: %s" % exc) from None
+        status = engine.status()
+        snooze_until = None
+        if status["state"] == "snoozed" and status.get("next_fire"):
+            snooze_until = datetime.fromisoformat(str(status["next_fire"]))
+        ctx = modes_custom.RenderContext(formats.ENGLISH, scheduler.next_alarm(store.get()["alarms"], now), snooze_until)
+        specs = modes_custom.plan_controls(layers, _browser_media, now, ctx)
+        return Response(body={"layers": layers, "controls": [asdict(spec) for spec in specs]})
+
+    # playback options -----------------------------------------------------------------------------------
+
+    def get_playback(req: Request) -> Response:
+        return Response(body=store.get()["playback"])
+
+    def put_playback(req: Request) -> Response:
+        data = _body(req)
+        _only(data, config.DEFAULT_CONFIG["playback"])
+        return Response(body=store.update(lambda cfg: cfg.__setitem__("playback", data))["playback"])
+
+    route("GET", "/api/state", get_state)
+    route("GET", "/api/alarms", list_alarms)
+    route("POST", "/api/alarms", create_alarm)
+    route("PUT", "/api/alarms/{id}", replace_alarm)
+    route("DELETE", "/api/alarms/{id}", delete_alarm)
+    route("POST", "/api/alarms/{id}/test", test_alarm)
+    route("POST", "/api/alarm/snooze", snooze)
+    route("POST", "/api/alarm/dismiss", dismiss)
+    route("GET", "/api/aod", get_aod)
+    route("PUT", "/api/aod", put_aod)
+    route("POST", "/api/aod/open", open_aod)
+    route("POST", "/api/aod/close", close_aod)
+    route("POST", "/api/aod/preview", preview_aod)
+    route("POST", "/api/aod/expand", expand)
+    route("POST", "/api/aod/controls", controls)
+    route("GET", "/api/aod/templates", describe)
+    route("GET", "/api/playback", get_playback)
+    route("PUT", "/api/playback", put_playback)
