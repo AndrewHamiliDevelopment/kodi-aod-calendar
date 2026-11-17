@@ -29,6 +29,10 @@ export function unmount() {
   current = null;
 }
 
+export function flush() {
+  return current ? current.flush() : Promise.resolve();
+}
+
 export async function canLeave() {
   return current ? current.canLeave() : true;
 }
@@ -138,6 +142,7 @@ function createDisplay(container, ctx) {
   }
 
   function edit(path, value) {
+    if (saving) return;                       // the form is locked while a Save is in flight
     setPath(draft, path, value);
     afterEdit();
   }
@@ -380,6 +385,8 @@ function createDisplay(container, ctx) {
 
   // --- action bar ---------------------------------------------------------------------------------------------
 
+  // one outer fieldset: disabling it disables every control inside, so edits cannot slip in while a Save is in flight
+  const lock = h('fieldset', { class: 'lock' });
   const stateText = h('span', { class: 'bar-state', role: 'status' });
   const discardBtn = h('button', { type: 'button', class: 'btn', onClick: () => discard() }, 'Discard');
   const saveBtn = h('button', { type: 'button', class: 'btn btn-primary', onClick: () => save() }, 'Save');
@@ -409,6 +416,7 @@ function createDisplay(container, ctx) {
   async function save() {
     if (!dirty() || saving) return;
     saving = true;
+    lock.disabled = true;
     updateBar();
     try {
       const response = await sendJson('PUT', '/api/aod', draft);
@@ -426,6 +434,7 @@ function createDisplay(container, ctx) {
       if (!isUnauthorized(err)) ctx.toast(describeError(err), 'error');
     } finally {
       saving = false;
+      lock.disabled = false;
       if (!destroyed) updateBar();
     }
   }
@@ -446,10 +455,11 @@ function createDisplay(container, ctx) {
 
   function build() {
     clear(container);
+    lock.append(modePicker(), digitalPanel(), analogPanel(), calendarPanel(), customPanel(), commonPanel());
     const layout = h('div', { class: 'display' },
       h('div', { class: 'display-preview' }, view.el, viewNote, tvNote),
       h('form', { class: 'display-form', onSubmit: (event) => event.preventDefault() },
-        modePicker(), digitalPanel(), analogPanel(), calendarPanel(), customPanel(), commonPanel()),
+        lock),
       bar);
     container.append(layout);
     refreshAll();
@@ -486,6 +496,7 @@ function createDisplay(container, ctx) {
       if (!dirty()) return true;
       return ctx.confirm({ title: 'Unsaved changes', message: 'You have display changes that are not saved. Leave without saving them?', confirmLabel: 'Leave and discard', cancelLabel: 'Keep editing' });
     },
+    flush: () => sync.clear(),
     destroy() {
       destroyed = true;
       window.removeEventListener('pagehide', onPageHide);

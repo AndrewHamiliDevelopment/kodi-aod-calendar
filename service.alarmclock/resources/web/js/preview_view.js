@@ -11,6 +11,8 @@ import {
 export const TICK_MS = 1000;
 export const SMOOTH_TICK_MS = 100;
 
+// `clock` is the browser's clock on purpose: the preview shows the viewer's local time (what a Kodi device in the same
+// zone shows); the server is sent the same naive local time so digital/custom previews agree with analog/calendar.
 export function createPreviewView({ fetchControls, getAlarms = () => [], getNextAlarm = () => null, getSnoozeUntil = () => null,
   onProblem = () => {}, clock = () => new Date() }) {
   const stage = h('div', { class: 'preview-stage' });

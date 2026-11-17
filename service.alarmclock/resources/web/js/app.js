@@ -1,7 +1,8 @@
 // The shell: login screen, status header, tabs, toasts and the confirm dialog.
 import { h, clear } from './dom.js';
 import { login, logout, getJson, setUnauthorizedHandler } from './api.js';
-import { describeError, isOffline, isUnauthorized } from './errors.js';
+import { describeError, describeLoginError, isOffline, isUnauthorized } from './errors.js';
+import { signOut } from './signout.js';
 import { createStatus } from './status.js';
 import { TABS } from './tabs.js';
 
@@ -98,11 +99,11 @@ function showMain() {
 }
 
 async function onSignOut() {
-  try {
-    await logout();
-  } catch (err) {
-    // the cookie may already be gone; show the login screen either way
-  }
+  const module = app.tab && app.tab.module;
+  await signOut({
+    flushTab: () => (module && typeof module.flush === 'function' ? module.flush() : undefined),
+    logout,
+  });
   showLogin();
 }
 
@@ -194,7 +195,7 @@ async function onLoginSubmit(event) {
     showMain();
   } catch (err) {
     input.value = '';
-    error.textContent = describeError(err);
+    error.textContent = describeLoginError(err);
     error.hidden = false;
     input.focus();
   } finally {

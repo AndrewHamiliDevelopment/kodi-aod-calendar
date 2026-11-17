@@ -42,6 +42,9 @@ const RULES = {
     ['setAttribute style', /setAttribute\s*\(\s*["']style["']/],
     ['setAttribute on*', /setAttribute\s*\(\s*["']on/i],
     ['cssText', /\.cssText\b/],
+    ['string assigned to .style', /\.style\s*=\s*['"`]/],
+    ['bare Function() call', /(?<!new )\bFunction\s*\(/],
+    ['protocol-relative URL', /["'`]\/\/[^\s"'`]/],
     ['srcdoc', /\bsrcdoc\b/],
     ['javascript: URL', /javascript:/i],
     ['external URL', EXTERNAL],
@@ -51,6 +54,7 @@ const RULES = {
     ['@import', /@import/i],
     ['external URL', EXTERNAL],
     ['url() with a scheme', /url\(\s*["']?[a-z]+:/i],
+    ['protocol-relative url()', /url\(\s*["']?\/\//i],
     ['expression()', /expression\s*\(/i],
   ],
 };
@@ -78,6 +82,15 @@ test('the scanner flags what it should', () => {
   assert.ok(scan('a.js', 'el.setAttribute("style", "x")').length);
   assert.ok(scan('a.js', 'fetch("http://x")').length);
   assert.ok(scan('a.css', '@import "x.css"').length);
+  assert.ok(scan('a.js', 'el.style = "color: red"').length);
+  assert.ok(scan('a.js', "el.style = 'color: red'").length);
+  assert.ok(scan('a.js', 'const f = Function("return 1")').length);
+  assert.ok(scan('a.js', 'x = window.Function ("return 1")').length);
+  assert.ok(scan('a.js', 'fetch("//evil.example/x")').length);
+  assert.ok(scan('a.js', "img.src = '//evil.example/x.png'").length);
+  assert.ok(scan('a.css', 'a{background:url(//evil.example/x.png)}').length);
+  assert.ok(scan('a.css', 'a{background:url("//evil.example/x.png")}').length);
+  assert.deepEqual(scan('a.js', "path.includes('//'); el.style.left = '1px'; typeof fn === 'function'"), []);
   assert.deepEqual(scan('a.html', '<script type="module" src="js/app.js"></script>'), []);
   assert.deepEqual(scan('a.js', 'el.style.left = "1px"; el.textContent = x'), []);
 });

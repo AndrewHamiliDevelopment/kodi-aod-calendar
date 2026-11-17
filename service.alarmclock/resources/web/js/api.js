@@ -26,12 +26,12 @@ async function parseError(response) {
   return new ApiError(response.status, code || `http_${response.status}`, message, Number.isFinite(retry) && retry > 0 ? retry : null);
 }
 
-async function request(method, path, { body, headers = {}, keepalive = false, auth = true } = {}) {
+async function request(method, path, { body, headers = {}, keepalive = false, auth = true, signal } = {}) {
   const url = safeLocalPath(path);
   if (!url) throw new ApiError(0, 'bad_path', 'Only same-origin paths can be requested');
   let response;
   try {
-    response = await fetch(url, { method, headers, body, keepalive, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+    response = await fetch(url, { method, headers, body, keepalive, signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
   } catch (err) {
     throw new ApiError(0, 'offline', err && err.message ? err.message : 'Network error');
   }
@@ -62,9 +62,9 @@ export function getJson(path) {
   return request('GET', path);
 }
 
-/** JSON request with a body: sendJson('PUT', '/api/aod', obj). `options.keepalive` lets it finish while the page unloads. */
+/** JSON request with a body: sendJson('PUT', '/api/aod', obj). `options.keepalive` lets it finish while the page unloads; `options.signal` is an AbortSignal. */
 export function sendJson(method, path, body, options = {}) {
-  return request(method, path, { body: JSON.stringify(body === undefined ? {} : body), headers: { 'Content-Type': 'application/json' }, keepalive: Boolean(options.keepalive) });
+  return request(method, path, { body: JSON.stringify(body === undefined ? {} : body), headers: { 'Content-Type': 'application/json' }, keepalive: Boolean(options.keepalive), signal: options.signal });
 }
 
 /** Raw body upload (sounds and images): putRaw('/api/sounds/alarm.wav', file, 'audio/wav'). */

@@ -37,7 +37,7 @@ function rig(overrides = {}) {
   return { sync, sent, warnings, timers, advance, deferred };
 }
 
-const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 test('edits are debounced by 300 ms and only the last draft is posted', async () => {
   const r = rig();
@@ -140,4 +140,38 @@ test('active reports whether a draft is lit on the device', async () => {
   assert.equal(r.sync.active, true);
   r.sync.clear();
   assert.equal(r.sync.active, false);
+});
+
+test('a stalled post is aborted after 10 s, warns, and does not block the queue', async () => {
+  const seen = [];
+  const r = rig({
+    send: (body, opts) => {
+      seen.push({ body, opts });
+      return seen.length === 1 ? new Promise(() => {}) : Promise.resolve();   // the first request never answers
+    },
+  });
+  r.sync.edit({ n: 1 });
+  await r.advance(300);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].opts.signal.aborted, false);
+  await r.advance(9999);
+  assert.equal(seen[0].opts.signal.aborted, false);
+  await r.advance(1);
+  assert.equal(seen[0].opts.signal.aborted, true);
+  assert.match(String(r.warnings.at(-1)), /timed out/);
+  r.sync.clear();                       // would hang forever behind the stalled post without the timeout
+  await r.advance(0);
+  assert.deepEqual(seen.at(-1).body, { aod: null });
+  assert.equal(r.warnings.at(-1), null);
+});
+
+test('the next refresh retries after a timeout', async () => {
+  let calls = 0;
+  const r = rig({ send: () => (++calls === 1 ? new Promise(() => {}) : Promise.resolve()) });
+  r.sync.edit({ n: 1 });
+  await r.advance(300 + 10000);
+  assert.equal(calls, 1);
+  await r.advance(20000);               // the 30 s refresh
+  assert.equal(calls, 2);
+  assert.equal(r.warnings.at(-1), null);
 });

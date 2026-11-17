@@ -9,8 +9,9 @@
 
 export const DEBOUNCE_MS = 300;
 export const REFRESH_MS = 30000;
+export const REQUEST_TIMEOUT_MS = 10000;
 
-export function createPreviewSync({ send, onWarning = () => {}, debounceMs = DEBOUNCE_MS, refreshMs = REFRESH_MS,
+export function createPreviewSync({ send, onWarning = () => {}, debounceMs = DEBOUNCE_MS, refreshMs = REFRESH_MS, timeoutMs = REQUEST_TIMEOUT_MS,
   setTimeout: setT = globalThis.setTimeout.bind(globalThis), clearTimeout: clearT = globalThis.clearTimeout.bind(globalThis),
   setInterval: setI = globalThis.setInterval.bind(globalThis), clearInterval: clearI = globalThis.clearInterval.bind(globalThis) }) {
   let draft = null;
@@ -19,10 +20,23 @@ export function createPreviewSync({ send, onWarning = () => {}, debounceMs = DEB
   let refresh = null;
   let queue = Promise.resolve();
 
+  // Every serialised post gets a timeout (AbortController), so one stalled request cannot hold the queue forever.
+  // A timeout counts as a failure: a warning now, and the next refresh retries.
   const post = (body, options) => {
-    const run = () => Promise.resolve()
-      .then(() => (options ? send(body, options) : send(body)))
-      .then(() => onWarning(null), (err) => onWarning(err));
+    const run = () => {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let timer = null;
+      const limit = new Promise((resolve, reject) => {
+        timer = setT(() => {
+          if (controller) controller.abort();
+          reject(new Error('The preview request timed out'));
+        }, timeoutMs);
+      });
+      const opts = { ...(options || {}), ...(controller ? { signal: controller.signal } : {}) };
+      return Promise.race([Promise.resolve().then(() => send(body, opts)), limit])
+        .then(() => onWarning(null), (err) => onWarning(err))
+        .then(() => { if (timer !== null) clearT(timer); });
+    };
     queue = queue.then(run);
     return queue;
   };

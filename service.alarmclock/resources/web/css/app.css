@@ -121,7 +121,8 @@ input[type="range"] { flex: 1 1 auto; min-width: 0; min-height: var(--target); a
 .color-readout, .range-out { min-width: 4.5ch; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
 
 .field-check { margin-bottom: 4px; }
-.check { display: flex; align-items: center; gap: 12px; min-height: var(--target); font-weight: 500; cursor: pointer; }
+/* label.check beats `.field > label` (display: block) in specificity, so the checkbox keeps its gap to the text */
+.field > label.check, label.check { display: flex; align-items: center; gap: 12px; min-height: var(--target); margin: 0; font-weight: 500; cursor: pointer; }
 .check input { flex: none; width: 24px; height: 24px; margin: 0; accent-color: var(--accent); }
 .field-check .hint { margin: -4px 0 8px 36px; }
 
@@ -237,7 +238,9 @@ fieldset.panel > legend { padding: 0 6px; font-weight: 700; }
 .mode input:checked + .mode-body { border-color: var(--accent); background: var(--accent-soft); }
 .mode input:focus-visible + .mode-body { outline: 3px solid var(--focus); outline-offset: 2px; }
 .thumb { display: block; width: 100%; height: auto; border-radius: 4px; }
-.mode-name { display: block; min-height: 28px; padding-top: 4px; font-weight: 600; }
+.mode-name { display: block; min-height: 28px; padding-top: 4px; font-weight: 600; overflow-wrap: normal; word-break: normal; hyphens: manual; }
+
+fieldset.lock { min-width: 0; margin: 0; padding: 0; border: 0; }
 
 .action-bar {
   position: fixed;
@@ -259,11 +262,12 @@ fieldset.panel > legend { padding: 0 6px; font-weight: 700; }
 .bar-state { color: var(--muted); font-size: 0.9rem; }
 .bar-state.is-dirty { color: var(--warn-text); background: var(--warn-soft); padding: 2px 8px; border-radius: 6px; }
 
-@media (min-width: 600px) {
+@media (min-width: 600px) and (max-width: 899px) {
   .modes { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 @media (min-width: 900px) {
+  .modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }   /* the form is the narrow column here */
   .display { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
   .display-preview { top: 8px; }
   .display-form { grid-column: 2; grid-row: 1; }

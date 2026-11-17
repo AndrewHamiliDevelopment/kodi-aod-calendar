@@ -43,6 +43,9 @@ RULES = {
         ("setAttribute style", re.compile(r"""setAttribute\s*\(\s*["']style["']""")),
         ("setAttribute on*", re.compile(r"""setAttribute\s*\(\s*["']on""", re.I)),
         ("cssText", re.compile(r"\.cssText\b")),
+        ("string assigned to .style", re.compile(r"""\.style\s*=\s*['"`]""")),
+        ("bare Function() call", re.compile(r"(?<!new )\bFunction\s*\(")),
+        ("protocol-relative URL", re.compile(r"""["'`]//[^\s"'`]""")),
         ("srcdoc", re.compile(r"\bsrcdoc\b")),
         ("javascript: URL", re.compile(r"javascript:", re.I)),
         ("external URL", EXTERNAL),
@@ -52,6 +55,7 @@ RULES = {
         ("@import", re.compile(r"@import", re.I)),
         ("external URL", EXTERNAL),
         ("url() with a scheme", re.compile(r"""url\(\s*["']?[a-z]+:""", re.I)),
+        ("protocol-relative url()", re.compile(r"""url\(\s*["']?//""", re.I)),
         ("expression()", re.compile(r"expression\s*\(", re.I)),
     ],
 }
@@ -76,6 +80,15 @@ def test_the_scanner_flags_what_it_should():
     for name, samples in bad.items():
         for sample in samples:
             assert scan(WEB / name, sample), sample
+    more = {
+        "a.js": ['el.style = "color: red"', "el.style = 'color: red'", 'const f = Function("return 1")',
+                 'x = window.Function ("return 1")', 'fetch("//evil.example/x")', "img.src = '//evil.example/x.png'"],
+        "a.css": ["a{background:url(//evil.example/x.png)}", 'a{background:url("//evil.example/x.png")}'],
+    }
+    for name, samples in more.items():
+        for sample in samples:
+            assert scan(WEB / name, sample), sample
+    assert not scan(WEB / "a.js", "path.includes('//'); el.style.left = '1px'; typeof fn === 'function'")
     assert not scan(WEB / "a.html", '<script type="module" src="js/app.js"></script>')
     assert not scan(WEB / "a.js", 'el.style.left = "1px"; el.textContent = x;')
 

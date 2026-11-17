@@ -19,6 +19,8 @@ function dayNumber(year, month, day) {
   return Math.round(t.getTime() / 86400000);
 }
 
+// `now` is the browser's clock on purpose: "today" and "tomorrow" are relative to the viewer's local day, while the
+// server's fire_at is naive local time of the device (parsed by hand, never converted between zones).
 /** "today 06:30", "tomorrow 06:30", "Fri 07:05" or "Fri 25 Dec 07:05" from the server's naive local ISO text. */
 export function formatFireAt(iso, now) {
   const at = parseNaiveIso(iso);
@@ -64,6 +66,12 @@ export function summarize(state, now) {
   };
 }
 
+/** Which buttons the header offers: the engine only snoozes or dismisses an alarm that is ringing (409 otherwise). */
+export function actionButtons(mode) {
+  const ringing = mode === 'ringing';
+  return { snooze: ringing, dismiss: ringing };
+}
+
 /**
  * Mounts the header into `container` and polls GET /api/state every 5 s (paused while the page is hidden).
  * `ctx.toast(text, kind)` shows action errors. Returns {start, stop, refresh, getState, onState}.
@@ -81,7 +89,8 @@ export function createStatus(container, ctx) {
   const ringEl = h('span', { class: 'status-ring-text' });
   const snoozeBtn = h('button', { type: 'button', class: 'btn', onClick: () => act('snooze') }, 'Snooze');
   const dismissBtn = h('button', { type: 'button', class: 'btn btn-primary', onClick: () => act('dismiss') }, 'Dismiss');
-  const ringBox = h('div', { class: 'status-ring', hidden: true }, ringEl, h('span', { class: 'status-actions' }, snoozeBtn, dismissBtn));
+  const actions = h('span', { class: 'status-actions' }, snoozeBtn, dismissBtn);
+  const ringBox = h('div', { class: 'status-ring', hidden: true }, ringEl, actions);
   const banner = h('p', { class: 'banner', role: 'alert', hidden: true });
   clear(container).append(h('div', { class: 'status-row' }, h('strong', { class: 'status-title' }, 'Alarm Clock'), conn), nextEl, ringBox, banner);
 
@@ -92,9 +101,10 @@ export function createStatus(container, ctx) {
     ringBox.hidden = !showRing;
     ringBox.classList.toggle('is-ringing', view.mode === 'ringing');
     ringEl.textContent = view.ringingText;
-    snoozeBtn.hidden = view.mode !== 'ringing';
-    dismissBtn.hidden = !showRing;
-    dismissBtn.textContent = view.mode === 'snoozed' ? 'Cancel alarm' : 'Dismiss';
+    const buttons = actionButtons(view.mode);
+    snoozeBtn.hidden = !buttons.snooze;
+    dismissBtn.hidden = !buttons.dismiss;
+    actions.hidden = !(buttons.snooze || buttons.dismiss);
     banner.hidden = !view.banner;
     banner.textContent = view.banner || '';
     conn.textContent = online ? 'Online' : 'Offline';

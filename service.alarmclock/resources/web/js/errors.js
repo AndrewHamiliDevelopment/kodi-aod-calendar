@@ -35,6 +35,12 @@ export const ERROR_TEXT = {
   offline: 'Cannot reach the alarm clock. Check that Kodi is running and that you are on the same network.',
 };
 
+/** The text for a failed sign-in: a 401 there means a wrong password, not an ended session. */
+export function describeLoginError(err) {
+  if (err && err.status === 401) return 'Wrong password. Try again.';
+  return describeError(err);
+}
+
 export function isOffline(err) {
   return Boolean(err) && err.code === 'offline';
 }
