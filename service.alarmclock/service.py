@@ -29,7 +29,7 @@ from resources.lib.aod.auto_open import AutoOpener, RingingOpener
 from resources.lib.aod.music_settings import MusicSettingsReader
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine, UiPort
-from resources.lib.httpcore import Router
+from resources.lib.httpcore import Router, parse_host_list
 from resources.lib.kodi_ui import KodiAodPort, KodiUi
 from resources.lib.media import Media
 from resources.lib.playback import Playback
@@ -49,6 +49,7 @@ SHORT_PASSWORD = 8
 PASSWORD_NOTICE = "Web UI password created. See add-on settings."   # short: Kodi toasts scroll past ~45 characters
 STOP_TIMEOUT = 2.0            # longest the service waits for a web server to stop
 PASSWORD_KEY, ENABLED_KEY, PORT_KEY = "web_ui_password", "web_ui_enabled", "web_ui_port"
+ALLOWED_HOSTS_KEY = "web_ui_allowed_hosts"
 
 
 class FileTickStore:
@@ -341,7 +342,8 @@ def _start_web(services: Services, settings: SettingsPort,
                                         reader=services.playback, settings=settings))
         register_upload_routes(router, services.sounds, services.media)
         server = ApiServer(host=WEB_HOST, port=port, password=password, web_root=WEB_ROOT,
-                           builtin_root=BUILTIN_ROOT, router=router, body_deadline=WEB_BODY_DEADLINE)
+                           builtin_root=BUILTIN_ROOT, router=router, body_deadline=WEB_BODY_DEADLINE,
+                           allowed_hosts=lambda: parse_host_list(settings.get_str(ALLOWED_HOSTS_KEY)))
         try:
             server.start()
         except OSError as exc:

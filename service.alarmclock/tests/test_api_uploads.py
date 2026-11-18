@@ -76,7 +76,7 @@ class Rig:
         return self.request("PATCH", path, body=body, **kw)
 
     def head(self, length, path="/api/sounds/a.wav", ctype="audio/wav", extra=b""):
-        return ("PUT %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n%s\r\n"
+        return ("PUT %s HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n%s\r\n"
                 % (path, PW, ctype, length, extra.decode())).encode()
 
     def hold(self, data=None, length=1000, path="/api/sounds/held.wav"):
@@ -144,7 +144,7 @@ def test_upload_requires_content_length_and_known_type(rig):
     s = socket.create_connection(("127.0.0.1", rig.port), timeout=5)
     try:
         s.settimeout(5)
-        s.sendall(("PUT /api/sounds/a.wav HTTP/1.1\r\nHost: x\r\nContent-Type: audio/wav\r\n"
+        s.sendall(("PUT /api/sounds/a.wav HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: audio/wav\r\n"
                    "Authorization: Bearer %s\r\nTransfer-Encoding: chunked\r\n\r\n" % PW).encode())
         raw = b""
         try:

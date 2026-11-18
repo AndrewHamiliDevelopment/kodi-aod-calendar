@@ -374,7 +374,7 @@ def test_non_lan_client_gets_403_before_anything_else(make_env, monkeypatch):
     r = e.client.post_json("/api/login", {"password": PW})
     assert r.status == 403 and r.header("Set-Cookie") is None
     # a body is never read: oversized Content-Length gets 403, not 413
-    raw = raw_exchange(e.port, b"POST /api/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999\r\n\r\n")
+    raw = raw_exchange(e.port, b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 99999999\r\n\r\n")
     assert status_of(raw) == 403 and b"Connection: close" in raw
 
 
@@ -598,7 +598,7 @@ def test_origin_must_match_host_for_state_changing_cookie_requests(env):
 # ---------------------------------------------------------------- body limits
 
 def test_body_over_limit_413_without_reading(env):
-    raw = raw_exchange(env.port, b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nContent-Length: 10000000\r\n\r\n")
+    raw = raw_exchange(env.port, b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Length: 10000000\r\n\r\n")
     assert status_of(raw) == 413 and b"Connection: close" in raw and b"payload_too_large" in raw
     # route specific limit; exactly at the limit passes
     assert env.client.request("POST", "/api/small", body=b"x" * 10, auth="Bearer pw").json() == {"n": 10}
@@ -610,11 +610,11 @@ def test_body_over_limit_413_without_reading(env):
 
 
 def test_expect_continue_not_granted_for_oversized_body(env):
-    raw = raw_exchange(env.port, b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nExpect: 100-continue\r\nContent-Length: 10000000\r\n\r\n")
+    raw = raw_exchange(env.port, b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nExpect: 100-continue\r\nContent-Length: 10000000\r\n\r\n")
     assert status_of(raw) == 413 and b"100 Continue" not in raw
     s = socket.create_connection(("127.0.0.1", env.port), timeout=3)
     try:
-        s.sendall(b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n")
+        s.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n")
         assert s.recv(100) == b"HTTP/1.1 100 Continue\r\n\r\n"
         s.sendall(b"{}")
         data = b""
@@ -627,7 +627,7 @@ def test_expect_continue_not_granted_for_oversized_body(env):
 
 def test_missing_content_length_is_411(env):
     for method, path in (("POST", "/api/echo"), ("PUT", "/api/upload"), ("PATCH", "/api/mutate")):
-        raw = raw_exchange(env.port, ("%s %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n" % (method, path)).encode(), read_timeout=1)
+        raw = raw_exchange(env.port, ("%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\n\r\n" % (method, path)).encode(), read_timeout=1)
         assert status_of(raw) == 411 and b"length_required" in raw and b"Connection: close" in raw, method
     # GET and DELETE without a body need no Content-Length
     assert env.client.get("/api/ping", auth="Bearer pw").status == 200
@@ -636,17 +636,17 @@ def test_missing_content_length_is_411(env):
 
 @pytest.mark.parametrize("value", ["abc", "-1", "1 2", "1.5", "+5", "\u00b2", "", "99999999999999999999999", "0x10"])
 def test_bad_content_length_is_400(env, value):
-    raw = raw_exchange(env.port, ("POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nContent-Length: %s\r\n\r\n" % value).encode("latin-1"), read_timeout=1)
+    raw = raw_exchange(env.port, ("POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Length: %s\r\n\r\n" % value).encode("latin-1"), read_timeout=1)
     assert status_of(raw) == 400 and b"bad_request" in raw, raw
 
 
 def test_conflicting_content_lengths_are_400(env):
-    raw = raw_exchange(env.port, b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}", read_timeout=1)
+    raw = raw_exchange(env.port, b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}", read_timeout=1)
     assert status_of(raw) == 400
 
 
 def test_chunked_request_bodies_are_refused_with_411(env):
-    req = (b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nTransfer-Encoding: chunked\r\n\r\n"
+    req = (b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nTransfer-Encoding: chunked\r\n\r\n"
            b"2\r\n{}\r\n0\r\n\r\n")
     raw = raw_exchange(env.port, req)
     assert status_of(raw) == 411 and b"Connection: close" in raw and b"length_required" in raw
@@ -658,7 +658,7 @@ def test_unread_body_closes_connection(env):
     # 401 answers before the body is read; the leftover bytes must not be parsed as the next request
     s = socket.create_connection(("127.0.0.1", env.port), timeout=3)
     try:
-        s.sendall(b"POST /api/ignore HTTP/1.1\r\nHost: x\r\nContent-Length: 40\r\n\r\n" + b"GET /api/open HTTP/1.1\r\nHost: x\r\n\r\n")
+        s.sendall(b"POST /api/ignore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 40\r\n\r\n" + b"GET /api/open HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
         data = b""
         while True:
             chunk = s.recv(4096)
@@ -683,7 +683,7 @@ def test_body_consumed_by_handler_keeps_connection_alive(env):
 
 def test_truncated_body_does_not_wedge(env):
     s = socket.create_connection(("127.0.0.1", env.port), timeout=3)
-    s.sendall(b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nContent-Length: 50\r\n\r\n{")
+    s.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Length: 50\r\n\r\n{")
     s.close()
     assert env.client.get("/api/ping", auth="Bearer pw").status == 200
 
@@ -772,7 +772,7 @@ def test_http_error_from_handler(env):
 
 
 def test_http_server_level_errors_are_json(env):
-    for raw in (b"TRACE / HTTP/1.1\r\nHost: x\r\n\r\n", b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\nHost: x\r\n\r\n", b"garbage\r\n\r\n"):
+    for raw in (b"TRACE / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", b"garbage\r\n\r\n"):
         out = raw_exchange(env.port, raw)
         head, _, body = out.partition(b"\r\n\r\n")
         if raw.startswith(b"garbage"):  # an HTTP/0.9 style request line gets a bare body, no status line
@@ -780,7 +780,7 @@ def test_http_server_level_errors_are_json(env):
             continue
         assert status_of(out) in (400, 414, 501), head
         assert b"application/json" in head and json.loads(body)["error"]["code"]
-    out = raw_exchange(env.port, b"GET / HTTP/1.1\r\nHost: x\r\n" + b"X-Pad: 1\r\n" * 150 + b"\r\n")
+    out = raw_exchange(env.port, b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n" + b"X-Pad: 1\r\n" * 150 + b"\r\n")
     assert status_of(out) == 431 and json.loads(out.partition(b"\r\n\r\n")[2])["error"]["code"]
     assert env.client.get("/api/ping", auth="Bearer pw").status == 200
 
@@ -1057,7 +1057,7 @@ def test_client_disconnect_mid_stream_is_quiet(make_env, tmp_path, monkeypatch):
     srv.start()
     try:
         s = socket.create_connection(("127.0.0.1", srv.port), timeout=3)
-        s.sendall(b"GET /api/huge HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n")
+        s.sendall(b"GET /api/huge HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\n\r\n")
         assert s.recv(100).startswith(b"HTTP/1.1 200")
         s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")  # RST on close
         s.close()
@@ -1082,7 +1082,7 @@ def test_stalled_connection_does_not_wedge_server(make_env):
     assert e.client.get("/api/ping", auth="Bearer pw").status == 200
     assert time.time() - t0 < 0.5
     body_stall = socket.create_connection(("127.0.0.1", e.port), timeout=5)
-    body_stall.sendall(b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nContent-Length: 100\r\n\r\n{")
+    body_stall.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Length: 100\r\n\r\n{")
     try:
         for s in (stalled, half, body_stall):
             s.settimeout(4)
@@ -1185,7 +1185,7 @@ def test_failure_mid_stream_closes_without_a_second_response(env, tmp_path, monk
     srv = ApiServer(host="127.0.0.1", port=0, password=PW, web_root=str(tmp_path), builtin_root=str(tmp_path), router=r, poll_interval=0.01)
     srv.start()
     try:
-        raw = raw_exchange(srv.port, b"GET /api/mid HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n")
+        raw = raw_exchange(srv.port, b"GET /api/mid HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\n\r\n")
         assert raw.count(b"HTTP/1.1 ") == 1 and status_of(raw) == 200 and b"internal" not in raw
         assert len(raw.partition(b"\r\n\r\n")[2]) < 1024 * 1024
         assert Client(srv.port).get("/api/ping", auth="Bearer pw").status == 200
@@ -1267,7 +1267,7 @@ def test_connection_slots_are_released_on_every_path(make_env):
         assert _eventually(lambda: e.server.active_connections == 0)
         assert e.client.get("/api/test-file", auth="Bearer pw", headers={"Range": "bytes=5000-"}).status == 416
         assert _eventually(lambda: e.server.active_connections == 0)
-        raw_exchange(e.port, b"POST /api/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n", read_timeout=1)  # 411
+        raw_exchange(e.port, b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\n\r\n", read_timeout=1)  # 411
     # timeout path: fill both slots with silent clients, the server's own timeout frees them
     stalled = [socket.create_connection(("127.0.0.1", e.port), timeout=3) for _ in range(2)]
     try:
@@ -1360,7 +1360,7 @@ def test_idle_keepalive_is_not_cut_by_the_header_deadline(make_env):
 
 def test_drip_feeding_a_body_is_cut_at_the_body_deadline(make_env):
     e = make_env(timeout=5, body_deadline=0.6)
-    prefix = b"PUT /api/upload HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\nContent-Length: 100000\r\n\r\n"
+    prefix = b"PUT /api/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Length: 100000\r\n\r\n"
     took = _drip(e.port, prefix, lambda i: b"z")
     assert took is not None and took < 3.5
     assert e.client.get("/api/ping", auth="Bearer pw").status == 200
@@ -1409,7 +1409,7 @@ def _read_to_eof(sock, timeout=3.0):
         return out
 
 
-PING = b"GET /api/ping HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n"
+PING = b"GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\n\r\n"
 
 
 def test_an_idle_connection_is_closed_at_the_first_byte_timeout_while_an_active_one_is_served(make_env):
@@ -1645,3 +1645,220 @@ def test_bind_never_does_a_reverse_dns_lookup(make_env, monkeypatch):
     assert calls == []
     assert e.server._httpd.server_name == "127.0.0.1" and e.server._httpd.server_port == e.port
     assert e.client.get("/api/ping", auth="Bearer pw").status == 200
+
+
+# ---------------------------------------------------------------- Host header validation (DNS-rebinding defence)
+
+from resources.lib.httpcore import host_allowed, own_host_names, parse_host, parse_host_list  # noqa: E402
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("127.0.0.1", "127.0.0.1"), ("127.0.0.1:8099", "127.0.0.1"), ("LocalHost", "localhost"), ("localhost:80", "localhost"),
+    ("[::1]:8099", "::1"), ("[::1]", "::1"), ("[FE80::0001%25eth0]:80", "fe80::1"), ("::1", "::1"),
+    ("Libreelec.LAN.", "libreelec.lan"), ("my_box.local:1", "my_box.local"), ("  evil.com  ", "evil.com"),
+    ("a.b-c.d", "a.b-c.d"), ("host:", "host"), ("a" * 63 + ".com", "a" * 63 + ".com"), ("192.168.1.20:65535", "192.168.1.20"),
+])
+def test_parse_host_accepts_and_normalises(value, expected):
+    assert parse_host(value) == expected
+
+
+@pytest.mark.parametrize("value", [
+    "", " ", "\t", "a b", "a\x00b", "a\x01b", "a\tb", "a\r\nb", "a\n", "evil.com/x", "user@host", "host:port", "host:99999",
+    "host:80:90", "[::1", "[::1]x", "[::1]:x", "[zzz]", "[]", ":80", "a..b", ".a", "-a.com", "a-.com", "a" * 64 + ".com",
+    "x" * 300, "é.com", "1.2.3", "1.2.3.4.5", "999.1.1.1", "a,b", "evil.com#", "evil.com?", "a\\b", None, 5, b"a",
+])
+def test_parse_host_rejects_malformed_values(value):
+    assert parse_host(value) is None
+
+
+def test_parse_host_list_normalises_dedupes_and_skips_junk():
+    text = "  Libreelec.LAN , ,libreelec.lan,NAS.local:8099,,evil/x,192.168.1.5 ;\tbox.example"
+    assert parse_host_list(text) == ["libreelec.lan", "nas.local", "192.168.1.5", "box.example"]
+    assert parse_host_list("") == [] and parse_host_list(None) == [] and parse_host_list(" , ;; ") == []
+
+
+def test_own_host_names_with_and_without_local():
+    assert own_host_names("LibreELEC") == {"libreelec", "libreelec.local"}
+    assert own_host_names("box.local") == {"box", "box.local"}
+    assert own_host_names("") == set() and own_host_names("not a name") == set()
+
+
+def test_host_allowed_rules():
+    assert host_allowed("10.1.2.3") and host_allowed("::1") and host_allowed("8.8.8.8") and host_allowed("localhost")
+    assert host_allowed("mybox", own={"mybox"}) and not host_allowed("mybox", own={"other"})
+    assert host_allowed("nas.lan", extra=["nas.lan"], own=set()) and not host_allowed("evil.com", extra=["nas.lan"], own=set())
+
+
+def host_status(client, host, **kw):
+    return client.get("/api/ping", auth="Bearer pw", headers={"Host": host}, **kw)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.1:{port}", "localhost", "LOCALHOST:{port}", "[::1]:{port}", "[::1]",
+                                  "192.168.1.20", "10.0.0.5:80", "[fd00::1]:80", "[2001:db8::1]:8099", "8.8.8.8"])
+def test_ip_literals_and_localhost_are_accepted(env, host):
+    assert host_status(env.client, host.format(port=env.port)).status == 200
+
+
+def test_the_machines_own_hostname_with_and_without_dot_local(env, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "MyBox")
+    for host in ("mybox", "MYBOX:8099", "mybox.local", "MyBox.Local:8099", "mybox."):
+        assert host_status(env.client, host).status == 200, host
+    for host in ("mybox.lan", "mybox.local.evil.com", "other", "xmybox"):
+        r = host_status(env.client, host)
+        assert r.status == 421 and r.error_code() == "bad_host", host
+
+
+def test_the_real_hostname_of_this_machine_is_accepted(env):
+    real = parse_host(socket.gethostname())
+    if real is None:
+        pytest.skip("this machine's host name is not a valid Host value")
+    assert host_status(env.client, real).status == 200
+    assert host_status(env.client, real + ".local").status == 200
+
+
+def test_extra_names_come_from_the_setting(make_env, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "box")
+    text = {"value": "  Libreelec.LAN , ,libreelec.lan,NAS.local:8099,,"}
+    e = make_env(allowed_hosts=lambda: parse_host_list(text["value"]))
+    for host in ("libreelec.lan", "LIBREELEC.LAN:8099", "nas.local", "Nas.Local:1"):
+        assert host_status(e.client, host).status == 200, host
+    for host in ("evil.com", "libreelec.lan.evil.com", "nas"):
+        assert host_status(e.client, host).status == 421, host
+
+
+def test_extra_names_are_cached_for_five_seconds_then_read_again(make_env):
+    reads = []
+    state = {"names": ["a.lan"]}
+
+    def names():
+        reads.append(1)
+        return state["names"]
+
+    e = make_env(allowed_hosts=names)
+    assert host_status(e.client, "a.lan").status == 200 and host_status(e.client, "b.lan").status == 421
+    assert len(reads) == 1                                  # one read serves both requests
+    state["names"] = ["b.lan"]
+    e.clock.advance(4.9)
+    assert host_status(e.client, "a.lan").status == 200 and len(reads) == 1     # still the cached list
+    e.clock.advance(0.2)
+    assert host_status(e.client, "a.lan").status == 421 and host_status(e.client, "b.lan").status == 200
+    assert len(reads) == 2
+
+
+def test_a_failing_settings_read_never_locks_out_the_builtin_names_and_keeps_the_last_good_list(make_env):
+    state = {"mode": "boom"}
+
+    def names():
+        if state["mode"] == "boom":
+            raise RuntimeError("settings unreadable")
+        return ["a.lan"]
+
+    e = make_env(allowed_hosts=names)
+    assert host_status(e.client, "127.0.0.1").status == 200 and host_status(e.client, "a.lan").status == 421
+    state["mode"] = "ok"
+    e.clock.advance(6)
+    assert host_status(e.client, "a.lan").status == 200
+    state["mode"] = "boom"
+    e.clock.advance(6)
+    assert host_status(e.client, "a.lan").status == 200     # the last good list survives a failed read
+    assert host_status(e.client, "localhost").status == 200
+
+
+def test_an_unknown_host_is_421_before_auth_routing_and_static_files(env):
+    for path, kw in (("/api/ping", {}), ("/api/ping", {"auth": "Bearer wrong"}), ("/api/nothing", {}), ("/", {}),
+                     ("/js/app.js", {}), ("/builtin/black.png", {}), ("/api/test-file", {"auth": "Bearer pw"})):
+        r = env.client.get(path, headers={"Host": "evil.example.com"}, **kw)
+        assert r.status == 421, (path, r.status)
+        assert r.error_code() == "bad_host" and r.header("Connection") == "close"
+        assert "bad_host" in r.body.decode() and "Set-Cookie" not in r.headers
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        assert env.client.request(method, "/api/mutate", body=b"{}", auth="Bearer pw", headers={"Host": "evil.example.com"}).status == 421
+    assert env.client.request("HEAD", "/", headers={"Host": "evil.example.com"}).status == 421
+    assert env.client.get("/", headers={"Host": "127.0.0.1"}).status == 200           # the same paths work with a good Host
+    assert env.client.get("/js/app.js").status == 200 and env.client.get("/builtin/black.png").status == 200
+
+
+def test_an_unknown_host_has_no_auth_or_route_side_effects(tmp_path):
+    calls = []
+    router = Router()
+    router.add("POST", "/api/side", lambda req: (calls.append(req.path), Response(body={"ok": True}))[1])
+    (tmp_path / "index.html").write_text("<p>x</p>")
+    srv = ApiServer(host="127.0.0.1", port=0, password=PW, web_root=str(tmp_path), builtin_root=str(tmp_path), router=router,
+                    poll_interval=0.01)
+    srv.start()
+    try:
+        client = Client(srv.port)
+        for _ in range(8):                                    # more than the 5 failed-login budget
+            r = client.request("POST", "/api/side", body=b"{}", auth="Bearer not-the-password", headers={"Host": "evil.com"})
+            assert r.status == 421
+        r = client.post_json("/api/login", {"password": "wrong"}, headers={"Host": "evil.com"})
+        assert r.status == 421
+        assert client.request("POST", "/api/side", body=b"{}", auth="Bearer " + PW, headers={"Host": "evil.com"}).status == 421
+        assert calls == []                                    # the handler never ran
+        ok = client.post_json("/api/login", {"password": PW}, headers={"Host": "evil.com"})
+        assert ok.status == 421 and ok.header("Set-Cookie") is None
+        assert client.request("POST", "/api/side", body=b"{}", auth="Bearer " + PW).status == 200   # and nobody was locked out
+        assert calls == ["/api/side"]
+    finally:
+        srv.stop()
+
+
+def test_an_evil_name_with_a_valid_session_cookie_is_still_refused(env):
+    cookie = env.client.login()
+    assert env.client.get("/api/ping", cookie=cookie).status == 200
+    r = env.client.get("/api/ping", cookie=cookie, headers={"Host": "evil.com"})
+    assert r.status == 421 and r.error_code() == "bad_host"
+    r = env.client.request("POST", "/api/mutate", body=b"{}", cookie=cookie, headers={"Host": "evil.com", "Origin": "http://evil.com"})
+    assert r.status == 421                                    # not even the (matching) Origin check is reached
+    assert env.client.get("/api/ping", cookie=cookie).status == 200      # the session itself is untouched
+
+
+def test_the_host_check_comes_after_the_lan_check(env, monkeypatch):
+    monkeypatch.setattr(ApiServer, "resolve_client_ip", lambda self, addr: "8.8.8.8")
+    r = env.client.get("/api/ping", auth="Bearer pw", headers={"Host": "evil.com"})
+    assert r.status == 403 and r.error_code() == "forbidden"
+
+
+def test_a_port_is_stripped_and_a_bad_port_is_a_400(env):
+    assert host_status(env.client, "127.0.0.1:1").status == 200
+    assert host_status(env.client, "localhost:65535").status == 200
+    assert host_status(env.client, "evil.com:8099").status == 421
+    for host in ("localhost:abc", "localhost:99999", "localhost:1:2", "[::1]:x", "[::1"):
+        r = host_status(env.client, host)
+        assert r.status == 400 and r.error_code() == "bad_request", host
+
+
+def raw_request(port, head: bytes):
+    return raw_exchange(port, head, read_timeout=1.0)
+
+
+def test_odd_host_values_are_400_or_421(env):
+    def get(*host_lines, version=b"HTTP/1.1"):
+        return raw_request(env.port, b"GET /api/ping " + version + b"\r\n" + b"".join(host_lines) + b"Authorization: Bearer pw\r\n\r\n")
+
+    good, evil = b"Host: 127.0.0.1\r\n", b"Host: evil.com\r\n"
+    assert status_of(get(good, evil)) == 400                  # two Host headers, even when the first is fine
+    assert status_of(get(evil, good)) == 400
+    assert status_of(get(b"Host: 127.0.0.1\r\n", b"host: 127.0.0.1\r\n")) == 400
+    assert status_of(get(b"Host: a\x01b\r\n")) == 400
+    assert status_of(get(b"Host: a\x00b\r\n")) == 400
+    assert status_of(get(b"Host: " + b"a" * 300 + b"\r\n")) == 400
+    assert status_of(get(b"Host: " + b"a." * 200 + b"com\r\n")) == 400
+    assert status_of(get(b"Host: evil.com/..\r\n")) == 400
+    assert status_of(get(b"Host: 127.0.0.1@evil.com\r\n")) == 400
+    assert status_of(get(b"Host:\r\n")) == 400
+    assert status_of(get(b"Host: 127.0.0.1\r\n evil.com\r\n")) == 400      # an obsolete folded value
+    assert status_of(get(b"Host: evil.com\r\n")) == 421
+    assert status_of(get()) == 400                            # HTTP/1.1 requires a Host
+    for raw in (get(good, evil), get(b"Host: a\x01b\r\n"), get()):
+        assert b"bad_request" in raw and b"Connection: close" in raw
+
+
+def test_http_1_0_may_omit_the_host_header_but_not_lie_about_it(env):
+    def old(*host_lines):
+        return raw_request(env.port, b"GET /api/ping HTTP/1.0\r\n" + b"".join(host_lines) + b"Authorization: Bearer pw\r\n\r\n")
+
+    assert status_of(old()) == 200
+    assert status_of(old(b"Host: 127.0.0.1\r\n")) == 200
+    assert status_of(old(b"Host: evil.com\r\n")) == 421
+    assert status_of(old(b"Host: a\x01b\r\n")) == 400

@@ -380,6 +380,20 @@ def test_server_is_wired_with_the_documented_arguments(tmp_path, monkeypatch):
     assert "/api/alarms" in patterns and "/api/sounds/{filename}" in patterns
 
 
+def test_the_allowed_host_names_are_read_fresh_from_the_setting(tmp_path, monkeypatch):
+    SpyServer.instances = []
+    monkeypatch.setattr(service, "ApiServer", SpyServer)
+    svc, _ = make_svc(tmp_path)
+    settings = FakeSettings(web_ui_port=4321)
+    server = service.start_web(svc, settings, Notes())
+    allowed = server.kwargs["allowed_hosts"]
+    assert allowed() == []                                                  # the default is empty
+    settings.values["web_ui_allowed_hosts"] = " Libreelec.LAN, ,libreelec.lan,nas.local:8099 "
+    assert allowed() == ["libreelec.lan", "nas.local"]                      # a settings change needs no restart
+    settings.values["web_ui_allowed_hosts"] = ""
+    assert allowed() == []
+
+
 def test_one_sounds_and_one_media_object_are_shared_with_the_upload_routes(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(service, "register_upload_routes", lambda router, sounds, media: seen.append((sounds, media)))

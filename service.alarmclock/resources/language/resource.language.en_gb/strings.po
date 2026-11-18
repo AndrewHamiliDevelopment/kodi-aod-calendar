@@ -128,3 +128,11 @@ msgstr ""
 msgctxt "#30029"
 msgid "Off by default. When on, extra detail from this add-on (marked DEBUG) is written to kodi.log at the normal log level, without turning on Kodi's own debug logging. Takes effect within a few seconds. Passwords are never logged."
 msgstr ""
+
+msgctxt "#30030"
+msgid "Extra host names for the web UI"
+msgstr ""
+
+msgctxt "#30031"
+msgid "If you reach the web UI with a name that is not the box's hostname, add it here (for example libreelec.lan). Separate several names with commas. Addresses such as 192.168.1.20, localhost and the box's own hostname always work. Any other name is refused, which stops other web sites from talking to the alarm clock through your browser. Takes effect within a few seconds."
+msgstr ""

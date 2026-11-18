@@ -124,3 +124,24 @@ def test_the_music_group_is_in_the_display_category_after_the_existing_groups():
 def test_existing_string_ids_are_not_renumbered():
     strings = po_strings()
     assert strings["30016"] == "Alarm screen" and strings["30017"] == "Display"
+
+
+# --- web UI allowed host names (Task 25b) -------------------------------------------------------------------
+
+def test_allowed_hosts_setting_is_an_empty_string_in_the_web_ui_group_with_a_label_and_help():
+    s = ringing_setting("web_ui_allowed_hosts")
+    assert s.get("type") == "string" and s.findtext("default") == "" and s.findtext("level") == "0"
+    assert s.find("control").get("type") == "edit" and s.find("control").get("format") == "string"
+    strings = po_strings()
+    assert (s.get("label"), s.get("help"), s.find("control").findtext("heading")) == ("30030", "30031", "30030")
+    assert strings["30030"] == "Extra host names for the web UI"
+    assert "not the box's hostname, add it here" in strings["30031"]
+    root = ET.parse(SETTINGS).getroot()
+    web = [g for g in root.iter("group") if g.get("label") == "30009"][0]
+    assert [x.get("id") for x in web.findall("setting")] == ["web_ui_enabled", "web_ui_port", "web_ui_password", "web_ui_allowed_hosts"]
+
+
+def test_the_service_default_for_the_allowed_hosts_matches_settings_xml():
+    import service
+    assert service.ALLOWED_HOSTS_KEY == "web_ui_allowed_hosts"
+    assert ringing_setting(service.ALLOWED_HOSTS_KEY).findtext("default") == ""

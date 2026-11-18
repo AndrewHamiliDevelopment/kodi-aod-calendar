@@ -1,7 +1,7 @@
 """Pure building blocks for the web server (`server.py`): no sockets, no Kodi modules.
 
-Contains the request/response types, the router, the LAN check, the login rate limiter, the in-memory session
-store, static-path resolution and `Range` parsing. Everything here is deterministic given an injected clock, so
+Contains the request/response types, the router, the LAN check, the `Host` header rules, the login rate limiter,
+the in-memory session store, static-path resolution and `Range` parsing. Everything here is deterministic given an injected clock, so
 it is unit tested without a network.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 from urllib.parse import unquote
 
 DEFAULT_MAX_BODY = 64 * 1024
@@ -254,6 +254,101 @@ def is_lan_ip(ip: Any) -> bool:
         addr = addr.ipv4_mapped
     nets = _V4_LAN if addr.version == 4 else _V6_LAN
     return any(addr in net for net in nets)
+
+
+# ---------------------------------------------------------------- Host header (DNS-rebinding defence)
+
+_HOST_CHARS = re.compile(r"[A-Za-z0-9._\-\[\]:%]+")
+_HOST_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
+MAX_HOST_CHARS = 255
+
+
+def _port_ok(port: str) -> bool:
+    return port == "" or (port.isascii() and port.isdigit() and len(port) <= 5 and int(port) <= 65535)
+
+
+def parse_host(value: Any) -> Optional[str]:
+    """The host of a `Host` header value, normalised (port stripped, IPv6 brackets removed and compressed, lower-cased,
+    one trailing dot removed), or None when the value is malformed: empty, longer than 255 characters, anything but
+    letters, digits and `._-[]:%`, a bad port, a bad bracketed or dotted-number literal, an empty or over-long label."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip(" \t")
+    if not text or len(text) > MAX_HOST_CHARS or not text.isascii() or _HOST_CHARS.fullmatch(text) is None:
+        return None
+    if text.startswith("["):
+        end = text.find("]")
+        if end < 0:
+            return None
+        rest = text[end + 1:]
+        if rest and not (rest.startswith(":") and _port_ok(rest[1:])):
+            return None
+        try:
+            return str(ipaddress.IPv6Address(text[1:end].split("%", 1)[0]))
+        except ValueError:
+            return None
+    if text.count(":") > 1:  # a bare IPv6 literal (not valid in a Host header, but harmless) or garbage
+        try:
+            return str(ipaddress.IPv6Address(text.split("%", 1)[0]))
+        except ValueError:
+            return None
+    name, sep, port = text.partition(":")
+    if sep and not _port_ok(port):
+        return None
+    name = name.lower()
+    if name.endswith("."):
+        name = name[:-1]
+    if not name or len(name) > 253:
+        return None
+    if re.fullmatch(r"[0-9.]+", name):
+        try:
+            return str(ipaddress.IPv4Address(name))
+        except ValueError:
+            return None
+    if any(_HOST_LABEL.fullmatch(label) is None for label in name.split(".")):
+        return None
+    return name
+
+
+def is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def parse_host_list(text: Any) -> List[str]:
+    """The names of a comma (or space) separated settings value: normalised like a Host header (a port is dropped),
+    lower-cased, empty and malformed entries skipped, duplicates removed (first one wins)."""
+    out: List[str] = []
+    if not isinstance(text, str):
+        return out
+    for item in re.split(r"[,;\s]+", text):
+        host = parse_host(item) if item else None
+        if host is not None and host not in out:
+            out.append(host)
+    return out
+
+
+def own_host_names(hostname: Optional[str] = None) -> Set[str]:
+    """This machine's own names: its host name lower-cased, with and without a `.local` suffix."""
+    try:
+        name = (socket.gethostname() if hostname is None else hostname) or ""
+    except Exception:  # noqa: BLE001
+        name = ""
+    host = parse_host(name)
+    if host is None:
+        return set()
+    bare = host[:-len(".local")] if host.endswith(".local") else host
+    return {bare, bare + ".local"} if bare else set()
+
+
+def host_allowed(host: str, extra: Iterable[str] = (), own: Optional[Iterable[str]] = None) -> bool:
+    """`host` is a `parse_host` result: an IP literal, `localhost`, one of this machine's own names or an extra name."""
+    if is_ip_literal(host) or host == "localhost":
+        return True
+    return host in (set(own) if own is not None else own_host_names()) or host in set(extra)
 
 
 # ---------------------------------------------------------------- login rate limiter and sessions

@@ -5,6 +5,13 @@ about alarms, Kodi or the player. It must not import `xbmc*` (logging goes throu
 
 Request pipeline, in order, for every request:
  1. LAN check on `client_address[0]` only (never a header): non-LAN -> 403 `forbidden`, connection closed.
+ 1b. Host check (DNS-rebinding defence), for every path including static files and before auth or routing: the `Host`
+    header (port stripped, case-insensitive) must be an IPv4/IPv6 literal, `localhost`, this machine's own host name
+    (`socket.gethostname()`, with and without `.local`) or one of the extra names the `allowed_hosts` callable returns
+    (the add-on setting `web_ui_allowed_hosts`, comma separated, read fresh, cached for 5 s). Another well-formed name
+    -> 421 `bad_host` (connection closed); a malformed, repeated or (HTTP/1.1) missing Host -> 400 `bad_request`; a
+    missing Host is accepted only for an HTTP/1.0 request. This stops a web page on another site, whose DNS name was
+    re-pointed at this box, from talking to the API with the browser's own (cookie) credentials.
  2. Route lookup: `/builtin/...` (read-only PNGs from `builtin_root`), then the router, then, for paths outside
     `/api/`, static files from `web_root`. Unknown path -> 404, wrong method -> 405 with `Allow`.
  3. Auth (routes registered with `auth=True`): `Authorization: Bearer <password>` or a valid `session` cookie.
@@ -18,7 +25,7 @@ Chunked request bodies are refused with 411 (not 501): the request is well forme
 send a Content-Length, which every uploader we serve (fetch with a Blob/File, curl --data-binary) does.
 
 Error bodies are always `{"error": {"code": ..., "message": ...}}`. Codes: `unauthorized` (401), `forbidden` (403,
-non-LAN), `bad_origin` (403), `rate_limited` (429, with `Retry-After`), `not_found` (404), `method_not_allowed` (405,
+non-LAN), `bad_origin` (403), `bad_host` (421), `rate_limited` (429, with `Retry-After`), `not_found` (404), `method_not_allowed` (405,
 with `Allow`), `payload_too_large` (413), `length_required` (411), `bad_request` (400: malformed request, bad
 Content-Length, bad query), `bad_json` (400), `range_not_satisfiable` (416), `uri_too_long` (414),
 `headers_too_large` (431), `not_implemented` (501), `internal` (500); handlers may raise any other code.
@@ -51,13 +58,14 @@ import time
 import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
 from resources.lib import log
 from resources.lib.httpcore import (  # noqa: F401  (re-exported: `from resources.lib.server import ...`)
     UNSATISFIABLE, BodyReader, Handler, HeaderReader, Headers, HttpError, RateLimiter, Request, Response, Route, Router,
-    SessionStore, cookie_value, cookie_values, is_lan_ip, mime_for, parse_range, rate_key, resolve_static)
+    SessionStore, cookie_value, cookie_values, host_allowed, is_lan_ip, mime_for, own_host_names, parse_host,
+    parse_host_list, parse_range, rate_key, resolve_static)
 
 CHUNK_BYTES = 64 * 1024
 DEFAULT_TIMEOUT = 30.0  # per receive; also the limit for an idle keep-alive connection
@@ -66,6 +74,7 @@ DEFAULT_BODY_DEADLINE = 60.0  # reading a request body, in total (uploads on slo
 DEFAULT_FIRST_BYTE_TIMEOUT = 10.0  # no first byte of a request line (new or idle keep-alive connection): closed
 DEFAULT_MAX_CONNECTIONS = 32
 DEFAULT_MAX_CONNECTIONS_PER_IP = 16
+HOST_CACHE_SECONDS = 5.0  # how long the extra allowed host names are reused before the setting is read again
 SESSION_TTL = 12 * 3600
 MAX_SESSIONS = 32
 LOGIN_MAX_BODY = 4096
@@ -76,7 +85,7 @@ HTML_CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' bl
 _STATUS_CODES = {
     400: "bad_request", 403: "forbidden", 404: "not_found", 405: "method_not_allowed", 408: "request_timeout",
     411: "length_required", 413: "payload_too_large", 414: "uri_too_long", 416: "range_not_satisfiable",
-    429: "rate_limited", 431: "headers_too_large", 500: "internal", 501: "not_implemented", 503: "service_unavailable",
+    421: "bad_host", 429: "rate_limited", 431: "headers_too_large", 500: "internal", 501: "not_implemented", 503: "service_unavailable",
     505: "bad_request",
 }
 _DISCONNECTS = (ConnectionError, socket.timeout)
@@ -211,6 +220,7 @@ class _Handler(BaseHTTPRequestHandler):
         ip = api.resolve_client_ip(self.client_address)
         if not is_lan_ip(ip):
             raise HttpError(403, "forbidden", "Only LAN clients are allowed", {"Connection": "close"})
+        api.check_host(self.headers, self.request_version)
         method = self.command
         raw_path, _, rest = self.path.partition("?")
         raw_query = rest.partition("#")[0]
@@ -543,7 +553,8 @@ class ApiServer:
                  session_ttl: float = SESSION_TTL, max_sessions: int = MAX_SESSIONS, poll_interval: float = 0.25,
                  max_connections: int = DEFAULT_MAX_CONNECTIONS, header_deadline: float = DEFAULT_HEADER_DEADLINE,
                  body_deadline: float = DEFAULT_BODY_DEADLINE, first_byte_timeout: float = DEFAULT_FIRST_BYTE_TIMEOUT,
-                 max_connections_per_ip: int = DEFAULT_MAX_CONNECTIONS_PER_IP) -> None:
+                 max_connections_per_ip: int = DEFAULT_MAX_CONNECTIONS_PER_IP,
+                 allowed_hosts: Optional[Callable[[], Iterable[str]]] = None) -> None:
         if not isinstance(password, str) or not password:
             raise ValueError("a non-empty password is required")
         self.host = host
@@ -557,6 +568,10 @@ class ApiServer:
         self.header_deadline = header_deadline
         self.body_deadline = body_deadline  # Task 20 may raise it for big uploads
         self._poll_interval = poll_interval  # also the worst-case delay of stop()
+        self._allowed_hosts = allowed_hosts  # extra Host names (see `check_host`); None: only the built-in rules
+        self._extra_hosts: List[str] = []
+        self._extra_hosts_at: Optional[float] = None
+        self._extra_hosts_lock = threading.Lock()
         self._clock = clock
         self._password_digest = hashlib.sha256(password.encode("utf-8", "surrogatepass")).digest()
         self.sessions = SessionStore(clock, ttl=session_ttl, cap=max_sessions)
@@ -647,6 +662,48 @@ class ApiServer:
         if any(self.sessions.valid(token) for token in cookie_values(headers.get("Cookie"), "session")):
             return "cookie"
         raise HttpError(401, "unauthorized", "Authentication required")
+
+    def extra_hosts(self) -> List[str]:
+        """The extra Host names from the `allowed_hosts` callable, normalised, cached for HOST_CACHE_SECONDS. A callable
+        that raises keeps the last good list (a settings read failure must not lock the user out)."""
+        if self._allowed_hosts is None:
+            return []
+        with self._extra_hosts_lock:
+            now = self._clock()
+            if self._extra_hosts_at is None or now - self._extra_hosts_at >= HOST_CACHE_SECONDS or now < self._extra_hosts_at:
+                try:
+                    names: List[str] = []
+                    for raw in self._allowed_hosts():
+                        host = parse_host(raw) if isinstance(raw, str) else None
+                        if host is not None and host not in names:
+                            names.append(host)
+                    self._extra_hosts = names
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("web server: cannot read the allowed host names (%s)", type(exc).__name__)
+                self._extra_hosts_at = now
+            return list(self._extra_hosts)
+
+    def check_host(self, headers: Any, version: str = "HTTP/1.1") -> None:
+        """Raise 400 for a repeated, malformed or (HTTP/1.1) missing Host header and 421 `bad_host` for a name that is not
+        an IP literal, `localhost`, this machine's own name or an extra allowed name."""
+        close = {"Connection": "close"}
+        values = headers.get_all("Host") if hasattr(headers, "get_all") else None
+        if values is None:
+            single = headers.get("Host")
+            values = [] if single is None else [single]
+        if len(values) > 1:
+            raise HttpError(400, "bad_request", "Multiple Host headers", close)
+        if not values:
+            if version in ("HTTP/1.0", "HTTP/0.9"):
+                return
+            raise HttpError(400, "bad_request", "A Host header is required", close)
+        host = parse_host(values[0])
+        if host is None:
+            raise HttpError(400, "bad_request", "Invalid Host header", close)
+        if not host_allowed(host, self.extra_hosts(), own_host_names()):
+            log.debug("web server: refused Host %r", host[:80])
+            raise HttpError(421, "bad_host", "This Host name is not allowed; add it to the add-on setting "
+                            "'Extra host names for the web UI'", close)
 
     @staticmethod
     def check_origin(headers: Any) -> None:

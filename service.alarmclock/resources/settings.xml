@@ -27,6 +27,13 @@
             <heading>30014</heading>
           </control>
         </setting>
+        <setting id="web_ui_allowed_hosts" type="string" label="30030" help="30031">
+          <level>0</level>
+          <default></default>
+          <control type="edit" format="string">
+            <heading>30030</heading>
+          </control>
+        </setting>
       </group>
       <group id="2" label="30016">
         <setting id="ringing_ok_action" type="string" label="30003" help="30004">
