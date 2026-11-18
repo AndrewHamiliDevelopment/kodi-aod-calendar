@@ -36,14 +36,19 @@ def should_close_on_playback(auto_opened: bool, yield_cfg: bool, is_playing: boo
 
 
 def wants_inhibit(window_open: bool, is_playing: bool, ringing: bool, *, playing_kind: Optional[str] = None,
-                  aod_during_music: bool = False) -> bool:
+                  aod_during_music: bool = False, screensaver: bool = False) -> bool:
     """Keep the screensaver away while the window is open and idle, while an alarm rings, or (opt-in) while it is
     shown during AUDIO playback.
 
     Spec rule 5 is relaxed in one place: with `aod_during_music` on and audio playing, the window being open holds
     the screensaver off too, or Kodi's screensaver would cover the AOD mid-song. Video never holds it, and with
-    the option off nothing differs from before."""
-    if not window_open:
+    the option off nothing differs from before.
+
+    `screensaver` is a window that IS Kodi's screensaver (screensaver.py): it never holds the screensaver off, not
+    even while an alarm rings. Kodi's ResetScreensaver deactivates an active screensaver, which would end the very
+    window that sent it; the alarm wakes the screen itself (engine wake_screen -> WakeUp) and the service reopens a
+    normal window for the ringing alarm (RingingOpener), which then holds the screensaver off as before."""
+    if screensaver or not window_open:
         return False
     return (not is_playing) or ringing or _music_stays(playing_kind, aod_during_music)
 

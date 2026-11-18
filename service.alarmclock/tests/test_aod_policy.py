@@ -123,3 +123,23 @@ def test_inhibit_during_music_needs_the_flag_the_audio_kind_and_an_open_window()
 
 def test_inhibit_without_the_keywords_is_exactly_as_before():
     assert policy.wants_inhibit(True, True, False) is False
+
+
+@pytest.mark.parametrize("window_open,kind,flag,ringing", list(itertools.product(
+    (True, False), (None, "audio", "video"), (True, False), (True, False))))
+def test_a_screensaver_window_never_inhibits(window_open, kind, flag, ringing):
+    """Not while idle, not during music, not while ringing (the alarm wakes the screen itself)."""
+    assert policy.wants_inhibit(window_open, kind is not None, ringing, playing_kind=kind,
+                                aod_during_music=flag, screensaver=True) is False
+
+
+def test_screensaver_false_is_the_default_and_changes_nothing():
+    assert policy.wants_inhibit(True, False, False, screensaver=False) is True
+    assert policy.wants_inhibit(True, True, True, screensaver=False) is True
+    assert policy.wants_inhibit(True, False, False) is policy.wants_inhibit(True, False, False, screensaver=False)
+
+
+def test_a_screensaver_window_yields_to_video_like_an_auto_opened_one():
+    assert policy.should_close_on_playback(True, True, True, False, playing_kind="video") is True
+    assert policy.should_close_on_playback(True, True, True, False, playing_kind="audio",
+                                           aod_during_music=True) is False

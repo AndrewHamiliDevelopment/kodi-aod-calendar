@@ -1755,3 +1755,167 @@ def test_the_band_moves_with_the_burn_in_offset_because_it_lives_in_the_root_gro
 
 
 import xml.etree.ElementTree as ET  # noqa: E402
+
+
+# --- screensaver mode (Task 24c): started by screensaver.py ---------------------------------------------
+
+from resources.lib.aod import ringing as ringing_rules  # noqa: E402
+
+
+class FakeAction:
+    def __init__(self, action_id):
+        self._id = action_id
+
+    def getId(self):
+        return self._id
+
+
+class FakeMonitor:
+    """xbmc.Monitor stand-in for the tick thread: abortRequested() walks `script`, then keeps the last value."""
+    script = [False]
+
+    def abortRequested(self):
+        if len(FakeMonitor.script) > 1:
+            return FakeMonitor.script.pop(0)
+        return FakeMonitor.script[0]
+
+
+@pytest.fixture
+def fake_monitor(monkeypatch):
+    FakeMonitor.script = [False]
+    monkeypatch.setattr(window.xbmc, "Monitor", FakeMonitor)   # _AodMonitor already derives from the real class
+    monkeypatch.setattr(window, "TICK_SECONDS", 0.01)
+    return FakeMonitor
+
+
+def test_a_new_window_is_not_a_screensaver_by_default(win):
+    assert win._screensaver is False
+
+
+def test_run_aod_screensaver_sets_both_flags_before_do_modal(monkeypatch, recording):
+    seen = []
+    monkeypatch.setattr(recording, "doModal", lambda self: seen.append((self._auto_opened, self._screensaver)))
+    window.run_aod(auto_opened=False, screensaver=True)     # screensaver implies auto-opened
+    (w,) = recording.instances
+    assert seen == [(True, True)]
+    assert w.kwargs == {} and w.args[0] == "aod.xml" and w.args[2:] == ("Default", "1080i")
+
+
+def test_run_aod_screensaver_still_shuts_down_in_finally_and_never_closes_natively(recording):
+    window.run_aod(auto_opened=True, screensaver=True)
+    (w,) = recording.instances
+    assert w.calls == ["doModal", "_shutdown"]
+
+
+def test_run_aod_without_the_flag_does_not_touch_the_screensaver_attribute(recording):
+    window.run_aod(auto_opened=True)
+    (w,) = recording.instances
+    assert "_screensaver" not in vars(w) and w._auto_opened is True
+
+
+def test_oninit_gives_the_controller_the_screensaver_flag(win, monkeypatch):
+    seen = []
+    real = window.AodController
+    monkeypatch.setattr(window, "AodController", lambda **kw: seen.append(kw["screensaver"]) or real(**kw))
+    win._screensaver = True
+    win.onInit()
+    assert seen == [True] and win._controller._screensaver is True
+
+
+def test_oninit_default_passes_screensaver_false(win, monkeypatch):
+    seen = []
+    real = window.AodController
+    monkeypatch.setattr(window, "AodController", lambda **kw: seen.append(kw["screensaver"]) or real(**kw))
+    win.onInit()
+    assert seen == [False]
+
+
+def test_a_screensaver_window_never_runs_reset_screensaver(win, monkeypatch):
+    win._screensaver = True
+    win.onInit()
+    win._controller._is_playing = lambda: False
+    win._controller._read_ringing = lambda: None
+    calls = []
+    monkeypatch.setattr(window.xbmc, "executebuiltin", calls.append)
+    for _ in range(3):
+        win._apply(win._controller.tick())
+    assert "ResetScreensaver" not in calls
+
+
+def test_the_normal_window_still_runs_reset_screensaver_when_idle(win, monkeypatch):
+    win.onInit()
+    win._controller._is_playing = lambda: False
+    win._controller._read_ringing = lambda: None
+    calls = []
+    monkeypatch.setattr(window.xbmc, "executebuiltin", calls.append)
+    win._apply(win._controller.tick())
+    assert "ResetScreensaver" in calls
+
+
+def test_tick_thread_closes_the_screensaver_window_once_when_the_script_is_stopped(win, published, fake_monitor):
+    win._screensaver = True
+    fake_monitor.script = [True]
+    win._run()
+    win._run()                      # a second observation (or a late close) must not repeat anything
+    assert win._native_close == ["close"]
+    assert published == [False]
+    assert win._stop.is_set()
+
+
+def test_tick_thread_closes_after_some_ticks_when_the_stop_arrives_later(win, published, fake_monitor, monkeypatch):
+    win._screensaver = True
+    ticks = []
+    monkeypatch.setattr(win, "_tick_once", lambda: ticks.append(1))
+    fake_monitor.script = [False, False, True]
+    win._run()
+    assert len(ticks) == 2
+    assert win._native_close == ["close"] and published == [False]
+
+
+def test_an_abort_does_not_close_a_normal_window(win, published, fake_monitor):
+    fake_monitor.script = [True]
+    win._run()
+    assert win._native_close == [] and published == []          # unchanged behaviour for the other entry points
+
+
+def test_a_normal_stop_of_the_screensaver_window_does_not_close_again(win, published, fake_monitor):
+    win._screensaver = True
+    win._shutdown()                  # what run_aod's finally does once doModal returned
+    win._run()
+    assert win._native_close == [] and published == [False]
+
+
+def test_script_stop_then_run_aod_finally_clears_the_flag_exactly_once(win, published, fake_monitor):
+    win._screensaver = True
+    fake_monitor.script = [True]
+    win._run()                       # tick thread closes
+    win._shutdown()                  # run_aod's finally afterwards
+    assert published == [False] and win._native_close == ["close"]
+
+
+@pytest.mark.parametrize("action_id", [1, 2, 7, 10, 92, 107])
+def test_any_input_closes_the_idle_screensaver_window(win, published, action_id):
+    win._screensaver = True
+    win.onAction(FakeAction(action_id))
+    assert win._native_close == ["close"] and published == [False]
+
+
+def test_a_normal_window_still_ignores_non_close_actions(win, published):
+    win.onAction(FakeAction(1))
+    assert win._native_close == [] and published == []
+    win.onAction(FakeAction(window.ACTION_NAV_BACK))
+    assert win._native_close == ["close"]
+
+
+def test_ringing_in_the_screensaver_window_uses_the_ringing_actions_and_does_not_close(win, published, monkeypatch):
+    win._screensaver = True
+    monkeypatch.setattr(ipc, "read_ringing", lambda: {"alarm_id": "a1", "label": "Wake"})
+    sent = []
+    monkeypatch.setattr(win, "_send", sent.append)
+    monkeypatch.setattr(win, "_read_actions", lambda: ("snooze", "dismiss"))
+    monkeypatch.setattr(win, "_button_focused", lambda: False)
+    win.onAction(FakeAction(ringing_rules.ACTION_SELECT_ITEM))
+    win.onAction(FakeAction(ringing_rules.ACTION_NAV_BACK))
+    win.onAction(FakeAction(1))      # a stray key while ringing maps to nothing
+    assert sent == ["snooze", "dismiss"]
+    assert win._native_close == [] and published == []

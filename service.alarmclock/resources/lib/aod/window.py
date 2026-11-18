@@ -86,6 +86,7 @@ class AodWindow(xbmcgui.WindowXML):
     def __init__(self, *args, auto_opened: bool = False, **kwargs):
         # Kodi builds the native window from the positional arguments; extra keywords stay ours.
         self._auto_opened = auto_opened
+        self._screensaver = False                      # started by screensaver.py (set by run_aod before doModal)
         self._addon_path = ""
         self._profile = ""                             # the add-on profile directory (config, media), like the service's
         self._media: Optional[Media] = None
@@ -135,7 +136,8 @@ class AodWindow(xbmcgui.WindowXML):
                 auto_opened=self._auto_opened, is_playing=reader.is_playing,
                 read_ringing=ipc.read_ringing, read_config=lambda: config.read_config(config_path),
                 now=datetime.now, read_preview=ipc.read_preview,
-                playing_kind=reader.playing_kind, read_music=MusicSettingsReader().read)
+                playing_kind=reader.playing_kind, read_music=MusicSettingsReader().read,
+                screensaver=self._screensaver)
             self._band = MusicBand(self, reader.now_playing)
             self.apply_view()
             self._monitor = _AodMonitor(self)
@@ -168,8 +170,8 @@ class AodWindow(xbmcgui.WindowXML):
             action_id = action.getId()
             if self._is_ringing():
                 self._ringing_action(action_id)
-            elif action_id in CLOSE_ACTIONS:
-                self.close()
+            elif self._screensaver or action_id in CLOSE_ACTIONS:
+                self.close()          # as the screensaver, any input wakes (Kodi also stops the script, see _run)
         except Exception:
             log.error("AOD action handler failed: %s", traceback.format_exc())
 
@@ -391,6 +393,11 @@ class AodWindow(xbmcgui.WindowXML):
             self._tick_once()
             if self._stop.wait(TICK_SECONDS):
                 break
+        if self._screensaver and not self._stop.is_set():
+            # Kodi stops a screensaver script on input (or at shutdown): the monitor reports it, and doModal would
+            # otherwise keep blocking. close() clears aod_open and closes the native window once.
+            log.info("AOD screensaver: the script was told to stop, closing the window")
+            self.close()
 
     def _check_preview_expiry(self) -> None:
         """A preview nobody refreshes lapses silently (no notification): reload in place to the saved config."""
@@ -440,11 +447,16 @@ class AodWindow(xbmcgui.WindowXML):
             self.close()
 
 
-def run_aod(auto_opened: bool = False) -> None:
+def run_aod(auto_opened: bool = False, screensaver: bool = False) -> None:
+    """Show the AOD, blocking. `screensaver=True` (screensaver.py): the window is Kodi's screensaver; it counts as
+    auto-opened (video playback closes it), never holds the screensaver off and closes when the script is stopped."""
     addon_path = xbmcaddon.Addon().getAddonInfo("path")
     # Positional arguments only (the shape verified on the device); the flag is set before doModal.
     win = AodWindow("aod.xml", addon_path, "Default", "1080i")
     win._auto_opened = auto_opened
+    if screensaver:
+        win._auto_opened = True
+        win._screensaver = True
     try:
         win.doModal()
     finally:

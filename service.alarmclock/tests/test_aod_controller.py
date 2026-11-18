@@ -642,3 +642,44 @@ def test_without_music_ports_the_controller_is_unchanged():
 def test_ringing_with_audio_never_closes():
     p = MusicPorts(kind="audio", flag=False, ringing=True)
     assert p.controller(auto_opened=True).tick().close is False
+
+
+# --- screensaver mode (screensaver.py): the window is Kodi's screensaver ------------------------------
+
+def _saver(p, **extra):
+    return AodController(auto_opened=True, is_playing=p.is_playing, read_ringing=p.read_ringing,
+                         read_config=p.read_config, now=p.clock, screensaver=True, **extra)
+
+
+@pytest.mark.parametrize("playing", [False, True])
+@pytest.mark.parametrize("ringing", [False, True])
+def test_screensaver_mode_never_requests_reset_screensaver(playing, ringing):
+    p = Ports(playing=playing, ringing=ringing)
+    c = _saver(p)
+    for _ in range(4):
+        assert c.tick().reset_screensaver is False
+        p.clock.advance(30)
+
+
+@pytest.mark.parametrize("kind,flag", [(None, True), ("audio", True), ("audio", False), ("video", True)])
+@pytest.mark.parametrize("ringing", [False, True])
+def test_screensaver_mode_never_resets_during_music_either(kind, flag, ringing):
+    p = MusicPorts(kind=kind, flag=flag, playing=kind is not None, ringing=ringing)
+    c = _saver(p, playing_kind=p.playing_kind, read_music=p.read_music)
+    for _ in range(3):
+        assert c.tick().reset_screensaver is False
+        p.clock.advance(30)
+
+
+def test_screensaver_mode_closes_on_video_but_not_while_ringing_and_reports_ringing():
+    p = Ports(playing=True)
+    c = _saver(p)
+    assert c.tick().close is True                  # auto-opened semantics: playback ends the screensaver window
+    p.ringing = True
+    r = c.tick()
+    assert r.close is False and r.ringing is True and r.reset_screensaver is False
+
+
+def test_screensaver_default_is_off_so_the_normal_cadence_is_unchanged():
+    p = Ports()
+    assert p.controller(auto_opened=True).tick().reset_screensaver is True

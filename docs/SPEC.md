@@ -61,6 +61,7 @@ Kodi
  │    ├── HTTP server thread   │   REST API + static web UI
  │    └── playback.py          │   ONLY module allowed to touch the player
  ├── default.py (script) ──► AOD window (WindowXML)   launched by user or by service
+ ├── screensaver.py ───────► the same window, as Kodi's screensaver (Settings > Interface > Screensaver)
  └── resources/web/ ──► browser on LAN ──► REST API
 ```
 
@@ -75,6 +76,7 @@ service.alarmclock/
 ├── addon.xml
 ├── service.py
 ├── default.py
+├── screensaver.py
 ├── icon.png / fanart.jpg
 ├── changelog.txt
 ├── resources/
@@ -100,13 +102,14 @@ service.alarmclock/
 └── tests/
 ```
 
-`addon.xml` declares both extension points:
+`addon.xml` declares three extension points (the third makes the AOD selectable as a screensaver; a screensaver-started window never holds the screensaver off and closes when Kodi stops the script):
 
 ```xml
 <extension point="xbmc.service" library="service.py"/>
 <extension point="xbmc.python.script" library="default.py">
   <provides>executable</provides>
 </extension>
+<extension point="xbmc.ui.screensaver" library="screensaver.py"/>
 ```
 
 ---

@@ -18,7 +18,7 @@ msgid "Open the clock after this many idle minutes (0 = never)"
 msgstr ""
 
 msgctxt "#30002"
-msgid "Opens the always-on clock by itself when nothing is playing and nobody has used the device for this long. 0 turns it off."
+msgid "Opens the always-on clock by itself when nothing is playing and nobody has used the device for this long. 0 turns it off. The clock can also be chosen as the screensaver under Settings > Interface > Screensaver; then this can stay at 0."
 msgstr ""
 
 msgctxt "#30003"

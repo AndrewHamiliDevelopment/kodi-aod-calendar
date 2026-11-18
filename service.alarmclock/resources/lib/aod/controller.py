@@ -49,7 +49,8 @@ class AodController:
                  now: Callable[[], datetime],
                  read_preview: Optional[Callable[[], Optional[dict]]] = None,
                  playing_kind: Optional[Callable[[], Optional[str]]] = None,
-                 read_music: Optional[Callable[[], MusicSettings]] = None):
+                 read_music: Optional[Callable[[], MusicSettings]] = None, screensaver: bool = False):
+        self._screensaver = screensaver         # the window is Kodi's screensaver: it never inhibits (policy)
         self._playing_kind = playing_kind
         self._read_music = read_music
         self._auto_opened = auto_opened
@@ -196,7 +197,7 @@ class AodController:
                                                 aod_during_music=music.aod_during_music)
         reset = False
         if policy.wants_inhibit(True, playing, ringing, playing_kind=kind,
-                                aod_during_music=music.aod_during_music):
+                                aod_during_music=music.aod_during_music, screensaver=self._screensaver):
             elapsed = None if self._last_reset is None else (now - self._last_reset).total_seconds()
             if elapsed is None or elapsed < 0 or elapsed >= SCREENSAVER_RESET_SECONDS:
                 reset = True
