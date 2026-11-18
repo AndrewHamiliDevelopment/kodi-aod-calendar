@@ -51,3 +51,49 @@ def test_burn_in_respects_a_custom_radius():
         assert all(abs(x) <= radius and abs(y) <= radius for x, y in pts)
     pts = [policy.burn_in_offset(m, 3) for m in range(100)]
     assert all(pts[i] != pts[i + 1] for i in range(99))
+
+
+# --- AOD during music (Task 24b) ---------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("kind,flag,playing,expected", [
+    (None, False, False, True), (None, True, False, True),
+    ("audio", False, True, False), ("audio", True, True, True),
+    ("video", False, True, False), ("video", True, True, False),
+])
+def test_auto_open_with_the_music_flag(kind, flag, playing, expected):
+    assert policy.should_auto_open(playing, 600, 5, False, playing_kind=kind, aod_during_music=flag) is expected
+
+
+def test_auto_open_music_still_needs_idle_setting_and_a_closed_window():
+    kw = dict(playing_kind="audio", aod_during_music=True)
+    assert policy.should_auto_open(True, 100, 5, False, **kw) is False
+    assert policy.should_auto_open(True, 600, 0, False, **kw) is False
+    assert policy.should_auto_open(True, 600, 5, True, **kw) is False
+
+
+def test_auto_open_flag_is_ignored_when_the_kind_is_not_given():
+    assert policy.should_auto_open(True, 600, 5, False, aod_during_music=True) is False
+
+
+@pytest.mark.parametrize("auto,yield_cfg,playing,ringing,kind,flag,expected", [
+    (True, True, True, False, "audio", True, False),     # music keeps an auto-opened window
+    (True, True, True, False, "audio", False, True),     # flag off: as today
+    (True, True, True, False, "video", True, True),      # video always yields
+    (True, True, True, False, "video", False, True),
+    (True, False, True, False, "video", True, False),    # yield disabled
+    (True, True, True, True, "video", True, False),      # the alarm itself
+    (False, True, True, False, "video", True, False),    # manual stays
+    (True, True, False, False, None, True, False),
+    (True, True, True, False, None, True, True),         # kind unknown: yields
+])
+def test_close_on_playback_with_the_music_flag(auto, yield_cfg, playing, ringing, kind, flag, expected):
+    assert policy.should_close_on_playback(auto, yield_cfg, playing, ringing, playing_kind=kind,
+                                           aod_during_music=flag) is expected
+
+
+def test_inhibit_is_unchanged_by_music():
+    """Audio playing with the window open: no ResetScreensaver (documented; Kodi's own screensaver rules apply)."""
+    assert policy.wants_inhibit(True, True, False) is False

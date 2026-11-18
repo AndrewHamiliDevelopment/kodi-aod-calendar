@@ -5,7 +5,7 @@
 
 Everything the device runs is real: `ApiServer`, `register_routes`, `register_upload_routes`, `ConfigStore`, `AlarmEngine`,
 `Sounds`, `Media`. Only the Kodi side is fake: `FakeKodi` (tests/fakes.py) stands in for the player and a recording
-`AodPort` stands in for the AOD window. Its calls (preview / open / close / config_changed) are printed and appended to
+`AodPort` stands in for the AOD window and an in-memory `MemorySettings` for the add-on settings (`/api/music`). Its calls (preview / open / close / config_changed) are printed and appended to
 `aod-calls.log` in the temp data directory, whose path is printed at start. The data directory is deleted on exit.
 
 `--seed` adds two sample alarms and one uploaded image. Port 0 picks a free port. Ctrl-C stops the server cleanly.
@@ -43,7 +43,7 @@ from resources.lib.media import Media  # noqa: E402
 from resources.lib.playback import Playback  # noqa: E402
 from resources.lib.server import ApiServer, Router  # noqa: E402
 from resources.lib.sounds import Sounds  # noqa: E402
-from fakes import FakeKodi  # noqa: E402
+from fakes import FakeKodi, MemorySettings  # noqa: E402
 
 WEB_ROOT = os.path.join(ADDON_DIR, "resources", "web")
 BUILTIN_ROOT = os.path.join(ADDON_DIR, "resources", "media")
@@ -158,7 +158,8 @@ def build(args: argparse.Namespace, data_dir: str):
     engine = AlarmEngine(store.get, playback, LoggingUi(), sounds.resolve, DEFAULT_SOUND, MemoryTickStore(),
                          disable_one_shot)
     router = Router()
-    register_routes(router, ApiDeps(store, engine, aod, playback))
+    # the add-on settings (music options) live in memory: the same defaults as settings.xml, lost on exit
+    register_routes(router, ApiDeps(store, engine, aod, playback, settings=MemorySettings()))
     register_upload_routes(router, sounds, media)
     server = ApiServer(host=args.host, port=args.port, password=args.password, web_root=WEB_ROOT,
                        builtin_root=BUILTIN_ROOT, router=router)

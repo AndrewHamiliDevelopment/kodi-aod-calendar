@@ -6,7 +6,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 from resources.lib.playback import KodiRpcError
 
 READ_ONLY = {"Player.GetActivePlayers", "Player.GetProperties", "Player.GetItem",
-             "Playlist.GetItems", "Application.GetProperties"}
+             "Playlist.GetItems", "Application.GetProperties", "info_label"}
 
 
 def _time_dict(position_s: float) -> dict:
@@ -33,6 +33,9 @@ class FakeKodi:
         self.muted = muted
         self.fail_play: Set[str] = set()
         self.fail_rpc: Set[str] = set()
+        self.info: Dict[str, object] = {}  # info label -> value, e.g. {"MusicPlayer.Title": "Song"}
+        self.fail_info = False
+        self.players_override: Optional[list] = None  # a raw Player.GetActivePlayers answer (pictures, odd types)
         self.now_playing: Optional[dict] = None
         self._playlists: Dict[Tuple[int, int], Tuple[str, str]] = {}  # (id, pos) -> (type, file)
         self._ended_callback: Optional[Callable[[], None]] = None
@@ -68,6 +71,13 @@ class FakeKodi:
                             "playlist_id": None, "playlist_position": None}
         return True
 
+    def info_label(self, label: str):
+        """Like xbmc.getInfoLabel: the text of a label, "" when it is unknown."""
+        self.calls.append(("info_label", label))
+        if self.fail_info:
+            raise KodiRpcError("info label %s failed" % label)
+        return self.info.get(label, "")
+
     def play_sfx(self, path: str) -> None:
         self.calls.append(("play_sfx", path))
         if self.fail_sfx:
@@ -89,6 +99,8 @@ class FakeKodi:
     # --- RPC handlers ---------------------------------------------------------------
 
     def _rpc_Player_GetActivePlayers(self, params: dict) -> list:
+        if self.players_override is not None:
+            return list(self.players_override)
         if self.now_playing is None:
             return []
         audio = self.now_playing["type"] == "audio"
@@ -179,3 +191,39 @@ class FakeKodi:
     def _rpc_Application_SetMute(self, params: dict) -> str:
         self.muted = params["mute"]
         return "OK"
+
+
+class MemorySettings:
+    """In-memory SettingsPort (get/set of bool, int, str) for the tests and tools/dev_server.py."""
+
+    def __init__(self, **values):
+        self.values = dict(values)
+        self.set_calls: List[Tuple] = []
+        self.fail_set = False
+        self.fail_get = False
+
+    def get_bool(self, key: str, default: bool = False) -> bool:
+        if self.fail_get:
+            raise RuntimeError("settings are unreadable")
+        value = self.values.get(key, default)
+        return value if isinstance(value, bool) else default
+
+    def get_int(self, key: str, default: int = 0) -> int:
+        value = self.values.get(key, default)
+        return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+    def get_str(self, key: str, default: str = "") -> str:
+        value = self.values.get(key, default)
+        return value if isinstance(value, str) and value != "" else default
+
+    def set_str(self, key: str, value: str) -> None:
+        self.set_calls.append((key, value))
+        if self.fail_set:
+            raise RuntimeError("settings are read-only")
+        self.values[key] = value
+
+    def set_bool(self, key: str, value: bool) -> None:
+        self.set_calls.append((key, value))
+        if self.fail_set:
+            raise RuntimeError("settings are read-only")
+        self.values[key] = value

@@ -112,8 +112,18 @@ class DynamicControl:
         self.calls.append(("setPosition", x, y))
 
 
+class FakeMusicReader:
+    """What the window reads the music options from; `settings` is the live value the tests edit."""
+    settings = None
+
+    def read(self):
+        from resources.lib.aod.music_settings import MusicSettings
+        return FakeMusicReader.settings if FakeMusicReader.settings is not None else MusicSettings()
+
+
 @pytest.fixture
 def win(monkeypatch, published):
+    FakeMusicReader.settings = None
     FakeThread.started = []
     monkeypatch.setattr(window.threading, "Thread", FakeThread)
     w = window.AodWindow("aod.xml", "/addon", "Default", "1080i")
@@ -130,6 +140,7 @@ def win(monkeypatch, published):
     monkeypatch.setattr(window, "make_resolver",
                         lambda addon_dir, check_exists=False, stored=None: make_resolver(addon_dir, stored=stored))
     w._names = formats.ENGLISH
+    monkeypatch.setattr(window, "MusicSettingsReader", lambda: FakeMusicReader())   # the Kodi stub says True to every bool
     native = []
     w._native_close = native
     monkeypatch.setattr(xbmcgui.WindowXML, "close", lambda self: native.append("close"))
@@ -1585,3 +1596,148 @@ def test_a_media_failure_drops_only_the_images_never_the_clock(lwin, monkeypatch
     assert win._layers is not None
     kinds = sorted(c.spec.kind + ":" + (c.spec.text or c.spec.texture) for c in win.dynamic)
     assert kinds == ["image:" + modes_custom.resolve_builtin(win._addon_path, "builtin:black"), "label:hello"]
+
+
+# --- music band (Task 24b) -----------------------------------------------------------------------------------
+
+from resources.lib.aod import music_band  # noqa: E402
+from resources.lib.aod.music_settings import MusicSettings  # noqa: E402
+from resources.lib.playback import NowPlaying  # noqa: E402
+
+BAND_IDS = (music_band.ID_COVER, music_band.ID_TITLE, music_band.ID_LINE)
+TRACK = NowPlaying("Song", "Band", "Record", "image://cover/")
+
+
+class MusicRig:
+    """The window with music playing: the player, ringing and now-playing reads are scripted."""
+
+    def __init__(self, win, kind="audio", settings=MusicSettings(True, True, True)):
+        for cid in BAND_IDS:
+            win.controls[cid] = FakeControl()
+        self.win, self.kind, self.np, self.reads, self.ringing = win, kind, TRACK, 0, None
+        FakeMusicReader.settings = settings
+        win.onInit()
+        c = win._controller
+        c._playing_kind = lambda: self.kind
+        c._is_playing = lambda: self.kind is not None
+        c._read_ringing = lambda: self.ringing
+        win._band._read_now_playing = self.read_np
+        win._is_ringing = lambda: self.ringing is not None
+
+    def read_np(self):
+        self.reads += 1
+        return self.np
+
+    def tick(self):
+        self.win._tick_once()
+
+    def band_calls(self):
+        return [(cid, c) for cid in BAND_IDS for c in self.win.controls[cid].calls]
+
+
+def test_the_band_shows_while_audio_plays_and_is_driven_by_the_tick(win):
+    r = MusicRig(win)
+    assert "music_band" not in win.props
+    r.tick()
+    assert win.props["music_band"] == "true" and win.props["music_cover"] == "true"
+    assert ("setImage", "image://cover/") in win.controls[music_band.ID_COVER].calls
+    assert ("setLabel", "[B]Song[/B]") in win.controls[music_band.ID_TITLE].calls
+
+
+def test_a_steady_window_tick_makes_no_band_calls(win):
+    r = MusicRig(win)
+    r.tick()
+    before = len(r.band_calls())
+    for _ in range(4):
+        r.tick()
+    assert len(r.band_calls()) == before and r.reads == 1
+
+
+def test_flag_off_shows_no_band_and_reads_no_track(win):
+    r = MusicRig(win, settings=MusicSettings(False, True, True))
+    r.tick()
+    assert win.props.get("music_band", "") == "" and r.reads == 0 and r.band_calls() == []
+
+
+def test_video_closes_an_auto_opened_window_and_never_shows_the_band(win):
+    r = MusicRig(win, kind="video")
+    win._controller._auto_opened = True
+    r.tick()
+    assert win._native_close == ["close"] and r.reads == 0 and r.band_calls() == []
+
+
+def test_audio_keeps_an_auto_opened_window_open(win):
+    r = MusicRig(win)
+    win._controller._auto_opened = True
+    r.tick()
+    assert win._native_close == [] and win.props["music_band"] == "true"
+
+
+def test_ringing_hides_the_band_without_reading_the_track_and_it_returns(win):
+    r = MusicRig(win)
+    r.tick()
+    reads = r.reads
+    r.ringing = {"alarm_id": "a1", "label": "x"}
+    r.tick()
+    assert win.props["ringing"] == "true" and win.props["music_band"] == "" and r.reads == reads
+    r.ringing = None
+    r.tick()
+    assert win.props["ringing"] == "" and win.props["music_band"] == "true"
+
+
+def test_the_band_survives_a_hot_swap_of_the_mode(win, monkeypatch):
+    state = {"cfg": copy.deepcopy(config.DEFAULT_CONFIG)}
+    monkeypatch.setattr(window.config, "read_config", lambda path: copy.deepcopy(state["cfg"]))
+    r = MusicRig(win)
+    r.tick()
+    n = len(r.band_calls())
+    state["cfg"] = analog_config()
+    win.reload_view()
+    assert win.props["mode"] == "analog" and win.props["music_band"] == "true"
+    state["cfg"] = copy.deepcopy(config.DEFAULT_CONFIG)
+    win.reload_view()
+    r.tick()
+    assert win.props["music_band"] == "true" and len(r.band_calls()) == n
+
+
+def test_oninit_reentry_redraws_the_band_and_starts_no_new_thread(win):
+    r = MusicRig(win)
+    r.tick()
+    win.props.clear()                                   # Kodi rebuilt the window: the properties are gone
+    for cid in BAND_IDS:
+        win.controls[cid].calls.clear()
+    win.onInit()
+    assert win.props["music_band"] == "true" and win.props["music_cover"] == "true"
+    assert ("setImage", "image://cover/") in win.controls[music_band.ID_COVER].calls
+    assert len(FakeThread.started) == 1
+
+
+def test_a_failing_band_never_stops_the_window_tick(win, monkeypatch):
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+    r = MusicRig(win)
+
+    def boom(*a):
+        raise RuntimeError("band broke")
+
+    win._band.tick = boom
+    r.tick()
+    assert errors and win.props["ringing"] == ""
+
+
+def test_band_controls_missing_from_the_skin_do_not_break_the_tick(win):
+    r = MusicRig(win)
+    for cid in BAND_IDS:
+        del win.controls[cid]
+    r.tick()
+    assert win.props["ringing"] == ""
+
+
+def test_the_band_moves_with_the_burn_in_offset_because_it_lives_in_the_root_group():
+    from resources.lib.aod import window as w
+    tree = ET.parse(w.__file__.replace("resources/lib/aod/window.py", "resources/skins/Default/1080i/aod.xml")).getroot()
+    root = [c for c in tree.iter("control") if c.get("id") == "9000"][0]
+    assert "9400" in [c.get("id") for c in root.findall("control")]
+
+
+import xml.etree.ElementTree as ET  # noqa: E402

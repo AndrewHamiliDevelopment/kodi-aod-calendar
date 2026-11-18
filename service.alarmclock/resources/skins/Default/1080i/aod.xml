@@ -1017,6 +1017,41 @@
         </control>
       </control>
       <!-- calendar:end -->
+      <control type="group" id="9400">
+        <visible>String.IsEqual(Window.Property(music_band),true) + !String.IsEqual(Window.Property(ringing),true)</visible>
+        <control type="image" id="9401">
+          <left>96</left>
+          <top>930</top>
+          <width>80</width>
+          <height>80</height>
+          <aspectratio>keep</aspectratio>
+          <visible>String.IsEqual(Window.Property(music_cover),true)</visible>
+        </control>
+        <control type="label" id="9402">
+          <left>196</left>
+          <top>930</top>
+          <width>520</width>
+          <height>44</height>
+          <align>left</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <scroll>false</scroll>
+          <label></label>
+        </control>
+        <control type="label" id="9403">
+          <left>196</left>
+          <top>974</top>
+          <width>520</width>
+          <height>44</height>
+          <align>left</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>CCFFFFFF</textcolor>
+          <scroll>false</scroll>
+          <label></label>
+        </control>
+      </control>
       <control type="image" id="9004">
         <left>-16</left>
         <top>-16</top>

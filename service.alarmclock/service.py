@@ -26,6 +26,7 @@ from resources.lib import config, ipc, log
 from resources.lib.api import ApiDeps, register_routes
 from resources.lib.api_uploads import register_upload_routes
 from resources.lib.aod.auto_open import AutoOpener, RingingOpener
+from resources.lib.aod.music_settings import MusicSettingsReader
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine, UiPort
 from resources.lib.httpcore import Router
@@ -171,7 +172,8 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
         auto_opener = AutoOpener(
             read_setting=read_auto_open_minutes, idle_seconds=xbmc.getGlobalIdleTime,
             is_playing=playback.is_playing, window_open=ipc.is_aod_open,
-            open_window=lambda: ipc.open_aod(auto=True), now=now)
+            open_window=lambda: ipc.open_aod(auto=True), now=now,
+            read_music=MusicSettingsReader().read, playing_kind=playback.playing_kind)
     if ringing_opener is None:
         ringing_opener = RingingOpener(
             read_ringing=ipc.read_ringing, window_open=ipc.is_aod_open,
@@ -209,6 +211,8 @@ class SettingsPort(Protocol):
 
     def set_str(self, key: str, value: str) -> None: ...
 
+    def set_bool(self, key: str, value: bool) -> None: ...
+
 
 class KodiSettings:
     """SettingsPort over `xbmcaddon.Addon()`. Every call makes a fresh Addon: a long-lived one caches its values."""
@@ -244,6 +248,14 @@ class KodiSettings:
             stored = False
         if not stored:
             raise RuntimeError("cannot store the setting %s" % key)  # never the value, never the cause
+
+    def set_bool(self, key: str, value: bool) -> None:
+        try:
+            stored = xbmcaddon.Addon().setSettingBool(key, bool(value))
+        except Exception:
+            stored = False
+        if not stored:
+            raise RuntimeError("cannot store the setting %s" % key)
 
 
 def _safe_notify(notify: Optional[Callable[[str], None]], message: str) -> None:
@@ -326,7 +338,7 @@ def _start_web(services: Services, settings: SettingsPort,
             raise RuntimeError("the sound and media stores are missing")
         router = Router()
         register_routes(router, ApiDeps(store=services.store, engine=services.engine, aod=KodiAodPort(),
-                                        reader=services.playback))
+                                        reader=services.playback, settings=settings))
         register_upload_routes(router, services.sounds, services.media)
         server = ApiServer(host=WEB_HOST, port=port, password=password, web_root=WEB_ROOT,
                            builtin_root=BUILTIN_ROOT, router=router, body_deadline=WEB_BODY_DEADLINE)

@@ -23,7 +23,7 @@ def test_settings_schema_and_structure():
     assert len(root.findall("section")) == 1
     assert len(root.find("section").findall("category")) == 1
     groups = root.find("section").find("category").findall("group")
-    assert [g.get("label") for g in groups] == ["30009", "30016", "30017"]       # Web UI, Alarm screen, Display
+    assert [g.get("label") for g in groups] == ["30009", "30016", "30017", "30018"]   # Web UI, Alarm screen, Display, Music
 
 
 def test_auto_open_setting_definition():
@@ -90,3 +90,37 @@ def test_ringing_settings_labels_exist_and_old_ids_are_untouched():
 def test_string_ids_are_unique():
     ids = re.findall(r'^msgctxt "#(\d+)"', PO.read_text(encoding="utf-8"), re.M)
     assert len(ids) == len(set(ids))
+
+
+# --- music playback (Task 24b) ------------------------------------------------------------------------------
+
+from resources.lib.aod.music_settings import DEFAULTS, MusicSettings  # noqa: E402
+
+MUSIC = {"aod_during_music": "false", "music_show_now_playing": "true", "music_show_cover_art": "false"}
+
+
+@pytest.mark.parametrize("sid,default", sorted(MUSIC.items()))
+def test_music_settings_are_toggles_with_the_documented_defaults(sid, default):
+    s = ringing_setting(sid)
+    assert s.get("type") == "boolean" and s.findtext("default") == default and s.findtext("level") == "0"
+    assert s.find("control").get("type") == "toggle"
+    strings = po_strings()
+    assert s.get("label") in strings and s.get("help") in strings and len(strings[s.get("help")]) > 40
+
+
+def test_music_defaults_in_the_code_match_settings_xml():
+    assert {k: str(v).lower() for k, v in DEFAULTS.items()} == MUSIC
+    assert MusicSettings().KEYS == tuple(MUSIC)
+
+
+def test_the_music_group_is_in_the_display_category_after_the_existing_groups():
+    root = ET.parse(SETTINGS).getroot()
+    (category,) = root.find("section").findall("category")
+    group = category.findall("group")[-1]
+    assert group.get("label") == "30018" and po_strings()["30018"] == "Music playback"
+    assert [s.get("id") for s in group.findall("setting")] == list(MUSIC)
+
+
+def test_existing_string_ids_are_not_renumbered():
+    strings = po_strings()
+    assert strings["30016"] == "Alarm screen" and strings["30017"] == "Display"

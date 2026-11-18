@@ -133,6 +133,83 @@ def test_raising_ports_never_propagate():
         assert r.opened == 0
 
 
+# --- AOD during music (Task 24b) -------------------------------------------------------------------------
+
+from resources.lib.aod.music_settings import MusicSettings  # noqa: E402
+
+
+class MusicRig(Rig):
+    def __init__(self, kind=None, flag=True, **kw):
+        super().__init__(playing=kind is not None, **kw)
+        self.kind = kind
+        self.flag = flag
+
+    def read_music(self):
+        self.calls.append("music")
+        return MusicSettings(aod_during_music=self.flag)
+
+    def playing_kind(self):
+        self.calls.append("kind")
+        return self.kind
+
+    def opener(self):
+        return AutoOpener(read_setting=self.read_setting, idle_seconds=self.idle_seconds,
+                          is_playing=self.is_playing, window_open=self.is_open,
+                          open_window=self.open_window, now=self.clock,
+                          read_music=self.read_music, playing_kind=self.playing_kind)
+
+
+def test_audio_with_the_flag_on_opens():
+    r = MusicRig(kind="audio", flag=True)
+    assert r.opener().tick() is True and r.opened == 1
+
+
+def test_audio_with_the_flag_off_does_not_open_and_asks_is_playing_as_before():
+    r = MusicRig(kind="audio", flag=False)
+    assert r.opener().tick() is False
+    assert "playing" in r.calls and "kind" not in r.calls
+
+
+def test_video_with_the_flag_on_does_not_open():
+    r = MusicRig(kind="video", flag=True)
+    assert r.opener().tick() is False and r.opened == 0
+
+
+def test_flag_on_and_nothing_playing_opens():
+    r = MusicRig(kind=None, flag=True)
+    assert r.opener().tick() is True
+
+
+def test_flag_on_makes_one_player_read_and_it_is_the_kind():
+    r = MusicRig(kind="audio", flag=True)
+    r.opener().tick()
+    assert r.calls.count("kind") == 1 and "playing" not in r.calls
+
+
+def test_the_music_settings_are_read_only_after_the_idle_check():
+    r = MusicRig(kind="audio", idle=10.0)
+    assert r.opener().tick() is False
+    assert "music" not in r.calls
+
+
+def test_a_failing_music_reader_acts_like_the_flag_off():
+    r = MusicRig(kind="audio", flag=True)
+
+    def boom():
+        raise RuntimeError("x")
+
+    o = r.opener()
+    o._read_music = boom
+    assert o.tick() is False and r.opened == 0
+    r.kind, r.playing = None, False
+    assert o.tick() is True
+
+
+def test_without_the_music_ports_the_opener_is_unchanged():
+    r = Rig(playing=True)
+    assert r.opener().tick() is False
+
+
 # --- RingingOpener: retry opening the AOD while an alarm rings ----------------------------------------------
 
 import pytest  # noqa: E402

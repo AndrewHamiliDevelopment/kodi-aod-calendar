@@ -80,3 +80,31 @@ msgstr ""
 msgctxt "#30017"
 msgid "Display"
 msgstr ""
+
+msgctxt "#30018"
+msgid "Music playback"
+msgstr ""
+
+msgctxt "#30019"
+msgid "Keep the clock on screen while music plays"
+msgstr ""
+
+msgctxt "#30020"
+msgid "Off by default. When on, the clock can open by itself and stays open while audio plays (it still closes when a video starts). It only reads what is playing and never changes it. The screensaver, if you use one, is not held back while music plays."
+msgstr ""
+
+msgctxt "#30021"
+msgid "Show the song title and artist"
+msgstr ""
+
+msgctxt "#30022"
+msgid "Show the title, artist and album of the playing song at the bottom left of the clock."
+msgstr ""
+
+msgctxt "#30023"
+msgid "Show the cover art"
+msgstr ""
+
+msgctxt "#30024"
+msgid "Show the cover image of the playing song next to the title. A song without cover art shows no image."
+msgstr ""

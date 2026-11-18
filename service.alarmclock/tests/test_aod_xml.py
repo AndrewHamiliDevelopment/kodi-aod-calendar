@@ -74,7 +74,7 @@ def test_the_xml_holds_no_label_for_digital_or_custom_mode():
     calendar and the ringing banner."""
     root = by_id(9000)
     top_level = [c.get("id") for c in root.findall("control")]
-    assert top_level == ["9001", "9100", "9200", "9004", "9003"]
+    assert top_level == ["9001", "9100", "9200", "9400", "9004", "9003"]
 
 
 def test_analog_layers_are_centred_1080_squares():
@@ -312,3 +312,71 @@ def test_the_alarm_label_shows_the_ringing_label_property():
 def test_no_ringing_control_has_its_own_visibility_so_the_group_decides():
     for cid in RINGING_IDS:
         assert by_id(cid).find("visible") is None
+
+
+# --- music band group (Task 24b) ---------------------------------------------------------------------------
+
+from resources.lib.aod import music_band  # noqa: E402
+
+BAND_IDS = (9400, 9401, 9402, 9403)
+
+
+def test_band_group_holds_the_cover_and_two_labels_in_order():
+    group = by_id(9400)
+    assert group.get("type") == "group"
+    assert [(c.get("id"), c.get("type")) for c in group.findall("control")] == [
+        ("9401", "image"), ("9402", "label"), ("9403", "label")]
+    assert "9400" in [c.get("id") for c in by_id(9000).findall("control")]      # shifted with the root by burn-in
+
+
+def test_band_ids_are_unique_and_match_the_constants():
+    ids = [c.get("id") for c in controls() if c.get("id")]
+    assert len(ids) == len(set(ids))
+    assert (music_band.ID_GROUP, music_band.ID_COVER, music_band.ID_TITLE, music_band.ID_LINE) == BAND_IDS
+    for cid in BAND_IDS:
+        by_id(cid)
+
+
+def test_band_sits_after_the_calendar_and_before_the_dim_overlay_and_the_ringing_group():
+    assert order(9332) < order(9400) < order(9401) < order(9402) < order(9403) < order(9004) < order(9003)
+
+
+def test_band_group_is_hidden_while_ringing_and_when_there_is_no_data():
+    cond = by_id(9400).find("visible").text
+    assert "String.IsEqual(Window.Property(music_band),true)" in cond
+    assert "!String.IsEqual(Window.Property(ringing),true)" in cond
+
+
+def test_the_cover_is_visible_only_with_the_cover_property_and_the_labels_do_not_scroll():
+    assert by_id(9401).find("visible").text == "String.IsEqual(Window.Property(music_cover),true)"
+    for cid in (9402, 9403):
+        assert by_id(cid).find("scroll").text == "false"
+        assert by_id(cid).find("label").text in (None, "")
+        assert by_id(cid).find("font").text in ("font37", "font45")
+
+
+def test_band_geometry_matches_the_controller_constants():
+    m = music_band
+    assert rect(by_id(9401)) == (m.COVER_LEFT, m.COVER_TOP, m.COVER_SIZE, m.COVER_SIZE)
+    assert rect(by_id(9402)) == (m.TEXT_LEFT_WITH_COVER, m.TITLE_TOP, m.TEXT_WIDTH, m.LINE_HEIGHT)
+    assert rect(by_id(9403)) == (m.TEXT_LEFT_WITH_COVER, m.LINE_TOP, m.TEXT_WIDTH, m.LINE_HEIGHT)
+
+
+def test_band_stays_inside_the_strict_safe_area_in_both_text_positions_and_below_y_930():
+    for c in by_id(9400).iter("control"):
+        if c.get("id") == "9400":
+            continue
+        left, top, width, height = rect(c)
+        for x in ({left, music_band.TEXT_LEFT} if c.get("type") == "label" else {left}):
+            assert x >= 96 and top >= 930, c.get("id")
+            assert x + width <= 1824 and top + height <= 1026, c.get("id")
+
+
+def test_band_does_not_overlap_the_digital_stack_or_the_calendar_grid():
+    grid_bottom = max(rect(c)[1] + rect(c)[3] for c in by_id(9200).iter("control") if c.get("id") != "9200")
+    assert grid_bottom <= music_band.COVER_TOP
+
+
+def test_text_does_not_run_into_the_cover():
+    m = music_band
+    assert m.TEXT_LEFT_WITH_COVER >= m.COVER_LEFT + m.COVER_SIZE

@@ -70,6 +70,23 @@
           </control>
         </setting>
       </group>
+      <group id="4" label="30018">
+        <setting id="aod_during_music" type="boolean" label="30019" help="30020">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="music_show_now_playing" type="boolean" label="30021" help="30022">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="music_show_cover_art" type="boolean" label="30023" help="30024">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
     </category>
   </section>
 </settings>

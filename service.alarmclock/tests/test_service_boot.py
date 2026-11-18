@@ -381,3 +381,9 @@ def test_build_sweeps_leftover_upload_files(tmp_path):
     (tmp_path / "sounds" / ("b" * 32 + ".wav")).write_bytes(b"3")
     service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi())
     assert os.listdir(tmp_path / "media") == [] and os.listdir(tmp_path / "sounds") == []
+
+
+def test_the_default_auto_opener_is_wired_with_the_music_ports(tmp_path):
+    services = service.build(str(tmp_path), FakeKodi(), ui=FakeUi())
+    opener = services.auto_opener
+    assert opener._read_music is not None and opener._playing_kind == services.playback.playing_kind

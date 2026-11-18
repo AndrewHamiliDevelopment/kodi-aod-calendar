@@ -3,6 +3,12 @@
 Only this module may touch xbmc.Player, the Player.* / Application.* JSON-RPC methods or
 playSFX (enforced by tests/test_choke_point.py). Every state-changing entry point is gated on
 a reason of "scheduled" or "test", checked before the Kodi port is touched.
+
+The read-only side (`PlaybackReader`) also owns the player's info labels (what plays: title, artist, album,
+cover art), so the AOD music band never reads the player anywhere else:
+ * `playing_kind()` is "audio" only when every active player is audio, "video" for anything else that is
+   active (video, pictures, an unknown type: the AOD yields, the safe direction) and None when nothing plays;
+ * `now_playing()` reads four info labels, which is far cheaper than a Player.GetItem round trip.
 """
 from __future__ import annotations
 
@@ -10,6 +16,7 @@ import json
 import os
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -57,6 +64,9 @@ class KodiPort(Protocol):
     def stop_sfx(self) -> None: ...
 
     def set_ended_callback(self, callback: Callable[[], None]) -> None: ...
+
+    def info_label(self, label: str) -> str:
+        """Kodi's text for an info label (xbmc.getInfoLabel); "" when it has none. Read-only."""
 
 
 class _EndedPlayer(xbmc.Player):
@@ -125,6 +135,9 @@ class RealKodi:
     def set_ended_callback(self, callback: Callable[[], None]) -> None:
         self._player.callback = callback
 
+    def info_label(self, label: str) -> str:
+        return xbmc.getInfoLabel(label)
+
 
 @dataclass(frozen=True)
 class VolumeRamp:
@@ -149,6 +162,55 @@ class Snapshot:
         return self.file is not None
 
 
+@dataclass(frozen=True)
+class NowPlaying:
+    """What the audio player is playing, as plain text. Empty strings mean unknown; `art` is a Kodi image path."""
+    title: str
+    artist: str
+    album: str
+    art: str
+
+
+TEXT_MAX = 120      # longest title, artist or album kept
+ART_MAX = 2048      # longest cover path kept
+
+
+def _clean_text(value) -> str:
+    """A label as one line of printable text: not a string -> "", control characters dropped (tabs and line breaks
+    become spaces), stripped and clipped to TEXT_MAX."""
+    if not isinstance(value, str):
+        return ""
+    out = []
+    for ch in value:
+        if unicodedata.category(ch) == "Cc":
+            out.append(" ")
+        elif ch.isprintable():
+            out.append(ch)
+    text = " ".join("".join(out).split())
+    return text[:TEXT_MAX].rstrip()
+
+
+def _clean_art(value) -> str:
+    """A plausible Kodi image path: a non-empty string of at most ART_MAX characters without control characters."""
+    if not isinstance(value, str):
+        return ""
+    path = value.strip()
+    if not path or len(path) > ART_MAX or any(unicodedata.category(ch) == "Cc" for ch in path):
+        return ""
+    return path
+
+
+def _kind_of(players: list) -> Optional[str]:
+    """None without players, "audio" when every player is audio, else "video" (also pictures and odd types)."""
+    if not players:
+        return None
+    for player in players:
+        kind = player.get("type") if isinstance(player, dict) else None
+        if kind != "audio":
+            return "video"
+    return "audio"
+
+
 def _check_reason(reason) -> None:
     if not isinstance(reason, str) or reason not in ALLOWED_REASONS:
         raise PlaybackReasonError("playback call needs reason 'scheduled' or 'test', got %r" % (reason,))
@@ -171,6 +233,30 @@ class PlaybackReader:
     def is_playing(self) -> bool:
         with self._lock:
             return bool(self._active_players())
+
+    def playing_kind(self) -> Optional[str]:
+        """"audio", "video" or None (nothing plays). Like `is_playing`, a failing player read raises."""
+        with self._lock:
+            return _kind_of(self._active_players())
+
+    def now_playing(self) -> Optional[NowPlaying]:
+        """The playing track's text and cover, only while audio plays; None otherwise. Never raises."""
+        try:
+            with self._lock:
+                if self.playing_kind() != "audio":
+                    return None
+                title = _clean_text(self._kodi.info_label("MusicPlayer.Title"))
+                artist = _clean_text(self._kodi.info_label("MusicPlayer.Artist"))
+                album = _clean_text(self._kodi.info_label("MusicPlayer.Album"))
+                art = _clean_art(self._kodi.info_label("Player.Art(thumb)"))
+                if not art:
+                    art = _clean_art(self._kodi.info_label("MusicPlayer.Cover"))
+            if not (title or artist or album or art):
+                return None
+            return NowPlaying(title, artist, album, art)
+        except Exception as exc:  # noqa: BLE001  (a label read must never take the AOD tick down)
+            log.debug("now-playing read failed: %r", exc)
+            return None
 
     def snapshot(self) -> Snapshot:
         with self._lock:

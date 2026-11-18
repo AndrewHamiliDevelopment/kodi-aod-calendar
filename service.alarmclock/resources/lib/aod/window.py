@@ -1,7 +1,9 @@
 """The AOD window: a thin Kodi shell around AodController (all decisions live there).
 
-Runs in its own script process. It only READS player state, through PlaybackReader.is_playing; it
-never starts, stops or changes anything that plays (rules 4/5, spec section 2).
+Runs in its own script process. It only READS player state, through PlaybackReader (is_playing, and with the
+opt-in music setting playing_kind and now_playing); it never starts, stops or changes anything that plays
+(rules 4/5, spec section 2). The music band (aod/music_band.py, XML group 9400) is updated every tick and lives
+inside root group 9000, so the burn-in shift moves it with the rest of the XML content.
 """
 from __future__ import annotations
 
@@ -19,6 +21,8 @@ import xbmcvfs
 from resources.lib import config, ipc, log, scheduler
 from resources.lib.aod import formats, ringing
 from resources.lib.aod.controller import AodController, TickResult, view_textures
+from resources.lib.aod.music_band import MusicBand
+from resources.lib.aod.music_settings import MusicSettingsReader
 from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
                                             ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
                                             ID_MINUTE as ID_ANALOG_MINUTE, ID_SECOND as ID_ANALOG_SECOND)
@@ -87,6 +91,7 @@ class AodWindow(xbmcgui.WindowXML):
         self._media: Optional[Media] = None
         self._controller: Optional[AodController] = None
         self._monitor: Optional[_AodMonitor] = None
+        self._band: Optional[MusicBand] = None         # now-playing text and cover art (group 9400)
         self._analog: Optional[AnalogMode] = None
         self._calendar: Optional[CalendarMode] = None
         self._layers: Optional[LayerRenderer] = None   # digital and custom modes
@@ -109,6 +114,9 @@ class AodWindow(xbmcgui.WindowXML):
             try:
                 self._drop_layers()             # the dynamic controls may be gone or stale: draw them afresh
                 self.apply_view()
+                band = self._band
+                if band is not None:            # the XML controls and window properties may have been rebuilt
+                    self._safe("music band", band.reset, None)
                 self.setProperty("ringing", "true" if self._ringing else "")
                 x, y = self._controller.current_offset()
                 self.getControl(ID_ROOT).setPosition(x, y)
@@ -126,7 +134,9 @@ class AodWindow(xbmcgui.WindowXML):
             self._controller = AodController(
                 auto_opened=self._auto_opened, is_playing=reader.is_playing,
                 read_ringing=ipc.read_ringing, read_config=lambda: config.read_config(config_path),
-                now=datetime.now, read_preview=ipc.read_preview)
+                now=datetime.now, read_preview=ipc.read_preview,
+                playing_kind=reader.playing_kind, read_music=MusicSettingsReader().read)
+            self._band = MusicBand(self, reader.now_playing)
             self.apply_view()
             self._monitor = _AodMonitor(self)
             ipc.publish_aod_open(True)
@@ -390,10 +400,15 @@ class AodWindow(xbmcgui.WindowXML):
 
     def _tick_once(self):
         self._safe("preview expiry", self._check_preview_expiry, None)
+        result = None
         try:
-            self._apply(self._controller.tick())
+            result = self._controller.tick()
+            self._apply(result)
         except Exception:
             log.error("AOD tick failed: %s", traceback.format_exc())
+        band = self._band
+        if band is not None and result is not None and not result.close:
+            self._safe("music band", lambda: band.tick(result.music, result.playing_kind, result.ringing), None)
         analog = self._analog
         if analog is not None:
             try:

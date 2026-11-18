@@ -541,3 +541,84 @@ def test_expiry_check_without_a_reader_or_with_a_failing_one_is_false():
 
     c._read_preview = boom
     assert c.preview_expired() is False
+
+
+# --- AOD during music (Task 24b) ------------------------------------------------------------------------
+
+from resources.lib.aod.music_settings import MusicSettings  # noqa: E402
+
+
+class MusicPorts(Ports):
+    def __init__(self, kind=None, flag=True, **kw):
+        super().__init__(**kw)
+        self.kind = kind
+        self.flag = flag
+        self.music_error = None
+
+    def playing_kind(self):
+        self.calls.append("playing_kind")
+        return self.kind
+
+    def read_music(self):
+        self.calls.append("read_music")
+        if self.music_error:
+            raise self.music_error
+        return MusicSettings(aod_during_music=self.flag)
+
+    def controller(self, auto_opened=False):
+        return AodController(auto_opened=auto_opened, is_playing=self.is_playing,
+                             read_ringing=self.read_ringing, read_config=self.read_config, now=self.clock,
+                             playing_kind=self.playing_kind, read_music=self.read_music)
+
+
+def test_audio_with_the_flag_on_does_not_close_an_auto_opened_window():
+    p = MusicPorts(kind="audio", flag=True)
+    r = p.controller(auto_opened=True).tick()
+    assert r.close is False and r.playing_kind == "audio" and r.music.aod_during_music is True
+
+
+def test_audio_with_the_flag_off_closes_as_before_and_reads_is_playing_only():
+    p = MusicPorts(kind="audio", flag=False, playing=True)
+    r = p.controller(auto_opened=True).tick()
+    assert r.close is True
+    assert "is_playing" in p.calls and "playing_kind" not in p.calls
+    assert r.playing_kind is None
+
+
+def test_video_closes_even_with_the_flag_on():
+    p = MusicPorts(kind="video", flag=True)
+    assert p.controller(auto_opened=True).tick().close is True
+
+
+def test_flag_on_makes_one_player_read_per_tick_and_it_is_the_kind():
+    p = MusicPorts(kind="audio", flag=True)
+    p.controller().tick()
+    assert p.calls.count("playing_kind") == 1 and "is_playing" not in p.calls
+
+
+def test_audio_playing_keeps_inhibit_off_even_with_the_flag():
+    p = MusicPorts(kind="audio", flag=True)
+    assert p.controller().tick().reset_screensaver is False
+
+
+def test_nothing_playing_with_the_flag_on_still_inhibits():
+    p = MusicPorts(kind=None, flag=True)
+    assert p.controller().tick().reset_screensaver is True
+
+
+def test_a_failing_music_reader_acts_like_the_flag_off():
+    p = MusicPorts(kind="audio", flag=True, playing=True)
+    p.music_error = RuntimeError("x")
+    r = p.controller(auto_opened=True).tick()
+    assert r.close is True and r.music == MusicSettings()
+
+
+def test_without_music_ports_the_controller_is_unchanged():
+    p = Ports(playing=True)
+    r = p.controller(auto_opened=True).tick()
+    assert r.close is True and r.music == MusicSettings() and r.playing_kind is None
+
+
+def test_ringing_with_audio_never_closes():
+    p = MusicPorts(kind="audio", flag=False, ringing=True)
+    assert p.controller(auto_opened=True).tick().close is False

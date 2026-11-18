@@ -22,7 +22,7 @@ from resources.lib.engine import AlarmEngine
 from resources.lib.playback import Playback
 from resources.lib.server import ApiServer, Router
 from tests import blobs
-from tests.fakes import FakeKodi
+from tests.fakes import FakeKodi, MemorySettings
 from tests.helpers import T, make_alarm, make_cfg
 
 PW = "s3cret-pw"
@@ -116,8 +116,11 @@ class Resp:
         return self.json()["error"]["code"]
 
 
+NO_SETTINGS = object()
+
+
 class Rig:
-    def __init__(self, tmp_path, media=VIDEO, alarms=True):
+    def __init__(self, tmp_path, media=VIDEO, alarms=True, settings=None):
         self.path = str(tmp_path / "config.json")
         self.store = CountingStore(self.path)
         self.store.load()
@@ -131,9 +134,10 @@ class Rig:
                                   MemoryTickStore(), lambda alarm_id: None, now=lambda: self.now)
         self.aod = FakeAod()
         self.clock = Clock()
+        self.settings = MemorySettings() if settings is None else (None if settings is NO_SETTINGS else settings)
         self.router = Router()
         register_routes(self.router, ApiDeps(self.store, self.engine, self.aod, self.playback, clock=self.clock,
-                                             now=lambda: self.now))
+                                             now=lambda: self.now, settings=self.settings))
         register_upload_routes(self.router, Sounds(str(tmp_path / "data"), DEFAULT_WAV), Media(str(tmp_path / "data")))
         self.server = ApiServer(host="127.0.0.1", port=0, password=PW, web_root=str(tmp_path), builtin_root=str(tmp_path),
                                 router=self.router, poll_interval=0.01)
@@ -677,6 +681,8 @@ BODIES = {
     ("POST", "/api/aod/expand"): ({"template": "clock", "params": {}}, 200),
     ("POST", "/api/aod/controls"): ({"aod": aod_cfg()}, 200),
     ("PUT", "/api/playback"): (make_cfg()["playback"], 200),
+    ("PUT", "/api/music"): ({"aod_during_music": True, "music_show_now_playing": True,
+                             "music_show_cover_art": False}, 200),
     ("PATCH", "/api/sounds/{id}"): ({"name": "x"}, 409),             # the default sound cannot be renamed
 }
 # Upload routes take a raw body: (bytes, Content-Type, status on a fresh rig).
@@ -695,6 +701,7 @@ NO_BODY = {
     ("POST", "/api/aod/close"): 200,
     ("GET", "/api/aod/templates"): 200,
     ("GET", "/api/playback"): 200,
+    ("GET", "/api/music"): 200,
     ("GET", "/api/sounds"): 200,
     ("GET", "/api/sounds/{id}/file"): 200,                           # the bundled default sound
     ("DELETE", "/api/sounds/{id}"): 409,                             # the default sound cannot be deleted
@@ -914,3 +921,120 @@ def test_the_202_means_ringing_has_started_even_if_the_sound_fails(rig):
     rig.kodi.fail_play.add("/s/default.wav")
     assert rig.post("/api/alarms/a1/test").status == 202
     assert rig.engine.status()["state"] == "ringing"
+
+
+# ---------------------------------------------------------------- music options (Task 24b)
+
+MUSIC_KEYS = ("aod_during_music", "music_show_now_playing", "music_show_cover_art")
+MUSIC_DEFAULT = {"aod_during_music": False, "music_show_now_playing": True, "music_show_cover_art": False}
+
+
+def music_body(**over):
+    return dict(MUSIC_DEFAULT, **over)
+
+
+def test_music_get_returns_the_defaults_for_an_untouched_settings_store(rig):
+    r = rig.get("/api/music")
+    assert r.status == 200 and r.json() == MUSIC_DEFAULT
+
+
+def test_music_put_round_trips_through_the_settings_port(rig):
+    body = {"aod_during_music": True, "music_show_now_playing": False, "music_show_cover_art": True}
+    r = rig.put("/api/music", body)
+    assert r.status == 200 and r.json() == body
+    assert rig.get("/api/music").json() == body
+    assert rig.settings.values == body                                  # the same key names as the add-on settings
+    r = rig.put("/api/music", music_body())
+    assert r.json() == MUSIC_DEFAULT and rig.get("/api/music").json() == MUSIC_DEFAULT
+
+
+def test_music_put_only_writes_what_changed(rig):
+    rig.put("/api/music", music_body())
+    assert rig.settings.set_calls == []
+    rig.put("/api/music", music_body(music_show_cover_art=True))
+    assert rig.settings.set_calls == [("music_show_cover_art", True)]
+
+
+def test_music_get_reads_what_the_kodi_dialog_stored(rig):
+    rig.settings.values["aod_during_music"] = True                      # edited in Kodi's settings dialog
+    assert rig.get("/api/music").json()["aod_during_music"] is True
+
+
+@pytest.mark.parametrize("body,field", [
+    ({"music_show_now_playing": True, "music_show_cover_art": False}, "aod_during_music"),
+    ({"aod_during_music": True, "music_show_cover_art": False}, "music_show_now_playing"),
+    ({"aod_during_music": True, "music_show_now_playing": True}, "music_show_cover_art"),
+    ({}, "aod_during_music"),
+])
+def test_music_put_requires_all_three_keys(rig, body, field):
+    r = rig.put("/api/music", body)
+    assert r.status == 422 and field in r.message()
+    assert rig.settings.set_calls == []
+
+
+def test_music_put_rejects_unknown_keys(rig):
+    r = rig.put("/api/music", dict(music_body(), volume=3))
+    assert r.status == 422 and "volume" in r.message() and rig.settings.set_calls == []
+
+
+@pytest.mark.parametrize("bad", ["true", "false", "yes", "1", 1, 0, None, [], {}, 1.0, "on"])
+@pytest.mark.parametrize("key", MUSIC_KEYS)
+def test_music_put_rejects_anything_but_a_real_boolean(rig, key, bad):
+    r = rig.put("/api/music", music_body(**{key: bad}))
+    assert r.status == 422 and key in r.message()
+    assert rig.settings.set_calls == [] and rig.get("/api/music").json() == MUSIC_DEFAULT
+
+
+@pytest.mark.parametrize("raw", [b"[]", b"3", b"not json", b""])
+def test_music_put_needs_a_json_object(rig, raw):
+    assert rig.request("PUT", "/api/music", raw=raw, headers={"Content-Type": "application/json"}).status in (400, 422)
+
+
+def test_music_routes_need_auth(rig):
+    assert rig.get("/api/music", auth=False).status == 401
+    assert rig.put("/api/music", music_body(), auth=False).status == 401
+
+
+def test_music_routes_make_no_player_calls_and_touch_no_config(rig):
+    before = rig.store.get()
+    rig.get("/api/music")
+    rig.put("/api/music", music_body(aod_during_music=True))
+    assert rig.kodi.calls == [] and rig.store.get() == before and rig.aod.calls == []
+
+
+def test_a_failing_settings_write_is_a_generic_500_and_restores_the_earlier_values(tmp_path):
+    class Flaky(MemorySettings):
+        def set_bool(self, key, value):
+            if key == "music_show_cover_art":
+                raise RuntimeError("secret-internal-detail /data/addon_data")
+            super().set_bool(key, value)
+
+    flaky = Flaky()
+    r = Rig(tmp_path, settings=flaky)
+    try:
+        resp = r.put("/api/music", music_body(aod_during_music=True, music_show_cover_art=True))
+        assert resp.status == 500 and "secret" not in resp.text and "RuntimeError" not in resp.text
+        assert flaky.values.get("aod_during_music", False) is False           # rolled back
+    finally:
+        r.server.stop()
+
+
+def test_a_failing_settings_read_is_a_generic_500(tmp_path):
+    settings = MemorySettings()
+    settings.fail_get = True
+    r = Rig(tmp_path, settings=settings)
+    try:
+        resp = r.get("/api/music")
+        assert resp.status == 500 and "unreadable" not in resp.text
+    finally:
+        r.server.stop()
+
+
+def test_without_a_settings_port_the_music_routes_answer_503(tmp_path):
+    r = Rig(tmp_path, settings=NO_SETTINGS)
+    try:
+        for resp in (r.get("/api/music"), r.put("/api/music", music_body())):
+            assert resp.status == 503 and resp.code() == "unavailable"
+        assert r.get("/api/state").status == 200                       # everything else keeps working
+    finally:
+        r.server.stop()

@@ -56,6 +56,12 @@ class FakeSettings:
             raise RuntimeError("settings are read-only")
         self.values[key] = value
 
+    def set_bool(self, key, value):
+        self.set_calls.append((key, value))
+        if self.fail_set:
+            raise RuntimeError("settings are read-only")
+        self.values[key] = value
+
 
 class Notes:
     def __init__(self):
@@ -796,6 +802,11 @@ class FakeAddon:
             FakeAddon.store[key] = value
         return FakeAddon.set_result
 
+    def setSettingBool(self, key, value):
+        if FakeAddon.set_result:
+            FakeAddon.store[key] = "true" if value else "false"
+        return FakeAddon.set_result
+
 
 @pytest.fixture
 def kodi_settings(monkeypatch):
@@ -973,6 +984,8 @@ def test_settings_xml_defaults_match_the_code_constants():
     assert default["web_ui_password"] in (None, "")
     assert default["auto_open_idle_minutes"] == "0"
     assert default["ringing_ok_action"] == "snooze" and default["ringing_back_action"] == "dismiss"
+    assert (default["aod_during_music"], default["music_show_now_playing"], default["music_show_cover_art"]) == (
+        "false", "true", "false")
 
 
 # ---------------------------------------------------------------- the alarm loop is never held up by the start
@@ -1031,3 +1044,57 @@ def test_start_async_brings_the_server_up_and_is_idempotent(tmp_path, started):
     ctl.start_async()
     assert ctl.wait_idle(5) and ctl.server is server
     assert fire_alarm(svc, clock) == "ringing"
+
+
+# ---------------------------------------------------------------- the music options (Task 24b)
+
+def test_the_started_server_serves_and_stores_the_music_options_through_the_settings_port(tmp_path, started):
+    svc, _ = make_svc(tmp_path)
+    settings = FakeSettings(web_ui_port=free_port())
+    server = service.start_web(svc, settings, Notes())
+    started.append(server)
+    status, body = http_call(server.port, "GET", "/api/music")
+    assert status == 200 and json.loads(body) == {"aod_during_music": False, "music_show_now_playing": True,
+                                                  "music_show_cover_art": False}
+    new = {"aod_during_music": True, "music_show_now_playing": False, "music_show_cover_art": True}
+    status, body = http_call(server.port, "PUT", "/api/music", new)
+    assert status == 200 and json.loads(body) == new
+    assert all(settings.values[k] is v for k, v in new.items())     # the same object the web server restarts from
+
+
+def test_changing_the_music_options_does_not_restart_the_web_server(tmp_path, started):
+    svc, _ = make_svc(tmp_path)
+    port = free_port()
+    s = FakeSettings(web_ui_port=port)
+    ctl = make_ctl(svc, s, Notes(), started)
+    ctl.start()
+    server = ctl.server
+    for key in ("aod_during_music", "music_show_now_playing", "music_show_cover_art"):
+        s.set_bool(key, True)
+        ctl.on_settings_changed()
+        assert ctl.wait_idle(5)
+    assert ctl.server is server and listening(port)
+
+
+def test_kodi_set_bool_stores_through_a_fresh_addon_and_never_leaks(kodi_settings):
+    kodi_settings.set_bool("aod_during_music", True)
+    assert FakeAddon.store["aod_during_music"] == "true" and FakeAddon.created == 1
+    assert kodi_settings.get_bool("aod_during_music") is True
+    kodi_settings.set_bool("aod_during_music", False)
+    assert kodi_settings.get_bool("aod_during_music", True) is False
+
+
+def test_kodi_set_bool_failure_raises_a_plain_error(kodi_settings):
+    FakeAddon.set_result = False
+    with pytest.raises(RuntimeError) as err:
+        kodi_settings.set_bool("aod_during_music", True)
+    assert "aod_during_music" in str(err.value)
+
+
+def test_kodi_set_bool_survives_an_addon_that_cannot_be_made(monkeypatch):
+    def boom():
+        raise RuntimeError("no addon")
+
+    monkeypatch.setattr(xbmcaddon, "Addon", boom)
+    with pytest.raises(RuntimeError):
+        service.KodiSettings().set_bool("k", True)

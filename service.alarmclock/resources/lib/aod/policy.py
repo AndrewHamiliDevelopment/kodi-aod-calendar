@@ -2,24 +2,44 @@
 from __future__ import annotations
 
 from math import gcd
-from typing import Tuple
+from typing import Optional, Tuple
+
+
+def _music_stays(playing_kind: Optional[str], aod_during_music: bool) -> bool:
+    """The one relaxation of the playback etiquette (opt-in): audio-only playback does not make the AOD yield."""
+    return bool(aod_during_music and playing_kind == "audio")
 
 
 def should_auto_open(is_playing: bool, idle_seconds: float, idle_minutes_setting: int,
-                     window_open: bool) -> bool:
-    """Open the AOD by itself: enabled (setting > 0), nothing playing, not open, idle long enough."""
-    if idle_minutes_setting <= 0 or is_playing or window_open:
+                     window_open: bool, *, playing_kind: Optional[str] = None,
+                     aod_during_music: bool = False) -> bool:
+    """Open the AOD by itself: enabled (setting > 0), not open, idle long enough, and nothing playing.
+
+    With `aod_during_music` on, audio-only playback (`playing_kind == "audio"`) does not count as playing; video
+    and any other kind still block. With the flag off (the default) nothing changes.
+    """
+    if idle_minutes_setting <= 0 or window_open:
+        return False
+    if is_playing and not _music_stays(playing_kind, aod_during_music):
         return False
     return idle_seconds >= idle_minutes_setting * 60
 
 
-def should_close_on_playback(auto_opened: bool, yield_cfg: bool, is_playing: bool, ringing: bool) -> bool:
-    """Close a self-opened window when playback starts, unless the playback is the alarm itself."""
-    return bool(auto_opened and yield_cfg and is_playing and not ringing)
+def should_close_on_playback(auto_opened: bool, yield_cfg: bool, is_playing: bool, ringing: bool, *,
+                             playing_kind: Optional[str] = None, aod_during_music: bool = False) -> bool:
+    """Close a self-opened window when playback starts, unless the playback is the alarm itself.
+
+    With `aod_during_music` on, audio-only playback does not close it; video (or an unknown kind) still does.
+    """
+    return bool(auto_opened and yield_cfg and is_playing and not ringing
+                and not _music_stays(playing_kind, aod_during_music))
 
 
 def wants_inhibit(window_open: bool, is_playing: bool, ringing: bool) -> bool:
-    """Keep the screensaver away while the window is open and idle, or while an alarm rings."""
+    """Keep the screensaver away while the window is open and idle, or while an alarm rings.
+
+    Unchanged by the music option: with audio playing and the window open nothing is inhibited (no
+    ResetScreensaver), so Kodi's own screensaver rules apply exactly as they do for any playback."""
     return window_open and (not is_playing or ringing)
 
 

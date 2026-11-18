@@ -14,6 +14,10 @@ FORBIDDEN = [
     re.compile(r"Application\.(SetVolume|SetMute|GetProperties)"),
     re.compile(r"playSFX"),
     re.compile(r"stopSFX"),
+    # the read-only info labels about what plays (Task 24b): only PlaybackReader may read them
+    re.compile(r"\b(Music|Video)Player\."),
+    re.compile(r"Player\.Art\b"),
+    re.compile(r"\bgetInfoLabel\b"),
 ]
 
 
@@ -38,6 +42,11 @@ def find_violations(root: Path) -> list:
     "rpc('Application.SetVolume')\n",
     "xbmc.playSFX('a.wav')\n",
     "xbmc.stopSFX()\n",
+    "xbmc.getInfoLabel('MusicPlayer.Title')\n",
+    "label = 'MusicPlayer.Artist'\n",
+    "label = 'VideoPlayer.Title'\n",
+    "label = 'Player.Art(thumb)'\n",
+    "from xbmc import getInfoLabel\n",
 ])
 def test_guard_flags_violation(tmp_path, src):  # the guard itself works
     (tmp_path / "x.py").write_text(src)

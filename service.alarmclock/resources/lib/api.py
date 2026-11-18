@@ -1,4 +1,4 @@
-"""REST routes for state, alarms, display (AOD) and playback options (SPEC section 8).
+"""REST routes for state, alarms, display (AOD), playback options and music options (SPEC section 8).
 
 Thin handlers over `ConfigStore.update`, the alarm engine and the AOD port. Hard rules (SPEC section 2):
  * this module never touches the player or the volume. The one route that makes sound is
@@ -20,6 +20,12 @@ Conventions:
    notification and log). 409 `already_ringing` when another alarm is active, 429 within 5 s for the same alarm;
  * the AOD port is best effort: `PUT /api/aod` has already saved the config when it calls the port, so a port that
    raises is logged and the answer stays 200; `POST /api/aod/open|close` answer 502 `port_failed` when the port raises;
+ * `GET/PUT /api/music` are the three music options (`aod_during_music`, `music_show_now_playing`,
+   `music_show_cover_art`) of the ADD-ON SETTINGS, read and written through `ApiDeps.settings` (the service's
+   `SettingsPort`, a fresh Addon per call), under the same key names, so Kodi's settings dialog and the web UI edit
+   one store. PUT replaces all three (all keys required, real booleans only, unknown keys 422); only values that
+   changed are written; a failing write restores the ones already written and answers the generic 500. Without a
+   settings port both routes answer 503 `unavailable`. They never touch the player or the config file;
  * the AOD routes accept bodies up to 256 KiB (custom layer sets, previews); every other route keeps 64 KiB.
 
 `register_routes` must run before the `ApiServer` is built (the server snapshots the router).
@@ -41,6 +47,7 @@ except ImportError:  # pragma: no cover
 
 from resources.lib import config, log, scheduler
 from resources.lib.aod import formats, modes_custom, templates
+from resources.lib.aod.music_settings import DEFAULTS as MUSIC_DEFAULTS, MusicSettings
 from resources.lib.config import ConfigError, ConfigStore
 from resources.lib.engine import AlarmEngine
 from resources.lib.httpcore import HttpError, Request, Response, Router
@@ -66,6 +73,17 @@ class AodPort(Protocol):
     def config_changed(self) -> None: ...
 
 
+class MusicSettingsPort(Protocol):
+    """The part of the service's SettingsPort the music routes use."""
+
+    def get_bool(self, key: str, default: bool = False) -> bool: ...
+
+    def set_bool(self, key: str, value: bool) -> None: ...
+
+
+MUSIC_KEYS = MusicSettings.KEYS
+
+
 @dataclass
 class ApiDeps:
     store: ConfigStore
@@ -74,6 +92,7 @@ class ApiDeps:
     reader: PlaybackReader
     clock: Callable[[], float] = time.monotonic            # test-alarm rate limit
     now: Callable[[], datetime] = datetime.now             # default `now` of /api/aod/controls (naive local)
+    settings: Optional[MusicSettingsPort] = None           # add-on settings for /api/music; None -> 503
 
 
 # --- small helpers ---------------------------------------------------------------------------------------
@@ -392,6 +411,44 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
         _only(data, config.DEFAULT_CONFIG["playback"])
         return Response(body=store.update(lambda cfg: cfg.__setitem__("playback", data))["playback"])
 
+    # music options (add-on settings) --------------------------------------------------------------------
+
+    def music_settings() -> MusicSettingsPort:
+        if deps.settings is None:
+            raise HttpError(503, "unavailable", "The add-on settings are not available")
+        return deps.settings
+
+    def read_music(settings: MusicSettingsPort) -> Dict[str, bool]:
+        return {key: bool(settings.get_bool(key, MUSIC_DEFAULTS[key])) for key in MUSIC_KEYS}
+
+    def get_music(req: Request) -> Response:
+        return Response(body=read_music(music_settings()))
+
+    def put_music(req: Request) -> Response:
+        settings = music_settings()
+        data = _body(req)
+        _only(data, MUSIC_KEYS)
+        for key in MUSIC_KEYS:
+            if key not in data:
+                raise _invalid("%s: is required (PUT replaces all three music options)" % key)
+            if type(data[key]) is not bool:
+                raise _invalid("%s: must be true or false" % key)
+        before = read_music(settings)
+        written = []
+        try:
+            for key in MUSIC_KEYS:
+                if data[key] != before[key]:
+                    settings.set_bool(key, data[key])
+                    written.append(key)
+        except Exception:
+            for key in written:                      # best effort: do not leave half of a PUT applied
+                try:
+                    settings.set_bool(key, before[key])
+                except Exception as exc:  # noqa: BLE001
+                    log.error("api: cannot restore the setting %s: %r", key, exc)
+            raise                                    # the server answers a generic 500 and logs the cause
+        return Response(body=read_music(settings))
+
     route("GET", "/api/state", get_state)
     route("GET", "/api/alarms", list_alarms)
     route("POST", "/api/alarms", create_alarm)
@@ -410,3 +467,5 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
     route("GET", "/api/aod/templates", describe)
     route("GET", "/api/playback", get_playback)
     route("PUT", "/api/playback", put_playback)
+    route("GET", "/api/music", get_music)
+    route("PUT", "/api/music", put_music)

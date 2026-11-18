@@ -1,7 +1,9 @@
 """Pure per-second decisions of the AOD window (no Kodi objects).
 
 The window feeds in three read-only ports (player, ringing property, config) and applies the
-TickResult. The only player access is the injected `is_playing` (rules 4/5, spec section 2).
+TickResult. The only player access is the injected `is_playing` (rules 4/5, spec section 2), or, while the
+opt-in `aod_during_music` setting is on, `playing_kind` instead of it (still one read per tick): then an
+auto-opened window stays while AUDIO plays and still yields to video. With the setting off nothing differs.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ from typing import Callable, Dict, Optional, Tuple
 
 from resources.lib import config, log
 from resources.lib.aod import policy
+from resources.lib.aod.music_settings import MusicSettings
 
 SCREENSAVER_RESET_SECONDS = 20.0
 MODES = ("digital", "analog", "calendar", "custom")
@@ -24,6 +27,8 @@ class TickResult:
     offset: Optional[Tuple[int, int]]
     reset_screensaver: bool
     ringing: bool
+    music: MusicSettings = MusicSettings()     # the music options read this tick (defaults when unavailable)
+    playing_kind: Optional[str] = None         # "audio" / "video" / None; only read while aod_during_music is on
 
 
 def _section(cfg, *keys):
@@ -42,7 +47,11 @@ class AodController:
     def __init__(self, *, auto_opened: bool, is_playing: Callable[[], bool],
                  read_ringing: Callable[[], Optional[dict]], read_config: Callable[[], dict],
                  now: Callable[[], datetime],
-                 read_preview: Optional[Callable[[], Optional[dict]]] = None):
+                 read_preview: Optional[Callable[[], Optional[dict]]] = None,
+                 playing_kind: Optional[Callable[[], Optional[str]]] = None,
+                 read_music: Optional[Callable[[], MusicSettings]] = None):
+        self._playing_kind = playing_kind
+        self._read_music = read_music
         self._auto_opened = auto_opened
         self._is_playing = is_playing
         self._read_ringing = read_ringing
@@ -160,13 +169,31 @@ class AodController:
         value = _section(self._cfg, "playback").get("yield_aod_to_playback")
         return config.DEFAULT_CONFIG["playback"]["yield_aod_to_playback"] if value is None else bool(value)
 
+    def _music(self) -> MusicSettings:
+        """The music options (fresh each tick, the reader caches); the defaults when missing or failing."""
+        if self._read_music is None or self._playing_kind is None:
+            return MusicSettings()
+        try:
+            value = self._read_music()
+            return value if isinstance(value, MusicSettings) else MusicSettings()
+        except Exception as exc:
+            log.warning("AOD music settings read failed: %r", exc)
+            return MusicSettings()
+
     def tick(self) -> TickResult:
-        playing = bool(self._is_playing())
+        music = self._music()
+        kind: Optional[str] = None
+        if music.aod_during_music:
+            kind = self._playing_kind()          # the one player read of this tick
+            playing = kind is not None
+        else:
+            playing = bool(self._is_playing())
         ringing = self._read_ringing() is not None
         now = self._now()
 
         close = policy.should_close_on_playback(self._auto_opened, self._yield_to_playback(), playing,
-                                                ringing)
+                                                ringing, playing_kind=kind,
+                                                aod_during_music=music.aod_during_music)
         reset = False
         if policy.wants_inhibit(True, playing, ringing):
             elapsed = None if self._last_reset is None else (now - self._last_reset).total_seconds()
@@ -189,7 +216,8 @@ class AodController:
                 offset = (0, 0)
                 self._offset = offset
 
-        return TickResult(close=close, offset=offset, reset_screensaver=reset, ringing=ringing)
+        return TickResult(close=close, offset=offset, reset_screensaver=reset, ringing=ringing, music=music,
+                          playing_kind=kind)
 
 
 def view_textures(view: dict, media_dir: str,
