@@ -1038,3 +1038,78 @@ def test_without_a_settings_port_the_music_routes_answer_503(tmp_path):
         assert r.get("/api/state").status == 200                       # everything else keeps working
     finally:
         r.server.stop()
+
+
+# ---------------------------------------------------------------- fix round 1: concurrent music PUTs
+
+def test_concurrent_music_puts_never_interleave_key_by_key(tmp_path):
+    class Slow(MemorySettings):
+        """Every write yields the GIL for a moment, so unlocked PUTs would interleave their keys."""
+
+        def set_bool(self, key, value):
+            time.sleep(0.01)
+            super().set_bool(key, value)
+
+    a = {"aod_during_music": True, "music_show_now_playing": False, "music_show_cover_art": True}
+    b = {"aod_during_music": False, "music_show_now_playing": True, "music_show_cover_art": False}
+    settings = Slow()
+    r = Rig(tmp_path, settings=settings)
+    try:
+        statuses, snapshots = [], []
+
+        def worker(index):
+            body = a if index % 2 == 0 else b
+            for _ in range(3):
+                statuses.append(r.put("/api/music", body).status)
+                snapshots.append(r.get("/api/music").json())
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert not any(t.is_alive() for t in threads)
+        assert statuses == [200] * 24
+        final = r.get("/api/music").json()
+        assert final in (a, b)
+        assert all(s in (a, b) for s in snapshots)             # a GET never sees half of a PUT either
+        assert {k: settings.values.get(k) for k in a} == final
+    finally:
+        r.server.stop()
+
+
+def test_a_rollback_never_overwrites_another_requests_successful_write(tmp_path):
+    class Gate(MemorySettings):
+        def __init__(self):
+            super().__init__()
+            self.in_first_write = threading.Event()
+            self.release = threading.Event()
+            self.fail_cover = True
+
+        def set_bool(self, key, value):
+            if key == "aod_during_music" and value is True and self.fail_cover and not self.in_first_write.is_set():
+                self.in_first_write.set()
+                self.release.wait(5)
+            if key == "music_show_cover_art" and self.fail_cover and value is True:
+                raise RuntimeError("write failed")
+            super().set_bool(key, value)
+
+    settings = Gate()
+    r = Rig(tmp_path, settings=settings)
+    try:
+        failing = {"aod_during_music": True, "music_show_now_playing": True, "music_show_cover_art": True}
+        other = {"aod_during_music": False, "music_show_now_playing": False, "music_show_cover_art": False}
+        results = []
+        t1 = threading.Thread(target=lambda: results.append(r.put("/api/music", failing).status))
+        t1.start()
+        assert settings.in_first_write.wait(5)
+        t2 = threading.Thread(target=lambda: results.append(r.put("/api/music", other).status))
+        t2.start()
+        time.sleep(0.2)                                        # the second PUT waits for the first one's lock
+        settings.release.set()
+        t1.join(10)
+        t2.join(10)
+        assert sorted(results) == [200, 500]
+        assert r.get("/api/music").json() == other             # the later, successful PUT stands
+    finally:
+        r.server.stop()

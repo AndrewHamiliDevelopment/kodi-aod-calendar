@@ -176,13 +176,16 @@ ART_MAX = 2048      # longest cover path kept
 
 
 def _clean_text(value) -> str:
-    """A label as one line of printable text: not a string -> "", control characters dropped (tabs and line breaks
-    become spaces), stripped and clipped to TEXT_MAX."""
+    """A label as one line of printable text: not a string -> "". Control characters (tabs and line breaks too) and
+    Unicode separators (no-break and ideographic spaces, line and paragraph separators) become a space, format
+    characters (zero-width, right-to-left overrides) and other unprintables are dropped, runs of spaces collapse,
+    then it is stripped and clipped to TEXT_MAX."""
     if not isinstance(value, str):
         return ""
     out = []
     for ch in value:
-        if unicodedata.category(ch) == "Cc":
+        category = unicodedata.category(ch)
+        if category in ("Cc", "Zs", "Zl", "Zp"):
             out.append(" ")
         elif ch.isprintable():
             out.append(ch)
@@ -191,11 +194,20 @@ def _clean_text(value) -> str:
 
 
 def _clean_art(value) -> str:
-    """A plausible Kodi image path: a non-empty string of at most ART_MAX characters without control characters."""
+    """A plausible Kodi image path: a non-empty string of at most ART_MAX characters without control characters.
+
+    Also refused: a skin default icon (basename starting with "Default", which Kodi's cover label returns when a
+    track has no art), a skin XML file, and anything with `$`, `[` or `]` (setImage would parse it as info-label
+    syntax)."""
     if not isinstance(value, str):
         return ""
     path = value.strip()
     if not path or len(path) > ART_MAX or any(unicodedata.category(ch) == "Cc" for ch in path):
+        return ""
+    if any(ch in path for ch in "$[]"):
+        return ""
+    name = path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name.startswith("default") or name.endswith(".xml"):
         return ""
     return path
 

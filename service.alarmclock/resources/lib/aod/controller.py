@@ -195,7 +195,8 @@ class AodController:
                                                 ringing, playing_kind=kind,
                                                 aod_during_music=music.aod_during_music)
         reset = False
-        if policy.wants_inhibit(True, playing, ringing):
+        if policy.wants_inhibit(True, playing, ringing, playing_kind=kind,
+                                aod_during_music=music.aod_during_music):
             elapsed = None if self._last_reset is None else (now - self._last_reset).total_seconds()
             if elapsed is None or elapsed < 0 or elapsed >= SCREENSAVER_RESET_SECONDS:
                 reset = True

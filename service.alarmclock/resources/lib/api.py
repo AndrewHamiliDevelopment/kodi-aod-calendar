@@ -421,8 +421,12 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
     def read_music(settings: MusicSettingsPort) -> Dict[str, bool]:
         return {key: bool(settings.get_bool(key, MUSIC_DEFAULTS[key])) for key in MUSIC_KEYS}
 
+    music_lock = threading.Lock()   # one music read/write/rollback at a time: two PUTs never interleave key by key
+
     def get_music(req: Request) -> Response:
-        return Response(body=read_music(music_settings()))
+        settings = music_settings()
+        with music_lock:
+            return Response(body=read_music(settings))
 
     def put_music(req: Request) -> Response:
         settings = music_settings()
@@ -433,21 +437,22 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
                 raise _invalid("%s: is required (PUT replaces all three music options)" % key)
             if type(data[key]) is not bool:
                 raise _invalid("%s: must be true or false" % key)
-        before = read_music(settings)
-        written = []
-        try:
-            for key in MUSIC_KEYS:
-                if data[key] != before[key]:
-                    settings.set_bool(key, data[key])
-                    written.append(key)
-        except Exception:
-            for key in written:                      # best effort: do not leave half of a PUT applied
-                try:
-                    settings.set_bool(key, before[key])
-                except Exception as exc:  # noqa: BLE001
-                    log.error("api: cannot restore the setting %s: %r", key, exc)
-            raise                                    # the server answers a generic 500 and logs the cause
-        return Response(body=read_music(settings))
+        with music_lock:
+            before = read_music(settings)
+            written = []
+            try:
+                for key in MUSIC_KEYS:
+                    if data[key] != before[key]:
+                        settings.set_bool(key, data[key])
+                        written.append(key)
+            except Exception:
+                for key in written:                      # best effort: do not leave half of a PUT applied
+                    try:
+                        settings.set_bool(key, before[key])
+                    except Exception as exc:  # noqa: BLE001
+                        log.error("api: cannot restore the setting %s: %r", key, exc)
+                raise                                    # the server answers a generic 500 and logs the cause
+            return Response(body=read_music(settings))
 
     route("GET", "/api/state", get_state)
     route("GET", "/api/alarms", list_alarms)

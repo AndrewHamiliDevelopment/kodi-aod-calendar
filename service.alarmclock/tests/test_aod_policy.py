@@ -94,6 +94,32 @@ def test_close_on_playback_with_the_music_flag(auto, yield_cfg, playing, ringing
                                            aod_during_music=flag) is expected
 
 
-def test_inhibit_is_unchanged_by_music():
-    """Audio playing with the window open: no ResetScreensaver (documented; Kodi's own screensaver rules apply)."""
+import itertools  # noqa: E402
+
+
+def expected_inhibit(window_open, is_playing, ringing, kind, flag):
+    if not window_open:
+        return False
+    if not is_playing or ringing:
+        return True
+    return bool(flag and kind == "audio")        # the relaxed rule 5: hold the screensaver off during music
+
+
+@pytest.mark.parametrize("window_open,kind,flag,ringing", list(itertools.product(
+    (True, False), (None, "audio", "video"), (True, False), (True, False))))
+def test_inhibit_matrix_with_the_music_flag(window_open, kind, flag, ringing):
+    playing = kind is not None
+    assert policy.wants_inhibit(window_open, playing, ringing, playing_kind=kind,
+                                aod_during_music=flag) is expected_inhibit(window_open, playing, ringing, kind, flag)
+
+
+def test_inhibit_during_music_needs_the_flag_the_audio_kind_and_an_open_window():
+    assert policy.wants_inhibit(True, True, False, playing_kind="audio", aod_during_music=True) is True
+    assert policy.wants_inhibit(True, True, False, playing_kind="audio", aod_during_music=False) is False
+    assert policy.wants_inhibit(True, True, False, playing_kind="video", aod_during_music=True) is False
+    assert policy.wants_inhibit(False, True, False, playing_kind="audio", aod_during_music=True) is False
+    assert policy.wants_inhibit(True, True, False, aod_during_music=True) is False     # kind unknown: no hold
+
+
+def test_inhibit_without_the_keywords_is_exactly_as_before():
     assert policy.wants_inhibit(True, True, False) is False

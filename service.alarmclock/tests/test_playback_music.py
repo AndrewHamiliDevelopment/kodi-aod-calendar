@@ -148,3 +148,40 @@ def test_the_real_port_exposes_info_label_through_xbmc(monkeypatch):
     monkeypatch.setattr(playback.xbmc, "getInfoLabel", lambda label: seen.append(label) or "v")
     assert playback.RealKodi().info_label("MusicPlayer.Title") == "v"
     assert seen == ["MusicPlayer.Title"]
+
+
+# --- fix round 1: art and text sanitising ---------------------------------------------------------------
+
+@pytest.mark.parametrize("art", [
+    "DefaultAlbumCover.png", "defaultalbumcover.png", "special://skin/DefaultMusicSongs.png",
+    "/usr/share/kodi/addons/skin.estuary/media/DefaultAlbumCover.png", "C:\\skin\\DefaultAlbumCover.png",
+    "DEFAULTFOLDER.PNG", "cover.xml", "special://skin/x/Cover.XML", "skin/DefaultVideo.xml",
+    "image://$INFO[Window.Property(x)]", "a$b.png", "a[b].png", "a[b.png", "a]b.png"])
+def test_art_that_is_a_skin_default_icon_or_label_syntax_is_rejected(art):
+    r, _ = reader(AUDIO, **{"MusicPlayer.Title": "S", "Player.Art(thumb)": art})
+    assert r.now_playing().art == ""
+
+
+@pytest.mark.parametrize("art", [
+    "image://music@smb%3a%2f%2fnas%2fa%2fcover.jpg/", "/storage/music/cover.jpg", "special://thumbnails/ab/abc.jpg",
+    "http://host/art/Defaults.png/x.jpg", "my_default.png", "image://AB%24C/"])
+def test_ordinary_art_paths_are_kept(art):
+    r, _ = reader(AUDIO, **{"MusicPlayer.Title": "S", "Player.Art(thumb)": art})
+    assert r.now_playing().art == art
+
+
+def test_a_rejected_thumb_falls_through_to_the_cover_label_and_a_default_cover_is_rejected_too():
+    r, _ = reader(AUDIO, **{"MusicPlayer.Title": "S", "Player.Art(thumb)": "DefaultAlbumCover.png",
+                            "MusicPlayer.Cover": "/storage/c.jpg"})
+    assert r.now_playing().art == "/storage/c.jpg"
+    r, _ = reader(AUDIO, **{"MusicPlayer.Title": "S", "MusicPlayer.Cover": "DefaultAlbumCover.png"})
+    assert r.now_playing().art == ""
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("AC\u00a0DC", "AC DC"), ("A\u3000B", "A B"), ("A\u2028B", "A B"), ("A\u2029B", "A B"),
+    ("A\u2003\u2009B", "A B"), ("  A \u00a0 \u00a0 B  ", "A B"), ("A\tB\nC", "A B C"), ("AC DC", "AC DC"),
+    ("\u00a0\u3000", ""), ("A\u202eB", "AB"), ("A\u200bB", "AB"), ("A\u0085B", "A B"), ("A\x00B", "A B")])
+def test_separators_become_one_space_and_format_characters_are_dropped(raw, want):
+    r, _ = reader(AUDIO, **{"MusicPlayer.Title": raw, "MusicPlayer.Artist": "x"})
+    assert r.now_playing().title == want

@@ -35,12 +35,17 @@ def should_close_on_playback(auto_opened: bool, yield_cfg: bool, is_playing: boo
                 and not _music_stays(playing_kind, aod_during_music))
 
 
-def wants_inhibit(window_open: bool, is_playing: bool, ringing: bool) -> bool:
-    """Keep the screensaver away while the window is open and idle, or while an alarm rings.
+def wants_inhibit(window_open: bool, is_playing: bool, ringing: bool, *, playing_kind: Optional[str] = None,
+                  aod_during_music: bool = False) -> bool:
+    """Keep the screensaver away while the window is open and idle, while an alarm rings, or (opt-in) while it is
+    shown during AUDIO playback.
 
-    Unchanged by the music option: with audio playing and the window open nothing is inhibited (no
-    ResetScreensaver), so Kodi's own screensaver rules apply exactly as they do for any playback."""
-    return window_open and (not is_playing or ringing)
+    Spec rule 5 is relaxed in one place: with `aod_during_music` on and audio playing, the window being open holds
+    the screensaver off too, or Kodi's screensaver would cover the AOD mid-song. Video never holds it, and with
+    the option off nothing differs from before."""
+    if not window_open:
+        return False
+    return (not is_playing) or ringing or _music_stays(playing_kind, aod_during_music)
 
 
 def burn_in_offset(minute_of_day: int, radius: int = 8) -> Tuple[int, int]:

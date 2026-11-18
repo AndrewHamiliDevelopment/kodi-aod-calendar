@@ -1030,7 +1030,7 @@
         <control type="label" id="9402">
           <left>196</left>
           <top>930</top>
-          <width>520</width>
+          <width>460</width>
           <height>44</height>
           <align>left</align>
           <aligny>center</aligny>
@@ -1042,7 +1042,7 @@
         <control type="label" id="9403">
           <left>196</left>
           <top>974</top>
-          <width>520</width>
+          <width>460</width>
           <height>44</height>
           <align>left</align>
           <aligny>center</aligny>

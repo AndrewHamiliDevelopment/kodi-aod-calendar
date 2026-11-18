@@ -372,9 +372,34 @@ def test_band_stays_inside_the_strict_safe_area_in_both_text_positions_and_below
             assert x + width <= 1824 and top + height <= 1026, c.get("id")
 
 
-def test_band_does_not_overlap_the_digital_stack_or_the_calendar_grid():
+def test_band_starts_below_the_calendar_grid():
     grid_bottom = max(rect(c)[1] + rect(c)[3] for c in by_id(9200).iter("control") if c.get("id") != "9200")
     assert grid_bottom <= music_band.COVER_TOP
+
+
+def band_rects():
+    """The cover and the text boxes in both of their positions (with and without the cover), in screen pixels."""
+    out = [rect(by_id(9401))]
+    for cid in (9402, 9403):
+        left, top, width, height = rect(by_id(cid))
+        out += [(left, top, width, height), (music_band.TEXT_LEFT, top, width, height)]
+    return out
+
+
+def test_band_does_not_overlap_the_opaque_pixels_of_the_analog_dial_for_the_shipped_faces():
+    faces = sorted(p.name for p in (MEDIA / "analog").iterdir() if (p / "dial.png").is_file())
+    assert {"classic", "minimal", "bold"} <= set(faces)
+    dial = rect(by_id(9101))                                  # the dial image is drawn at (420, 0), 1080x1080, keep
+    for face in faces:
+        alpha = Image.open(MEDIA / "analog" / face / "dial.png").convert("RGBA").getchannel("A")
+        scale = dial[2] / alpha.size[0]
+        for left, top, width, height in band_rects():
+            x0, y0 = (left - dial[0]) / scale, (top - dial[1]) / scale
+            x1, y1 = x0 + width / scale, y0 + height / scale
+            box = (max(0, int(x0)), max(0, int(y0)), min(alpha.size[0], int(x1) + 1), min(alpha.size[1], int(y1) + 1))
+            if box[0] >= box[2] or box[1] >= box[3]:
+                continue                                       # the box lies left of the dial image altogether
+            assert alpha.crop(box).getbbox() is None, (face, (left, top, width, height))
 
 
 def test_text_does_not_run_into_the_cover():

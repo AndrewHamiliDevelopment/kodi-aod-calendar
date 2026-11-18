@@ -18,6 +18,9 @@ FORBIDDEN = [
     re.compile(r"\b(Music|Video)Player\."),
     re.compile(r"Player\.Art\b"),
     re.compile(r"\bgetInfoLabel\b"),
+    re.compile(r"\bgetCondVisibility\b"),
+    # any other bare Player.<Name> info label or JSON-RPC method (Player.Volume, Player.Muted, Player.HasMedia, ...)
+    re.compile(r"\bPlayer\.[A-Z]"),
 ]
 
 
@@ -47,6 +50,13 @@ def find_violations(root: Path) -> list:
     "label = 'VideoPlayer.Title'\n",
     "label = 'Player.Art(thumb)'\n",
     "from xbmc import getInfoLabel\n",
+    "xbmc.getCondVisibility('Player.HasMedia')\n",
+    "xbmc.getCondVisibility('System.Platform.Linux')\n",
+    "label = 'Player.Volume'\n",
+    "label = 'Player.Muted'\n",
+    "label = 'Player.HasMedia'\n",
+    "label = 'Player.Playing'\n",
+    "label = 'Player.Seeking'\n",
 ])
 def test_guard_flags_violation(tmp_path, src):  # the guard itself works
     (tmp_path / "x.py").write_text(src)

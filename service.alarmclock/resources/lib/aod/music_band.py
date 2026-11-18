@@ -31,10 +31,10 @@ ID_LINE = 9403        # label: "artist - album"
 COVER_LEFT, COVER_TOP, COVER_SIZE = 96, 930, 80
 TEXT_LEFT_WITH_COVER = COVER_LEFT + COVER_SIZE + 20     # 196
 TEXT_LEFT = COVER_LEFT                                  # the text moves left when there is no cover
-TEXT_WIDTH, LINE_HEIGHT = 520, 44
+TEXT_WIDTH, LINE_HEIGHT = 460, 44                       # right edge 656: clear of the analog dial rim (x >= 661)
 TITLE_TOP, LINE_TOP = 930, 974
 
-TEXT_CHARS = 28       # longest text line handed to Kodi (about what fits TEXT_WIDTH at font37)
+TEXT_CHARS = 24       # longest text line handed to Kodi (about what fits TEXT_WIDTH at font37)
 READ_SECONDS = 2.0    # now_playing is read at most this often
 
 
@@ -59,8 +59,12 @@ def plan_band(settings: MusicSettings, kind: Optional[str], now_playing) -> Band
         return BandView()
     title = artist_line = cover = ""
     if settings.music_show_now_playing:
-        title = _clip(now_playing.title)
-        artist_line = _clip(" - ".join(p for p in (now_playing.artist, now_playing.album) if p))
+        if now_playing.title:
+            title = _clip(now_playing.title)
+            artist_line = _clip(" - ".join(p for p in (now_playing.artist, now_playing.album) if p))
+        else:                                   # no title: artist (else album) leads in title style, album follows
+            first, second = (list(p for p in (now_playing.artist, now_playing.album) if p) + ["", ""])[:2]
+            title, artist_line = _clip(first), _clip(second)
     if settings.music_show_cover_art:
         cover = now_playing.art
     if not (title or artist_line or cover):
@@ -113,10 +117,6 @@ class MusicBand:
             self._apply(self._view)
         except Exception:  # noqa: BLE001
             log.error("AOD music band reset failed: %s", traceback.format_exc())
-
-    def clear(self) -> None:
-        self._np, self._np_at = None, None
-        self._apply(BandView())
 
     # --- internals ---------------------------------------------------------------------------------------
 

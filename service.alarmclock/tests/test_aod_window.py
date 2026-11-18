@@ -1685,19 +1685,31 @@ def test_ringing_hides_the_band_without_reading_the_track_and_it_returns(win):
     assert win.props["ringing"] == "" and win.props["music_band"] == "true"
 
 
-def test_the_band_survives_a_hot_swap_of_the_mode(win, monkeypatch):
-    state = {"cfg": copy.deepcopy(config.DEFAULT_CONFIG)}
+def mode_config(mode):
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["mode"] = mode
+    return cfg
+
+
+def test_the_band_survives_a_hot_swap_through_every_mode(win, monkeypatch):
+    from collections import defaultdict
+    state = {"cfg": mode_config("digital")}
     monkeypatch.setattr(window.config, "read_config", lambda path: copy.deepcopy(state["cfg"]))
+    pool = defaultdict(FakeControl, win.controls)          # the analog and calendar controls exist in the skin
+    win.getControl = pool.__getitem__
+    win.controls = pool
     r = MusicRig(win)
     r.tick()
     n = len(r.band_calls())
-    state["cfg"] = analog_config()
-    win.reload_view()
-    assert win.props["mode"] == "analog" and win.props["music_band"] == "true"
-    state["cfg"] = copy.deepcopy(config.DEFAULT_CONFIG)
-    win.reload_view()
-    r.tick()
-    assert win.props["music_band"] == "true" and len(r.band_calls()) == n
+    assert n and win.props["music_band"] == "true"
+    for mode in ("analog", "calendar", "custom", "digital", "calendar", "analog", "digital"):
+        state["cfg"] = mode_config(mode)
+        win.reload_view()
+        assert win.props["mode"] == mode
+        assert win.props["music_band"] == "true" and win.props["music_cover"] == "true", mode
+        r.tick()
+        assert len(r.band_calls()) == n, mode                # no band control was touched by the swap or a tick
+    assert win._native_close == []
 
 
 def test_oninit_reentry_redraws_the_band_and_starts_no_new_thread(win):

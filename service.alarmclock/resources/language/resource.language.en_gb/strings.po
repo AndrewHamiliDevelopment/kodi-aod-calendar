@@ -90,7 +90,7 @@ msgid "Keep the clock on screen while music plays"
 msgstr ""
 
 msgctxt "#30020"
-msgid "Off by default. When on, the clock can open by itself and stays open while audio plays (it still closes when a video starts). It only reads what is playing and never changes it. The screensaver, if you use one, is not held back while music plays."
+msgid "Off by default. When on, the clock can open by itself and stays open while audio plays (it still closes when a video starts). It only reads what is playing and never changes it. While the clock is shown during music, the screensaver is held off."
 msgstr ""
 
 msgctxt "#30021"

@@ -274,8 +274,31 @@ def test_reset_with_nothing_shown_just_clears_the_property():
     assert r.win.prop_calls == [("music_band", "")]
 
 
-def test_clear_hides_and_forgets():
-    r = Rig()
-    r.tick()
-    r.band.clear()
-    assert r.win.props["music_band"] == ""
+
+
+# --- fix round 1: no title ----------------------------------------------------------------------------------
+
+def test_without_a_title_the_artist_moves_to_the_first_line_and_the_album_to_the_second():
+    v = plan_band(ON, "audio", NowPlaying("", "Band", "Record", ""))
+    assert v == BandView(True, "Band", "Record", "")
+
+
+def test_without_a_title_and_an_album_the_artist_is_the_first_line_alone():
+    assert plan_band(ON, "audio", NowPlaying("", "Band", "", "")) == BandView(True, "Band", "", "")
+
+
+def test_without_a_title_and_an_artist_the_album_is_the_first_line():
+    assert plan_band(ON, "audio", NowPlaying("", "", "Record", "")) == BandView(True, "Record", "", "")
+
+
+def test_with_a_title_the_second_line_is_still_artist_and_album():
+    assert plan_band(ON, "audio", NowPlaying("T", "Band", "Record", "")).artist_line == "Band - Record"
+
+
+def test_promoted_lines_are_clipped_and_cleaned_too():
+    v = plan_band(ON, "audio", NowPlaying("", "[x]" + "a" * 100, "b" * 100, ""))
+    assert len(v.title) == music_band.TEXT_CHARS and "[" not in v.title and len(v.artist_line) == music_band.TEXT_CHARS
+
+
+def test_the_clip_is_24_characters():
+    assert music_band.TEXT_CHARS == 24

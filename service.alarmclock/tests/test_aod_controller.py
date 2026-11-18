@@ -596,9 +596,29 @@ def test_flag_on_makes_one_player_read_per_tick_and_it_is_the_kind():
     assert p.calls.count("playing_kind") == 1 and "is_playing" not in p.calls
 
 
-def test_audio_playing_keeps_inhibit_off_even_with_the_flag():
+def test_audio_playing_with_the_flag_holds_the_screensaver_off_on_the_20_second_cadence():
     p = MusicPorts(kind="audio", flag=True)
+    c = p.controller()
+    assert c.tick().reset_screensaver is True
+    p.clock.advance(19)
+    assert c.tick().reset_screensaver is False
+    p.clock.advance(1)
+    assert c.tick().reset_screensaver is True
+
+
+def test_audio_playing_with_the_flag_off_does_not_hold_the_screensaver():
+    p = MusicPorts(kind="audio", flag=False, playing=True)
     assert p.controller().tick().reset_screensaver is False
+
+
+def test_video_playing_never_holds_the_screensaver_even_with_the_flag():
+    p = MusicPorts(kind="video", flag=True)
+    assert p.controller().tick().reset_screensaver is False
+
+
+def test_ringing_over_music_still_holds_the_screensaver():
+    p = MusicPorts(kind="audio", flag=False, playing=True, ringing=True)
+    assert p.controller().tick().reset_screensaver is True
 
 
 def test_nothing_playing_with_the_flag_on_still_inhibits():
