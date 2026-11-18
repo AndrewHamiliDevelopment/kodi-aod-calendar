@@ -233,3 +233,30 @@ def test_widest_time_text_is_clamped_to_fit_the_safe_area():
     assert t["size"] < SIZE_PX["xl"] and digits.row_width("88:88:88", t["size"]) <= 1920 - 2 * SAFE_X
     assert t["x"] >= SAFE_X
     assert digital_layers({**CFG, "show_seconds": False}, False)[0]["size"] == SIZE_PX["xl"]
+
+
+# --- seconds are on by default (Task 24d) -------------------------------------------------------------
+
+def test_the_default_digital_config_shows_seconds_and_fits_the_safe_area():
+    from datetime import datetime
+    from resources.lib.aod import formats
+    cfg = config.DEFAULT_CONFIG
+    assert cfg["aod"]["digital"]["show_seconds"] is True
+    layers = digital_layers(cfg["aod"]["digital"], cfg["aod"]["common"]["show_next_alarm"])
+    assert_valid(layers)
+    (time_layer,) = [l for l in layers if l["type"] == "time"]
+    assert time_layer["show_seconds"] is True
+    assert time_layer["x"] >= SAFE_X and time_layer["x"] + time_layer["w"] <= 1920 - SAFE_X
+    assert digits.row_width("88:88:88", time_layer["size"]) <= time_layer["w"]
+    assert time_layer["size"] < SIZE_PX["xl"]                       # the wider text shrank to fit
+    assert formats.format_time(datetime(2026, 11, 16, 6, 30, 5), time_layer["format"],
+                               time_layer["show_seconds"]) == ("06:30:05", "")
+
+
+def test_a_stored_show_seconds_false_is_kept_and_a_missing_key_gets_the_new_default():
+    stored = copy.deepcopy(config.DEFAULT_CONFIG)
+    stored["aod"]["digital"]["show_seconds"] = False
+    assert config.validate(stored)["aod"]["digital"]["show_seconds"] is False
+    missing = copy.deepcopy(config.DEFAULT_CONFIG)
+    del missing["aod"]["digital"]["show_seconds"]
+    assert config.validate(missing)["aod"]["digital"]["show_seconds"] is True

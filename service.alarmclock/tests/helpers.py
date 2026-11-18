@@ -53,7 +53,7 @@ def make_cfg(alarms=None, **playback_overrides) -> dict:
                 "burn_in_shift": True,
                 "show_next_alarm": True,
             },
-            "digital": {"time_format": "24h", "show_seconds": False, "show_date": True,
+            "digital": {"time_format": "24h", "show_seconds": True, "show_date": True,
                         "date_format": "dddd, d MMMM", "style": "thin", "size": "xl",
                         "color": "#FFFFFF"},
             "analog": {"face": "classic", "show_seconds": True, "smooth_seconds": False,

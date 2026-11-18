@@ -40,7 +40,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "mode": "digital",
         "common": {"background": {"type": "solid", "value": "#000000"}, "dim_level": 0.6,
                    "burn_in_shift": True, "show_next_alarm": True},
-        "digital": {"time_format": "24h", "show_seconds": False, "show_date": True,
+        "digital": {"time_format": "24h", "show_seconds": True, "show_date": True,
                     "date_format": "dddd, d MMMM", "style": "thin", "size": "xl", "color": "#FFFFFF"},
         "analog": {"face": "classic", "show_seconds": True, "smooth_seconds": False,
                    "hand_color": "#FFFFFF", "show_date": True},

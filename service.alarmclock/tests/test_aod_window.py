@@ -647,7 +647,7 @@ def test_digital_mode_draws_time_date_and_next_alarm_through_the_renderer(lwin):
     win = lwin
     win.onInit()
     assert isinstance(win._layers, LayerRenderer)
-    assert len(glyphs(win)) == 5                                       # "06:30"-style row, no seconds by default
+    assert len(glyphs(win)) == 8                                       # "06:30:00"-style row: seconds are on by default
     win._tick_layers(MON_6)
     assert texts(win) == ["Monday, 16 November", "Alarm Mon 06:30"]
     assert all(g.color == "#FFFFFF" for g in glyphs(win))
@@ -716,7 +716,7 @@ def test_a_stale_template_param_falls_back_to_digital_and_logs_once(lwin, monkey
     monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
     win.state["cfg"] = custom_config("clock", {"overlay": 0.5})               # a key of another template
     win.onInit()
-    assert len(glyphs(win)) == 5                                              # never a blank screen
+    assert len(glyphs(win)) == 8                                              # never a blank screen
     assert len(errors) == 1 and "overlay" in str(errors[0])
     win.reload_view()
     win.reload_view()
@@ -782,9 +782,10 @@ def test_digital_to_custom_reuses_the_renderer_and_rebuilds_the_controls(lwin):
 def test_a_config_change_within_digital_redraws_immediately(lwin):
     win = lwin
     win.onInit()
-    win.state["cfg"]["aod"]["digital"]["show_seconds"] = True
+    assert len(glyphs(win)) == 8                                       # seconds on by default
+    win.state["cfg"]["aod"]["digital"]["show_seconds"] = False
     win.reload_view()
-    assert len(glyphs(win)) == 8
+    assert len(glyphs(win)) == 5
 
 
 def test_oninit_reentry_redraws_the_layers_without_a_new_thread(lwin):
@@ -822,9 +823,10 @@ def test_a_rebuild_after_a_shift_uses_the_shift(lwin):
     win = lwin
     win.onInit()
     win._apply(TickResult(False, (5, -3), False, False))
-    win.state["cfg"]["aod"]["digital"]["show_seconds"] = True
+    assert len(glyphs(win)) == 8                                       # seconds on by default
+    win.state["cfg"]["aod"]["digital"]["show_seconds"] = False
     win.reload_view()
-    assert len(glyphs(win)) == 8
+    assert len(glyphs(win)) == 5
     assert all(c.position == (c.spec.x + 5, c.spec.y - 3) for c in win.dynamic)
 
 
@@ -864,7 +866,7 @@ def test_a_failing_control_does_not_stop_the_others_or_the_tick(lwin, monkeypatc
     idle(win)
     win._tick_once()
     win._tick_once()
-    assert len([c for c in win.dynamic if c.spec.kind == "image"]) == 6      # five glyphs and the dim overlay drew
+    assert len([c for c in win.dynamic if c.spec.kind == "image"]) == 9      # eight glyphs and the dim overlay drew
     assert len([c for c in win.dynamic if c.spec.kind == "label"]) == 1      # the date; the alarm line failed
     assert len(errors) == 1
     assert win.props["ringing"] == ""
@@ -907,7 +909,7 @@ def test_a_failing_next_alarm_lookup_still_draws_the_clock(lwin, monkeypatch):
     win.onInit()
     win._tick_layers(MON_6)
     win._tick_layers(MON_6)
-    assert len(glyphs(win)) == 5 and len(errors) == 1
+    assert len(glyphs(win)) == 8 and len(errors) == 1
 
 
 def test_digital_and_custom_are_dimmed_once_by_the_renderer_overlay(lwin):
