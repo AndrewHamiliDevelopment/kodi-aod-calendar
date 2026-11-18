@@ -375,12 +375,14 @@ def test_build_provides_the_media_store_for_the_web_server(tmp_path):
 def test_build_sweeps_leftover_upload_files(tmp_path):
     (tmp_path / "media").mkdir()
     (tmp_path / "sounds").mkdir()
+    for store in ("media", "sounds"):
+        (tmp_path / store / "index.json").write_text('{"blobs": []}')   # a healthy index: the sweep may run
     (tmp_path / "media" / "x.part").write_bytes(b"1")
     os.utime(tmp_path / "media" / "x.part", (1, 1))                   # long abandoned
     (tmp_path / "media" / ("a" * 32 + ".png")).write_bytes(b"2")     # an orphan: no index entry
     (tmp_path / "sounds" / ("b" * 32 + ".wav")).write_bytes(b"3")
     service.build(str(tmp_path), FakeKodi(), now=Clock(T(2026, 11, 16, 6, 0)), ui=FakeUi())
-    assert os.listdir(tmp_path / "media") == [] and os.listdir(tmp_path / "sounds") == []
+    assert os.listdir(tmp_path / "media") == ["index.json"] and os.listdir(tmp_path / "sounds") == ["index.json"]
 
 
 def test_the_default_auto_opener_is_wired_with_the_music_ports(tmp_path):

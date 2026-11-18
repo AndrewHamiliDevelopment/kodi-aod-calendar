@@ -522,3 +522,191 @@ def test_min_file_bytes(d):
     store = BlobStore(d, KINDS, 1000, 5000, min_file_bytes=64)
     assert code_of(lambda: store.save("a.wav", io.BytesIO(WAV[:40]), 40)) == "too_small"
     assert store.save("a.wav", io.BytesIO(WAV + b"\0" * 30), len(WAV) + 30)
+
+
+# --- a damaged or missing index is recovered from the files on disk, never swept ---------------------------------------
+
+def fresh(d):
+    return BlobStore(d, KINDS, max_file_bytes=1000, max_total_bytes=5000)
+
+
+def write_index(d, text):
+    with open(os.path.join(d, "index.json"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def corrupt_names(d):
+    return sorted(n for n in os.listdir(d) if ".corrupt" in n)
+
+
+def capture_warnings(monkeypatch):
+    messages = []
+    monkeypatch.setattr("resources.lib.blobstore.log.warning", lambda fmt, *a: messages.append(fmt % a))
+    return messages
+
+
+def three_blobs(d):
+    """Three stored blobs with distinct, increasing file times (the recovered order is oldest first)."""
+    store = fresh(d)
+    blobs = [save(store, "n%d.wav" % i, WAV + bytes([i]) * i) for i in range(3)]
+    for i, blob in enumerate(blobs):
+        stamp = 1_700_000_000 + i * 100
+        os.utime(os.path.join(d, blob.id + ".wav"), (stamp, stamp))
+    return blobs
+
+
+def test_a_corrupt_index_with_three_blobs_loses_none_over_a_restart_cycle(d, monkeypatch):
+    blobs = three_blobs(d)
+    write_index(d, "{not json")
+    messages = capture_warnings(monkeypatch)
+
+    first = fresh(d)
+    listed = first.list()
+    assert [b.id for b in listed] == [b.id for b in blobs]
+    assert [b.display_name for b in listed] == ["Recovered " + b.id[:8] for b in blobs]
+    assert [b.size for b in listed] == [len(WAV) + i for i in range(3)]
+    assert [b.ext for b in listed] == [".wav"] * 3
+    assert read_text(os.path.join(d, "index.json.corrupt")) == "{not json"
+    assert len(messages) == 1 and "recovered 3" in messages[0]
+
+    added = save(first, "new.wav")                         # the upload that used to make the next sweep eat the rest
+    assert len(first.list()) == 4
+    for _ in range(2):                                     # two more restarts
+        again = fresh(d)
+        assert [b.id for b in again.list()] == [b.id for b in blobs] + [added.id]
+        for blob in blobs:
+            assert os.path.isfile(os.path.join(d, blob.id + ".wav"))
+    assert len(messages) == 1                              # later loads see a healthy index: no more warnings
+
+
+def test_the_recovered_index_is_written_to_disk_as_a_valid_index(d):
+    blobs = three_blobs(d)
+    write_index(d, "")
+    fresh(d).list()
+    with open(os.path.join(d, "index.json"), encoding="utf-8") as fh:
+        raw = json.load(fh)
+    assert [e["id"] for e in raw["blobs"]] == [b.id for b in blobs]
+    assert all(e["ext"] == ".wav" and e["display_name"].startswith("Recovered ") for e in raw["blobs"])
+
+
+@pytest.mark.parametrize("damage", ["", "   ", "\x00\x01garbage", "{", "[]", "null", '"text"', "42", '{"blobs": 5}',
+                                    '{"nope": []}', '{"blobs": {"a": 1}}'])
+def test_every_kind_of_damaged_index_is_recovered_and_nothing_is_swept_in_that_process(d, monkeypatch, damage):
+    blobs = three_blobs(d)
+    with open(os.path.join(d, "9" * 32 + ".wav"), "wb") as fh:    # an unindexed, unrecoverable file of an allowed type
+        fh.write(b"junk")
+    write_index(d, damage)
+    messages = capture_warnings(monkeypatch)
+    store = fresh(d)
+    assert [b.id for b in store.list()] == [b.id for b in blobs]
+    assert os.path.exists(os.path.join(d, "9" * 32 + ".wav"))     # not swept by the process that found the damage
+    assert len(messages) == 1 and "1 file(s) unrecoverable" in messages[0]
+    assert read_text(os.path.join(d, "index.json.corrupt")) == damage
+    fresh(d).list()                                         # the next start loads the provisional index: junk goes now
+    assert not os.path.exists(os.path.join(d, "9" * 32 + ".wav"))
+    assert all(os.path.isfile(os.path.join(d, b.id + ".wav")) for b in blobs)
+
+
+def test_a_missing_index_without_blobs_is_a_fresh_store(d, monkeypatch):
+    os.makedirs(d)
+    messages = capture_warnings(monkeypatch)
+    assert fresh(d).list() == []
+    assert messages == [] and os.listdir(d) == []           # nothing recovered, nothing written, nothing renamed
+
+
+def test_a_missing_index_with_blobs_is_treated_like_a_corrupt_one(d, monkeypatch):
+    blobs = three_blobs(d)
+    os.remove(os.path.join(d, "index.json"))
+    messages = capture_warnings(monkeypatch)
+    store = fresh(d)
+    assert [b.id for b in store.list()] == [b.id for b in blobs]
+    assert len(messages) == 1 and "missing" in messages[0] and "recovered 3" in messages[0]
+    assert corrupt_names(d) == []                           # there was no file to set aside
+    assert [b.id for b in fresh(d).list()] == [b.id for b in blobs]
+
+
+def test_only_files_named_like_a_stored_blob_with_the_right_content_are_recovered(d):
+    os.makedirs(d)
+    good = "a" * 32
+    names = {
+        good + ".wav": WAV,
+        "b" * 32 + ".wav": b"not a wav file at all",            # bad magic
+        "c" * 32 + ".txt": WAV,                                 # not an allowed type
+        "notes.wav": WAV,                                       # not an id
+        "D" * 32 + ".wav": WAV,                                 # id regex is lower-case hex
+        "e" * 32 + ".WAV": WAV,                                 # the store only writes lower-case extensions
+    }
+    for name, data in names.items():
+        with open(os.path.join(d, name), "wb") as fh:
+            fh.write(data)
+    os.mkdir(os.path.join(d, "f" * 32 + ".wav"))                # a directory
+    os.symlink(os.path.join(d, good + ".wav"), os.path.join(d, "1" * 32 + ".wav"))   # a symlink is never a blob
+    write_index(d, "garbage")
+    store = fresh(d)
+    assert [b.id for b in store.list()] == [good]
+    assert store.get(good).display_name == "Recovered aaaaaaaa"
+    assert store.path(good) == os.path.join(d, good + ".wav")
+
+
+def test_a_file_under_the_minimum_size_is_not_recovered(d):
+    os.makedirs(d)
+    with open(os.path.join(d, "a" * 32 + ".wav"), "wb") as fh:
+        fh.write(WAV)
+    write_index(d, "{")
+    store = BlobStore(d, KINDS, max_file_bytes=1000, max_total_bytes=5000, min_file_bytes=len(WAV) + 1)
+    assert store.list() == []
+
+
+def test_corrupt_copies_are_rotated_and_only_the_three_newest_are_kept(d):
+    os.makedirs(d)
+    with open(os.path.join(d, "index.json.corrupt.7"), "w") as fh:
+        fh.write("ancient")
+    for n in range(1, 6):
+        write_index(d, "damage-%d" % n)
+        fresh(d).list()
+    assert corrupt_names(d) == ["index.json.corrupt", "index.json.corrupt.1", "index.json.corrupt.2"]
+    contents = [read_text(os.path.join(d, name)) for name in corrupt_names(d)]
+    assert contents == ["damage-5", "damage-4", "damage-3"]
+    assert json.loads(read_text(os.path.join(d, "index.json"))) == {"blobs": []}
+
+
+def test_a_partly_malformed_index_keeps_its_valid_entries_and_recovers_the_rest(d, monkeypatch):
+    blobs = three_blobs(d)
+    with open(os.path.join(d, "index.json"), encoding="utf-8") as fh:
+        raw = json.load(fh)
+    raw["blobs"] = [dict(raw["blobs"][0], display_name="Kept name"), "junk", {"id": "x"}]   # entries 1 and 2 are gone
+    write_index(d, json.dumps(raw))
+    messages = capture_warnings(monkeypatch)
+    store = fresh(d)
+    assert [(b.id, b.display_name) for b in store.list()] == [
+        (blobs[0].id, "Kept name"), (blobs[1].id, "Recovered " + blobs[1].id[:8]), (blobs[2].id, "Recovered " + blobs[2].id[:8])]
+    assert len(messages) == 1 and "2 malformed entries" in messages[0]
+    assert os.path.exists(os.path.join(d, "index.json.corrupt"))
+    assert [b.id for b in fresh(d).list()] == [b.id for b in blobs]
+
+
+def test_a_healthy_index_still_sweeps_its_orphans(d):
+    blobs = three_blobs(d)
+    orphan = os.path.join(d, "9" * 32 + ".wav")
+    with open(orphan, "wb") as fh:
+        fh.write(WAV)
+    assert [b.id for b in fresh(d).list()] == [b.id for b in blobs]
+    assert not os.path.exists(orphan)
+    assert corrupt_names(d) == []
+
+
+def test_part_files_follow_their_age_rule_during_a_recovery(d):
+    three_blobs(d)
+    fresh_part, old_part = os.path.join(d, "fresh.part"), os.path.join(d, "old.part")
+    for path in (fresh_part, old_part):
+        with open(path, "wb") as fh:
+            fh.write(b"in flight")
+    os.utime(old_part, (1, 1))
+    write_index(d, "{")
+    fresh(d).list()
+    assert os.path.exists(fresh_part) and not os.path.exists(old_part)

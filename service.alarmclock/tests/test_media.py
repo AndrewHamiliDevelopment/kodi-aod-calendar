@@ -298,11 +298,30 @@ def test_a_damaged_index_never_costs_the_user_their_files(tmp_path):
     assert not os.path.exists(tmp_path / "media" / "x.part")            # a temp file is always stale
 
 
-def test_a_fresh_store_without_an_index_sweeps_its_orphans(tmp_path):
+def test_a_store_with_an_empty_index_sweeps_its_orphans(tmp_path):
     (tmp_path / "media").mkdir()
+    (tmp_path / "media" / "index.json").write_text('{"blobs": []}')
     (tmp_path / "media" / ("a" * 32 + ".png")).write_bytes(PNG)
     assert Media(str(tmp_path)).list() == []
-    assert os.listdir(tmp_path / "media") == []
+    assert os.listdir(tmp_path / "media") == ["index.json"]
+
+
+def test_a_missing_index_next_to_images_recovers_them_instead_of_sweeping(tmp_path):
+    (tmp_path / "media").mkdir()
+    (tmp_path / "media" / ("a" * 32 + ".png")).write_bytes(PNG)
+    media = Media(str(tmp_path))
+    assert [(b.id, b.display_name, b.size) for b in media.list()] == [("a" * 32, "Recovered aaaaaaaa", len(PNG))]
+    assert os.path.exists(tmp_path / "media" / ("a" * 32 + ".png"))
+
+
+def test_path_for_does_not_trust_a_corrupt_index_until_the_service_has_recovered_it(tmp_path):
+    first = Media(str(tmp_path))
+    blob = put(first, "keep.png", PNG)
+    (tmp_path / "media" / "index.json").write_text("{ not json")
+    reader = Media(str(tmp_path))                          # another process: only ever reads
+    assert reader.path_for(blob.id) is None
+    assert Media(str(tmp_path)).list()[0].id == blob.id    # the service loads the store and recovers the index
+    assert reader.path_for(blob.id) == str(tmp_path / "media" / (blob.id + ".png"))
 
 
 def test_a_media_upload_cut_off_by_disconnect_leaves_nothing(tmp_path):

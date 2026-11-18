@@ -7,6 +7,13 @@ length, quotas, magic bytes) before its body is read, is streamed into a `.part`
 place only when complete, so a failed or interrupted upload leaves nothing behind.
 
 Pure Python, no Kodi modules. Metadata lives in `<directory>/index.json` (written atomically).
+
+A damaged index never costs the user their files: an `index.json` that cannot be read (garbage, empty, not an object,
+a missing "blobs" list, or entries that are malformed) is renamed to `index.json.corrupt` (the three newest copies are
+kept: `.corrupt`, `.corrupt.1`, `.corrupt.2`) and a provisional index is rebuilt from the blob files on disk (named
+`<id><ext>`, a known extension, a passing magic check; shown as "Recovered <first 8 of the id>"). A missing index next
+to blob files is treated the same way. The process that recovered never sweeps orphans (the next start, which loads the
+provisional index successfully, does).
 """
 from __future__ import annotations
 
@@ -25,6 +32,8 @@ from resources.lib import log
 from resources.lib.config import atomic_write_json
 
 INDEX_NAME = "index.json"
+CORRUPT_SUFFIX = ".corrupt"
+KEEP_CORRUPT = 3
 MAX_NAME_CHARS = 100
 HEAD_BYTES = 16
 CHUNK_BYTES = 64 * 1024
@@ -95,7 +104,8 @@ class BlobStore:
 
     One store object per directory per process is assumed (the service owns the store; other processes only read through
     `indexed_path`). The sweep on the first index load deletes index-less blobs only when the index was loaded
-    successfully (or does not exist), and `.part` files only when they are older than PART_GRACE_SECONDS, so an upload
+    successfully (not when it was missing next to blob files, corrupt or partly malformed: that load recovers instead,
+    see the module docstring, and never sweeps), and `.part` files only when they are older than PART_GRACE_SECONDS, so an upload
     in flight (even from a second object) keeps its temp file."""
 
     def __init__(self, directory: str, kinds: Dict[str, Callable[[bytes], bool]],
@@ -106,7 +116,7 @@ class BlobStore:
         self._validators = dict(validators or {})
         self._head_bytes = max(int(head_bytes), HEAD_BYTES)
         self._min_file = max(int(min_file_bytes), 1)
-        self._trusted = False  # the loaded index was read successfully (or there was none yet)
+        self._trusted = False  # the loaded index was read successfully (or there was nothing to read or recover)
         self._kinds = dict(kinds)
         self._max_file = max_file_bytes
         self._max_total = max_total_bytes
@@ -124,7 +134,11 @@ class BlobStore:
     def _entries(self) -> List[Blob]:
         if self._blobs is None:
             os.makedirs(self._dir, exist_ok=True)
-            blobs, self._trusted = self._read_index(quiet=False)
+            blobs, state, reason = self._read_index(quiet=True)
+            self._trusted = state == "ok"
+            if state == "partial" or state == "corrupt" or (state == "missing" and self._disk_candidates()):
+                blobs = self._recover(blobs, state, reason)
+                self._trusted = False  # this process found the damage: it never deletes an unindexed blob
             self._blobs = blobs
             self._sweep(blobs)
         return self._blobs
@@ -133,31 +147,113 @@ class BlobStore:
         return self._read_index(quiet=False)[0]
 
     def _read_index(self, quiet: bool) -> "tuple":
-        """(blobs, trusted). `trusted` is False when the index exists but could not be read as a blob index."""
+        """(blobs, state, reason). `state` is "ok", "missing" (no index file), "corrupt" (unreadable or the wrong shape)
+        or "partial" (readable, but some entries were malformed and dropped; `blobs` are the valid ones)."""
         path = self._index_path()
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
         except FileNotFoundError:
-            return [], True
+            return [], "missing", ""
         except (OSError, ValueError) as exc:
             if not quiet:
                 log.warning("blob index %s unreadable (%s); starting empty", path, exc)
-            return [], False
+            return [], "corrupt", "unreadable: %s" % exc
         items = raw.get("blobs") if isinstance(raw, dict) else None
         if not isinstance(items, list):
             if not quiet:
                 log.warning("blob index %s has the wrong shape; starting empty", path)
-            return [], False
+            return [], "corrupt", "wrong shape"
         blobs = []  # type: List[Blob]
+        dropped = 0
         for item in items:
             blob = self._parse_entry(item)
             if blob is None:
+                dropped += 1
                 if not quiet:
                     log.warning("dropping malformed blob index entry %r", item)
             else:
                 blobs.append(blob)
-        return blobs, True
+        if dropped:
+            return blobs, "partial", "%d malformed entr%s" % (dropped, "y" if dropped == 1 else "ies")
+        return blobs, "ok", ""
+
+    # --- recovery ------------------------------------------------------------------------
+
+    def _disk_candidates(self) -> List[str]:
+        """File names in the directory that look like a stored blob: `<id><allowed lower-case ext>`, a real file."""
+        found = []  # type: List[str]
+        try:
+            names = sorted(os.listdir(self._dir))
+        except OSError:
+            return found
+        for name in names:
+            ext = _ext_of(name)
+            if ext not in self._kinds or not name.endswith(ext) or not _valid_id(name[:-len(ext)]):
+                continue
+            path = os.path.join(self._dir, name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                found.append(name)
+        return found
+
+    def _rotate_corrupt(self) -> str:
+        """Move `index.json` to `index.json.corrupt`, shifting older copies to `.corrupt.1` / `.corrupt.2` and dropping
+        the rest (at most KEEP_CORRUPT survive). Returns a short note for the log."""
+        base = self._index_path() + CORRUPT_SUFFIX
+        slots = [base] + ["%s.%d" % (base, i) for i in range(1, KEEP_CORRUPT)]
+        prefix = INDEX_NAME + CORRUPT_SUFFIX + "."
+        try:
+            for name in os.listdir(self._dir):   # copies older than the kept slots
+                tail = name[len(prefix):]
+                if name.startswith(prefix) and tail.isdigit() and int(tail) >= KEEP_CORRUPT:
+                    os.remove(os.path.join(self._dir, name))
+        except OSError:
+            pass
+        try:
+            for i in range(len(slots) - 1, 0, -1):
+                if os.path.exists(slots[i - 1]):
+                    os.replace(slots[i - 1], slots[i])
+            os.replace(self._index_path(), slots[0])
+            return os.path.basename(slots[0])
+        except OSError as exc:
+            return "not preserved (%s)" % exc
+
+    def _recover(self, valid: List[Blob], state: str, reason: str) -> List[Blob]:
+        """Rebuild the index after damage. Keeps the `valid` entries, adds every `<id><ext>` file the index does not list
+        (magic check passed), saves the damaged index aside and writes the provisional index. Logs one warning."""
+        saved = ""
+        if state != "missing":
+            saved = self._rotate_corrupt()
+        known = {b.id + b.ext for b in valid}
+        found = []  # type: List[tuple]
+        unrecoverable = 0
+        for name in self._disk_candidates():
+            if name in known:
+                continue
+            ext = _ext_of(name)
+            path = os.path.join(self._dir, name)
+            try:
+                st = os.stat(path)
+                with open(path, "rb") as fh:
+                    head = fh.read(HEAD_BYTES)
+                ok = st.st_size >= self._min_file and bool(self._kinds[ext](head))
+            except (OSError, ValueError, TypeError):
+                ok = False
+            if not ok:
+                unrecoverable += 1
+                continue
+            found.append((st.st_mtime, name, Blob(name[:-len(ext)], "Recovered " + name[:8], ext, st.st_size)))
+        found.sort(key=lambda t: (t[0], t[1]))
+        recovered = valid + [t[2] for t in found]
+        try:
+            self._write_index(recovered)
+        except OSError as exc:
+            log.warning("blob store %s: could not write the recovered index (%s)", os.path.basename(self._dir), exc)
+        log.warning("blob store %s: index %s; recovered %d file(s) from disk, kept %d indexed entr%s, %d file(s) "
+                    "unrecoverable; damaged index %s", os.path.basename(self._dir),
+                    reason if state != "missing" else "is missing", len(found), len(valid),
+                    "y" if len(valid) == 1 else "ies", unrecoverable, saved or "n/a")
+        return recovered
 
     def _sweep(self, blobs: List[Blob]) -> None:
         """Once per store object, when it first loads its index: remove `.part` files older than PART_GRACE_SECONDS and
