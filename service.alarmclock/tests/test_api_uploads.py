@@ -139,11 +139,29 @@ def test_upload_wav_then_list_stream_rename_delete(rig):
 
 
 def test_upload_requires_content_length_and_known_type(rig):
-    conn = http.client.HTTPConnection("127.0.0.1", rig.port, timeout=5)
-    conn.request("PUT", "/api/sounds/a.wav", body=iter([WAV]), encode_chunked=True,
-                 headers={"Content-Type": "audio/wav", "Authorization": "Bearer " + PW})
-    assert conn.getresponse().status == 411
-    conn.close()
+    # A chunked upload: the server answers 411 from the headers alone and may close before the body is sent, so read the
+    # status line first and tolerate a reset / broken pipe on the body send.
+    s = socket.create_connection(("127.0.0.1", rig.port), timeout=5)
+    try:
+        s.settimeout(5)
+        s.sendall(("PUT /api/sounds/a.wav HTTP/1.1\r\nHost: x\r\nContent-Type: audio/wav\r\n"
+                   "Authorization: Bearer %s\r\nTransfer-Encoding: chunked\r\n\r\n" % PW).encode())
+        raw = b""
+        try:
+            while b"\r\n" not in raw:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                raw += chunk
+        except ConnectionResetError:
+            pass
+        try:
+            s.sendall(b"%x\r\n" % len(WAV) + WAV + b"\r\n0\r\n\r\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+    finally:
+        s.close()
+    assert raw.startswith(b"HTTP/1.1 411"), raw
     assert rig.put("/api/sounds/a.wav", WAV, ctype="text/plain").status == 415
     assert rig.put("/api/sounds/a.wav", WAV, ctype=None).status == 415
     assert rig.put("/api/sounds/a.wav", WAV, ctype="image/png").status == 415
