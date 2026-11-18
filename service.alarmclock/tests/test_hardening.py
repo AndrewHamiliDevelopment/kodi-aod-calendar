@@ -85,7 +85,8 @@ def test_new_settings_are_off_by_default_toggles_with_label_and_help(sid, group)
     assert s.find("control").get("type") == "toggle"
     strings = po_strings()
     assert s.get("label") in strings and s.get("help") in strings and len(strings[s.get("help")]) > 40
-    (parent,) = [g for g in ET.parse(SETTINGS).getroot().iter("group") if s in list(g)]
+    (parent,) = [g for g in ET.parse(SETTINGS).getroot().iter("group")
+                 if sid in [c.get("id") for c in g.findall("setting")]]    # by id: a second parse gives new Elements
     assert parent.get("label") == group
 
 
