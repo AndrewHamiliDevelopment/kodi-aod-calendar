@@ -1,10 +1,12 @@
 // The status header: next alarm, ringing / snoozed state with Snooze and Dismiss, config problems, connection.
 import { h, clear } from './dom.js';
-import { getJson, sendJson } from './api.js';
+import { getJsonTimeout, sendJson } from './api.js';
+import { singleFlight } from './single_flight.js';
 import { describeError, isOffline, isUnauthorized } from './errors.js';
 import { parseNaiveIso, WEEKDAY_SHORT, MONTH_SHORT } from './preview.js';
 
 export const POLL_MS = 5000;
+const POLL_TIMEOUT_MS = 10000;
 const pad2 = (n) => String(n).padStart(2, '0');
 
 function weekdayOf(parts) {
@@ -111,18 +113,12 @@ export function createStatus(container, ctx) {
     conn.classList.toggle('conn-offline', !online);
   }
 
-  let pending = null;
-
   /** Reads GET /api/state once (a call while one is running shares it); resolves to the new state, or null when it failed. */
-  function poll() {
-    if (pending) return pending;
-    pending = doPoll().finally(() => { pending = null; });
-    return pending;
-  }
+  const poll = singleFlight(() => doPoll());
 
   async function doPoll() {
     try {
-      const next = await getJson('/api/state');
+      const next = await getJsonTimeout('/api/state', POLL_TIMEOUT_MS);     // a request that never answers must not block the polls after it
       if (!running) return null;
       state = next;
       online = true;

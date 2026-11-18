@@ -22,7 +22,12 @@ export function createConfirm(getEls) {
       yes.addEventListener('click', onYes);
       no.addEventListener('click', onNo);
       dialog.addEventListener('close', finish);
-      dialog.showModal();
+      try {
+        dialog.showModal();
+      } catch (err) {
+        finish();                                    // answer false; the listeners are removed and the guard is released
+        return;
+      }
       no.focus();
     });
   };

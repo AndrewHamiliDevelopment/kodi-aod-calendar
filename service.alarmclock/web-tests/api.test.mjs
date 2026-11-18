@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { errorFromParts, putRawXhr, setUnauthorizedHandler } from '../resources/web/js/api.js';
+import { errorFromParts, putRawXhr, setUnauthorizedHandler, getJsonTimeout } from '../resources/web/js/api.js';
 import { describeError } from '../resources/web/js/errors.js';
 
 test('errorFromParts builds the ApiError the fetch path builds', () => {
@@ -80,3 +80,36 @@ test('putRawXhr: abort rejects with aborted; a server error keeps its code; a 40
   assert.equal(called, 1);
   setUnauthorizedHandler(null);
 }));
+
+// --- state poll timeout --------------------------------------------------------------------------------------------
+
+function fakeFetch(handler) {
+  const before = globalThis.fetch;
+  globalThis.fetch = handler;
+  return () => { globalThis.fetch = before; };
+}
+
+test('getJsonTimeout aborts a request that never settles and reports it as a failed (offline) request', async () => {
+  let signalSeen = null;
+  const restore = fakeFetch((url, options) => new Promise((resolve, reject) => {
+    signalSeen = options.signal;
+    options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+  }));
+  try {
+    const started = Date.now();
+    await assert.rejects(getJsonTimeout('/api/state', 30), (e) => e.code === 'offline');
+    assert.ok(Date.now() - started < 2000);
+    assert.equal(signalSeen.aborted, true);
+  } finally {
+    restore();
+  }
+});
+
+test('getJsonTimeout returns the answer and leaves no timer behind', async () => {
+  const restore = fakeFetch(async () => new Response(JSON.stringify({ ok: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  try {
+    assert.deepEqual(await getJsonTimeout('/api/state', 60000), { ok: 1 });   // a leaked 60 s timer would keep the test process alive
+  } finally {
+    restore();
+  }
+});

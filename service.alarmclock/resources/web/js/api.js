@@ -73,6 +73,17 @@ export function getJson(path) {
   return request('GET', path);
 }
 
+/** GET that gives up after `timeoutMs` (fetch has no timeout of its own): the request is aborted and fails like a lost connection. */
+export async function getJsonTimeout(path, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await request('GET', path, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** JSON request with a body: sendJson('PUT', '/api/aod', obj). `options.keepalive` lets it finish while the page unloads; `options.signal` is an AbortSignal. */
 export function sendJson(method, path, body, options = {}) {
   return request(method, path, { body: JSON.stringify(body === undefined ? {} : body), headers: { 'Content-Type': 'application/json' }, keepalive: Boolean(options.keepalive), signal: options.signal });

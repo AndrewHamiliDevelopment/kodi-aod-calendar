@@ -16,3 +16,13 @@ export function chooseFocus(newIds, want, oldIds) {
   }
   return { add: true };
 }
+
+/**
+ * Whether the rebuilt list may take focus: only when focus is nowhere (body, nothing, the old control that was just
+ * detached) or still inside the list. If the user has moved to something else meanwhile (a tab button), leave it alone.
+ */
+export function shouldRestoreFocus(activeElement, container, documentBody) {
+  if (!activeElement || activeElement === documentBody) return true;
+  if (activeElement.nodeName === 'HTML' || activeElement.isConnected === false) return true;
+  return Boolean(container) && container.contains(activeElement);
+}

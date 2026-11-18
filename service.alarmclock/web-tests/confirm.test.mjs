@@ -52,3 +52,19 @@ test('closing the dialog another way (Escape) answers false', async () => {
   dialog.close();
   assert.equal(await p, false);
 });
+
+test('a showModal that throws answers false, cleans up and releases the guard', async () => {
+  const { els, listeners, dialog } = fakeEls();
+  let fail = true;
+  const original = dialog.showModal;
+  dialog.showModal = function () { if (fail) throw new Error('InvalidStateError'); original.call(this); };
+  const confirm = createConfirm(() => els);
+  assert.equal(await confirm({ title: 'x' }), false);
+  assert.deepEqual(Object.keys(listeners.yes), []);
+  assert.deepEqual(Object.keys(listeners.no), []);
+  assert.deepEqual(Object.keys(listeners.dialog), []);
+  fail = false;
+  const p = confirm({ title: 'again' });                 // usable again
+  listeners.yes.click();
+  assert.equal(await p, true);
+});

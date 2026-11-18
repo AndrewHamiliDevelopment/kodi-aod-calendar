@@ -6,7 +6,7 @@ import { h, clear } from './dom.js';
 import { getJson, sendJson } from './api.js';
 import { describeError, isUnauthorized } from './errors.js';
 import { describeWhen, nextFireLabel, switchName } from './alarm_form.js';
-import { chooseFocus } from './focus_model.js';
+import { chooseFocus, shouldRestoreFocus } from './focus_model.js';
 import { MAX_ALARMS } from './limits.js';
 import { createEditor } from './alarm_editor.js';
 import { createTestButton } from './test_button.js';
@@ -78,6 +78,7 @@ function createAlarms(container, ctx) {
   }
 
   function restoreFocus(want, oldIds) {
+    if (!shouldRestoreFocus(document.activeElement, container, document.body)) return;   // the user moved on while we refreshed
     const target = chooseFocus(alarms.map((a) => a.id), want, oldIds);
     if (!target) return;
     let el = null;
