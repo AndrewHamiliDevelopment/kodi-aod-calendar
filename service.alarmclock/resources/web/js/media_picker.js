@@ -21,7 +21,8 @@ import { prepareImage } from './images.js';
 import { createAsciiEditor } from './ascii_editor.js';
 import { newAsciiDraft } from './ascii.js';
 import { chooseFocus } from './focus_model.js';
-import { pickerSections, uploadName, referencesMedia, deleteMessage, quotaLine, quotaProblem } from './media_model.js';
+import { pickerSections, uploadName, referencesMedia, deleteMessage, quotaLine, quotaProblem, withEntry, sameList } from './media_model.js';
+import { createUploader } from './media_upload.js';
 import { formatBytes } from './upload.js';
 
 const ACCEPT = 'image/png,image/jpeg,image/webp';
@@ -30,7 +31,7 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
   const dialog = h('dialog', { class: 'dialog picker', 'aria-labelledby': 'picker-title' });
   const deleting = new Set();
   const asciiDraft = newAsciiDraft();
-  const up = { preparing: false, running: null, cancelled: false, progress: 0, error: '' };
+  const up = { attempt: null, progress: 0, error: '' };       // attempt: the upload attempt the page is showing (see media_upload.js)
   let editor = null;
   let closed = false;
   let finishing = false;
@@ -50,14 +51,32 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
     return putRawXhr(`/api/media/${encodeURIComponent(filename)}`, blob, blob.type, { timeoutMs: UPLOAD_TIMEOUT_MS, onProgress });
   }
 
+  // true when the list was refreshed; on a failure the cached list stays and up.error says why
   async function reload() {
     try {
       const list = await getJson('/api/media');
-      if (closed) return;
+      if (closed) return false;
       setList(Array.isArray(list) ? list.filter((item) => item && typeof item.id === 'string') : []);
+      return true;
     } catch (err) {
       if (!isUnauthorized(err) && !closed) up.error = `Could not refresh the list. ${describeError(err)}`;
+      return false;
     }
+  }
+
+  // shown at once from the cached list; the fresh list replaces it (focus stays where it was) only when it differs
+  async function refreshOnOpen() {
+    const shown = getList();
+    const ok = await reload();
+    if (closed || editor) return;                           // never rebuild under the ASCII editor
+    if (!ok || !sameList(shown, getList())) rerender();
+  }
+
+  // an uploaded picture is chosen even if the refresh after it fails: its own answer goes into the local list first
+  async function chooseUploaded(entry) {
+    setList(withEntry(getList(), entry));
+    if (!(await reload()) && !closed) ctx.toast('The picture was uploaded, but the list could not be refreshed.', 'info');
+    choose(entry.id);
   }
 
   function choose(id) {
@@ -67,39 +86,44 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
     close();
   }
 
+  const uploader = createUploader({
+    prepare: (file) => prepareImage(file),
+    begin: (prepared, file, onProgress) => {
+      const handle = beginUpload(prepared.blob, uploadName(file.name, prepared.blob.type, { ascii: kind === 'ascii' }), onProgress);
+      Promise.resolve().then(() => { if (!closed && up.attempt) renderList(); });   // preparing -> uploading: show the progress bar
+      return handle;
+    },
+  });
+
   async function uploadPicked(file) {
-    if (!file || up.preparing || up.running) return;
+    if (!file || up.attempt) return;
     up.error = '';
-    up.preparing = true;
-    up.cancelled = false;
     up.progress = 0;
-    renderList();
-    let entry = null;
-    try {
-      const prepared = await prepareImage(file);
-      if (closed || up.cancelled) return;
-      const name = uploadName(file.name, prepared.blob.type, { ascii: kind === 'ascii' });
-      up.preparing = false;
-      up.running = beginUpload(prepared.blob, name, (loaded, total) => {
+    const attempt = uploader.start(file, {
+      onProgress: (loaded, total) => {
+        if (up.attempt !== attempt) return;
         up.progress = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
         updateProgress();
-      });
-      renderList();
-      entry = await up.running.promise;
-      if (prepared.resized) ctx.toast(`The picture was made smaller (${prepared.originalWidth} x ${prepared.originalHeight} to ${prepared.width} x ${prepared.height}).`, 'info');
+      },
+    });
+    up.attempt = attempt;
+    renderList();
+    let result = null;
+    try {
+      result = await attempt.promise;
     } catch (err) {
-      if (!closed && !isUnauthorized(err)) up.error = describeError(err);
-    } finally {
-      up.preparing = false;
-      up.running = null;
+      if (up.attempt === attempt && !closed && !isUnauthorized(err)) up.error = describeError(err);
     }
+    if (up.attempt !== attempt) return;                     // cancelled meanwhile: the page already moved on (maybe to a newer attempt)
+    up.attempt = null;
     if (closed) return;
-    if (entry && typeof entry.id === 'string') {
-      await reload();
-      choose(entry.id);
+    if (!result || !result.entry || typeof result.entry.id !== 'string') {
+      renderList();
       return;
     }
-    renderList();
+    const { prepared } = result;
+    if (prepared.resized) ctx.toast(`The picture was made smaller (${prepared.originalWidth} x ${prepared.originalHeight} to ${prepared.width} x ${prepared.height}).`, 'info');
+    await chooseUploaded(result.entry);
   }
 
   async function remove(item) {
@@ -120,6 +144,7 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
       if (!yes || closed) return;
       await sendJson('DELETE', `/api/media/${encodeURIComponent(item.id)}`);
       deleted = true;
+      if (item.id === currentId) currentId = '';            // the None marker moves here, no "was deleted" notice
       onDeleted(item.id);
       ctx.toast('Picture deleted.', 'ok');
     } catch (err) {
@@ -151,21 +176,25 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
       h('button', { type: 'button', class: 'picker-use', 'data-media-id': item.id, 'data-control': 'use', 'aria-current': item.selected ? 'true' : null, onClick: () => choose(item.id) },
         thumb(item.id),
         h('span', { class: 'picker-text' }, h('span', { class: 'picker-name' }, item.name || 'Unnamed image'), h('span', { class: 'hint' }, `${detail}${item.selected ? ', chosen now' : ''}`))),
-      h('button', { type: 'button', class: 'btn btn-small btn-danger', 'aria-label': `Delete ${item.name || 'this picture'}`, disabled: deleting.has(item.id), onClick: () => remove(item) }, 'Delete'));
+      h('button', { type: 'button', class: 'btn btn-small btn-danger', 'data-control': 'delete', 'data-media-id': item.id, 'aria-label': `Delete ${item.name || 'this picture'}`, disabled: deleting.has(item.id), onClick: () => remove(item) }, 'Delete'));
   }
 
   function uploadBox() {
-    const busy = up.preparing || Boolean(up.running);
+    const phase = up.attempt ? up.attempt.phase : null;
+    const busy = phase === 'preparing' || phase === 'uploading';
     const input = h('input', { type: 'file', id: 'picker-file', accept: ACCEPT, disabled: busy,
       onChange: (event) => { const file = event.target.files && event.target.files[0]; event.target.value = ''; uploadPicked(file); } });
     const box = h('div', { class: 'picker-upload' },
       h('div', { class: 'field' }, h('label', { for: 'picker-file' }, 'Add a picture from this device'), input,
         h('p', { class: 'hint' }, `PNG, JPG or WebP. Big pictures are made smaller here first (at most 1920 x 1080), up to ${megabytes(IMAGE_LIMITS.maxBytes)} each.`)));
-    if (up.preparing) box.append(h('p', { class: 'hint', role: 'status' }, 'Preparing the picture...'), h('button', { type: 'button', class: 'btn', onClick: () => { up.cancelled = true; up.preparing = false; renderList(); } }, 'Cancel'));
-    if (up.running) {
+    if (phase === 'preparing') {
+      box.append(h('p', { class: 'hint', role: 'status' }, 'Preparing the picture...'),
+        h('button', { type: 'button', class: 'btn', onClick: () => { const attempt = up.attempt; up.attempt = null; attempt.cancel(); renderList(); } }, 'Cancel'));   // free for a new pick at once
+    }
+    if (phase === 'uploading') {
       updateProgress();
       box.append(h('div', { class: 'progress-row' }, progressEl, progressText),
-        h('button', { type: 'button', class: 'btn', onClick: () => up.running && up.running.abort() }, 'Cancel upload'));
+        h('button', { type: 'button', class: 'btn', onClick: () => up.attempt && up.attempt.cancel() }, 'Cancel upload'));
     }
     if (up.error) box.append(h('p', { class: 'field-error', role: 'alert' }, up.error));
     return box;
@@ -192,6 +221,20 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
     restoreFocus();
   }
 
+  // a redraw that keeps keyboard focus on the same control (by id or media id) when it still exists
+  function rerender() {
+    const active = dialog.contains(document.activeElement) ? document.activeElement : null;
+    const want = active ? { id: active.dataset.mediaId || '', control: active.dataset.control || '', elId: active.id, none: active.classList.contains('picker-none') } : null;
+    renderList();
+    if (!want) return;
+    let selector = null;
+    if (want.elId) selector = `#${CSS.escape(want.elId)}`;
+    else if (want.none) selector = '.picker-none';
+    else if (want.id) selector = `[data-control="${want.control}"][data-media-id="${CSS.escape(want.id)}"]`;
+    const el = selector && dialog.querySelector(selector);
+    if (el) el.focus();
+  }
+
   function restoreFocus() {
     if (!focusAfter) return;
     const { want, before } = focusAfter;
@@ -208,7 +251,7 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
     editor = createAsciiEditor({
       draft: asciiDraft,
       beginUpload,
-      onSaved: (entry) => reload().then(() => choose(entry.id)),
+      onSaved: (entry) => chooseUploaded(entry),
       onBack: () => { renderList(); const create = dialog.querySelector('#picker-create'); if (create) create.focus(); },
     });
     clear(dialog).append(editor.el);
@@ -225,7 +268,7 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
   function cleanup() {
     if (closed) return;
     closed = true;
-    if (up.running) up.running.abort();
+    if (up.attempt) up.attempt.cancel();
     if (editor) editor.destroy();
     editor = null;
     dialog.remove();
@@ -256,5 +299,6 @@ export function openMediaPicker({ ctx, kind, currentId, getList, setList, getTem
   dialog.showModal();
   const current = dialog.querySelector('.picker-use[aria-current="true"]') || dialog.querySelector('.picker-use');
   if (current) current.focus();
+  refreshOnOpen();
   return { close };
 }

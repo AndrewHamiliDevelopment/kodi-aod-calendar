@@ -43,7 +43,7 @@ export const isMediaParam = (templateName, paramKey) => Object.prototype.hasOwnP
 
 /**
  * What the picker lists: two sections (the wanted kind first), each item marked when it is the current choice; `missing`
- * is the current id when it names a picture that no longer exists; `noneSelected` when nothing is chosen.
+ * is the current id when it names a picture that no longer exists; `noneSelected` when nothing is chosen (or it is gone).
  */
 export function pickerSections(list, kind, currentId) {
   const { ascii, photos } = splitMedia(list);
@@ -55,7 +55,7 @@ export function pickerSections(list, kind, currentId) {
   return {
     sections: kind === 'ascii' ? [art, pics] : [pics, art],
     missing: current && !known ? current : null,
-    noneSelected: current === '',
+    noneSelected: current === '' || !known,              // a chosen picture that is gone counts as None (and a notice says so)
   };
 }
 
@@ -152,4 +152,16 @@ export function quotaProblem(list, size) {
   const left = IMAGE_LIMITS.totalBytes - usedBytes(list);
   if (size <= left) return '';
   return `There is not enough picture storage left for that (${formatBytes(size)} needed, ${formatBytes(Math.max(0, left))} free). Delete a picture you no longer use and try again.`;
+}
+
+/** The list with `entry` (a PUT /api/media answer) added, or replaced when its id is already there. Never mutates `list`. */
+export function withEntry(list, entry) {
+  const rest = (Array.isArray(list) ? list : []).filter((item) => usable(item) && item.id !== (entry && entry.id));
+  return usable(entry) ? [...rest, { id: entry.id, name: entry.name, size: entry.size, type: entry.type }] : rest;
+}
+
+/** Whether two media lists show the same pictures (id, name, size, in order): then a redraw would change nothing. */
+export function sameList(a, b) {
+  const key = (list) => JSON.stringify((Array.isArray(list) ? list : []).filter(usable).map((item) => [item.id, item.name, item.size]));
+  return key(a) === key(b);
 }

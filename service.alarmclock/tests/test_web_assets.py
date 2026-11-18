@@ -260,7 +260,7 @@ def test_the_templates_fixture_equals_the_servers_describe_output():
 
 def test_the_custom_panel_modules_are_small_and_display_js_only_hooks_in():
     for name in ("custom.js", "custom_form.js", "custom_model.js", "ascii.js", "ascii_editor.js", "images.js", "media_model.js",
-                 "media_picker.js"):
+                 "media_picker.js", "media_upload.js"):
         lines = (WEB / "js" / name).read_text(encoding="utf-8").count("\n")
         assert lines <= 400, "%s has %d lines" % (name, lines)
     display = (WEB / "js" / "display.js").read_text(encoding="utf-8")
@@ -308,7 +308,7 @@ def test_server_serves_the_ui_with_types_and_csp(served):
     assert b"import" in body
     for rel in ("preview.js", "display.js", "api.js", "status.js", "tabs.js", "alarms.js", "alarm_form.js", "alarm_editor.js",
                 "sounds.js", "playback_options.js", "limits.js", "upload.js", "custom.js", "custom_form.js", "custom_model.js",
-                "ascii.js", "ascii_editor.js", "images.js", "media_model.js", "media_picker.js"):
+                "ascii.js", "ascii_editor.js", "images.js", "media_model.js", "media_picker.js", "media_upload.js"):
         status, headers, _ = fetch(served, "/js/" + rel)
         assert status == 200 and headers["Content-Type"].startswith("text/javascript"), rel
 

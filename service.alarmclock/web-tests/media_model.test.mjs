@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isAsciiName, splitMedia, mediaKindForParam, pickerSections, slugForArt, asciiUploadName, uploadName, referencesMedia,
-  clearMediaRefs, deleteMessage, choiceLabel, usedBytes, quotaLine, quotaProblem, SLUG_MAX,
+  clearMediaRefs, deleteMessage, choiceLabel, usedBytes, quotaLine, quotaProblem, withEntry, sameList, SLUG_MAX,
 } from '../resources/web/js/media_model.js';
 import { ASCII_PREFIX } from '../resources/web/js/limits.js';
 import { readFileSync } from 'node:fs';
@@ -70,7 +70,8 @@ test('pickerSections: both lists are shown, the wanted kind first, the current o
 
   const gone = pickerSections(LIST, 'image', 'deadbeef');
   assert.equal(gone.missing, 'deadbeef');
-  assert.equal(gone.noneSelected, false);
+  assert.equal(gone.noneSelected, true);                     // the notice says it was deleted; None is marked
+  assert.equal(gone.sections.every((s) => s.items.every((i) => !i.selected)), true);
 
   const empty = pickerSections([], 'ascii', '');
   assert.deepEqual(empty.sections.map((s) => [s.id, s.items.length]), [['ascii', 0], ['photos', 0]]);
@@ -184,4 +185,40 @@ test('quotaProblem says when a new picture would not fit the 50 MB store', () =>
   assert.equal(quotaProblem([{ size: 45 * MB }], 5 * MB), '');
   assert.match(quotaProblem([{ size: 46 * MB }], 5 * MB), /not enough picture storage/);
   assert.match(quotaProblem([{ size: 60 * MB }], 1), /0 B free/);
+});
+
+test('a picture deleted while the picker is open: the list the reload gives shows the notice and marks None', () => {
+  const before = pickerSections(LIST, 'image', 'p1');
+  assert.equal(before.missing, null);
+  assert.equal(before.noneSelected, false);
+  const afterReload = LIST.filter((item) => item.id !== 'p1');
+  const after = pickerSections(afterReload, 'image', 'p1');
+  assert.equal(after.missing, 'p1');
+  assert.equal(after.noneSelected, true);
+  // once the picker itself deleted the current item it forgets the id: no notice, None marked
+  const forgotten = pickerSections(afterReload, 'image', '');
+  assert.equal(forgotten.missing, null);
+  assert.equal(forgotten.noneSelected, true);
+});
+
+test('withEntry adds the answer of an upload to the list without mutating it, and replaces a repeated id', () => {
+  const frozen = Object.freeze([...LIST]);
+  const added = withEntry(frozen, { id: 'n1', name: 'New', size: 9, type: 'image/png', extra: 'dropped' });
+  assert.equal(added.length, LIST.length + 1);
+  assert.deepEqual(added[added.length - 1], { id: 'n1', name: 'New', size: 9, type: 'image/png' });
+  assert.equal(frozen.length, LIST.length);
+  assert.equal(withEntry(added, { id: 'n1', name: 'Again', size: 1, type: 'image/png' }).filter((i) => i.id === 'n1').length, 1);
+  assert.deepEqual(withEntry(null, { id: 'a', name: 'A' }).map((i) => i.id), ['a']);
+  assert.equal(withEntry(LIST, null).length, LIST.length);
+  assert.equal(withEntry(LIST, { name: 'no id' }).length, LIST.length);
+  assert.equal(choiceLabel(added, 'n1').state, 'known');
+});
+
+test('sameList compares ids, names, sizes and order', () => {
+  assert.equal(sameList(LIST, [...LIST]), true);
+  assert.equal(sameList(LIST, LIST.slice(1)), false);
+  assert.equal(sameList(LIST, [...LIST].reverse()), false);
+  assert.equal(sameList(LIST, LIST.map((i) => ({ ...i, name: i.name + 'x' }))), false);
+  assert.equal(sameList(LIST, LIST.map((i) => ({ ...i, type: 'other' }))), true);
+  assert.equal(sameList(null, []), true);
 });

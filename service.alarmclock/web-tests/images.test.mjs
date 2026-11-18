@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  fitWithin, sniffImage, downscaleImage, prepareImage, extensionForType, ImageError, TARGET_MAX,
+  fitWithin, sniffImage, downscaleImage, prepareImage, extensionForType, ImageError, TARGET_MAX, probeImageSize, MAX_SOURCE_PIXELS,
 } from '../resources/web/js/images.js';
 import { IMAGE_LIMITS, IMAGE_TARGET } from '../resources/web/js/limits.js';
 
@@ -242,4 +242,168 @@ test('a result is always inside the server limits', async () => {
 test('an image with zero size is refused', async () => {
   const { env } = fakeEnv({ width: 0, height: 0 });
   await assert.rejects(prepareImage(fakeFile('x.png', PNG_HEAD), env), (err) => err.code === 'decode_failed');
+});
+
+// --- probing the header without decoding -------------------------------------------------------------------------
+
+const pngWith = (w, h, ...more) => bytes(PNG_SIG, pngChunk('IHDR', [...u32be(w), ...u32be(h), 8, 2, 0, 0, 0]), ...more, pngChunk('IDAT', [1]));
+const u16be = (n) => [(n >> 8) & 255, n & 255];
+const u16le = (n) => [n & 255, (n >> 8) & 255];
+function jpegWith(w, h, { orientation = null, big = false, exifBroken = false, order = 'II' } = {}) {
+  const le = order === 'II';
+  const u16 = le ? u16le : u16be;
+  const u32 = le ? u32le : u32be;
+  const tag = [...order].map((c) => c.charCodeAt(0));
+  const parts = [[0xff, 0xd8]];
+  if (orientation !== null || exifBroken) {
+    const tiff = exifBroken ? [...tag, ...u16(42), ...u32(8), ...u16(5)] : [...tag, ...u16(42), ...u32(8), ...u16(1), ...u16(0x0112), ...u16(3), ...u32(1), ...u16(orientation), 0, 0, ...u32(0)];
+    const body = bytes('Exif', [0, 0], tiff);
+    parts.push([0xff, 0xe1], u16be(body.length + 2), [...body]);
+  }
+  parts.push([0xff, 0xe0], u16be(16), 'JFIF\0', [1, 1, 0, 0, 1, 0, 1, 0, 0].slice(0, 9));
+  const sof = [8, ...u16be(h), ...u16be(w), 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];
+  parts.push([0xff, big ? 0xc2 : 0xc0], u16be(sof.length + 2), sof);
+  return bytes(...parts.map((p) => (typeof p === 'string' ? p : p)));
+}
+
+test('probeImageSize reads the stored size of a PNG, JPEG and WebP without decoding', () => {
+  assert.deepEqual(probeImageSize(pngWith(16000, 9000)), { w: 16000, h: 9000, orientation: 1 });
+  assert.deepEqual(probeImageSize(jpegWith(4000, 3000)), { w: 4000, h: 3000, orientation: 1 });
+  assert.deepEqual(probeImageSize(jpegWith(4000, 3000, { big: true })), { w: 4000, h: 3000, orientation: 1 });
+  const lossy = bytes('RIFF', u32le(30), 'WEBP', 'VP8 ', u32le(10), [0, 0, 0], [0x9d, 0x01, 0x2a], u16le(640), u16le(480), new Array(12).fill(0));
+  assert.deepEqual(probeImageSize(lossy), { w: 640, h: 480, orientation: 1 });
+  const bits = (800 - 1) | ((600 - 1) << 14);
+  const lossless = bytes('RIFF', u32le(30), 'WEBP', 'VP8L', u32le(10), [0x2f], u32le(bits >>> 0), new Array(12).fill(0));
+  assert.deepEqual(probeImageSize(lossless), { w: 800, h: 600, orientation: 1 });
+  const u24 = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255];
+  const vp8x = (flags) => bytes('RIFF', u32le(40), 'WEBP', 'VP8X', u32le(10), [flags, 0, 0, 0], u24(2000 - 1), u24(1000 - 1), 'VP8L', u32le(6), new Array(8).fill(0));
+  assert.deepEqual(probeImageSize(vp8x(0)), { w: 2000, h: 1000, orientation: 1 });
+  assert.equal(probeImageSize(vp8x(0x08)).orientation, null);                       // an EXIF chunk: orientation unknown here
+});
+
+test('probeImageSize reads the EXIF orientation of a JPEG (both byte orders)', () => {
+  for (const order of ['II', 'MM']) {
+    for (const o of [1, 3, 6, 8]) assert.equal(probeImageSize(jpegWith(600, 400, { orientation: o, order })).orientation, o, `${order} ${o}`);
+  }
+  assert.equal(probeImageSize(jpegWith(600, 400, { orientation: 9 })).orientation, null);
+  assert.equal(probeImageSize(jpegWith(600, 400, { exifBroken: true })).orientation, null);
+  assert.deepEqual(probeImageSize(jpegWith(600, 400, { orientation: 6 })), { w: 600, h: 400, orientation: 6 });
+  const exifPng = pngWith(100, 100, pngChunk('eXIf', [0x4d, 0x4d, 0, 42]));
+  assert.equal(probeImageSize(exifPng).orientation, null);
+});
+
+test('probeImageSize gives null for unusable headers', () => {
+  for (const data of [new Uint8Array(0), bytes('plain text, not an image'), pngWith(0, 10), pngWith(10, 0), bytes(PNG_SIG), bytes(PNG_SIG, pngChunk('IDAT', [1])),
+    bytes([0xff, 0xd8, 0xff, 0xe0, 0, 2]), bytes([0xff, 0xd8, 0xff, 0xda, 0, 4, 0, 0]), jpegWith(600, 400).slice(0, 12), bytes('RIFF', u32le(4), 'WEBP'),
+    bytes('GIF89a', [1, 0, 1, 0, 0, 0, 0]), null]) {
+    assert.equal(probeImageSize(data), null);
+  }
+});
+
+// --- decoding at the target size -----------------------------------------------------------------------------------
+
+// like fakeEnv above, but createImageBitmap honours resizeWidth/resizeHeight like a browser (the bitmap is the upright size)
+function resizingEnv({ width, height, orientation = 1, resizeUnsupported = false } = {}) {
+  const log = { options: [], canvases: [], draws: [] };
+  const upright = orientation >= 5 ? { width: height, height: width } : { width, height };
+  const env = {
+    async createImageBitmap(file, options) {
+      log.options.push(options);
+      if (options && 'resizeWidth' in options && resizeUnsupported) throw new TypeError('resize not supported');
+      if (options && 'resizeWidth' in options) return { width: options.resizeWidth, height: options.resizeHeight, close() {} };
+      return { ...upright, close() {} };
+    },
+    createCanvas(w, h) {
+      const ctx = { drawImage: (...a) => log.draws.push(a), fillRect() {}, fillStyle: '', imageSmoothingQuality: '' };
+      const canvas = { width: w, height: h, getContext: () => ctx, toBlob: (cb, type) => cb({ type, size: 1000 }) };
+      log.canvases.push(canvas);
+      return canvas;
+    },
+  };
+  return { env, log };
+}
+
+test('a big picture is decoded at the target size: the resize options are passed, never a full decode', async () => {
+  const { env, log } = resizingEnv({ width: 16000, height: 9000 });
+  const result = await prepareImage(fakeFile('huge.png', pngWith(16000, 9000)), env);
+  assert.deepEqual(log.options, [{ imageOrientation: 'from-image', resizeWidth: 1920, resizeHeight: 1080, resizeQuality: 'high' }]);
+  assert.deepEqual([result.width, result.height, result.originalWidth, result.originalHeight, result.resized], [1920, 1080, 16000, 9000, true]);
+  assert.deepEqual([log.canvases[0].width, log.canvases[0].height], [1920, 1080]);
+});
+
+test('the target keeps the aspect ratio of a portrait or odd shape', async () => {
+  const { env, log } = resizingEnv({ width: 3000, height: 9000 });
+  await prepareImage(fakeFile('tall.png', pngWith(3000, 9000)), env);
+  assert.deepEqual([log.options[0].resizeWidth, log.options[0].resizeHeight], [360, 1080]);
+});
+
+test('a picture already inside the target is decoded without resize options', async () => {
+  const { env, log } = resizingEnv({ width: 640, height: 480 });
+  const result = await prepareImage(fakeFile('small.png', pngWith(640, 480)), env);
+  assert.deepEqual(log.options, [{ imageOrientation: 'from-image' }]);
+  assert.equal(result.resized, false);
+  const exact = resizingEnv({ width: 1920, height: 1080 });
+  await prepareImage(fakeFile('exact.png', pngWith(1920, 1080)), exact.env);
+  assert.deepEqual(exact.log.options, [{ imageOrientation: 'from-image' }]);
+});
+
+test('a rotated JPEG (EXIF 5-8) has its stored width and height swapped before the target is worked out', async () => {
+  // stored 6000 x 4000 landscape, rotated: it displays 4000 x 6000, so the target is 720 x 1080 (not 1620 x 1080)
+  const rotated = resizingEnv({ width: 6000, height: 4000, orientation: 6 });
+  const result = await prepareImage(fakeFile('phone.jpg', jpegWith(6000, 4000, { orientation: 6 })), rotated.env);
+  assert.deepEqual([rotated.log.options[0].resizeWidth, rotated.log.options[0].resizeHeight], [720, 1080]);
+  assert.deepEqual([result.originalWidth, result.originalHeight, result.width, result.height], [4000, 6000, 720, 1080]);
+  const upright = resizingEnv({ width: 6000, height: 4000, orientation: 1 });
+  await prepareImage(fakeFile('cam.jpg', jpegWith(6000, 4000, { orientation: 1 })), upright.env);
+  assert.deepEqual([upright.log.options[0].resizeWidth, upright.log.options[0].resizeHeight], [1620, 1080]);
+  for (const o of [5, 6, 7, 8]) {
+    const e = resizingEnv({ width: 3000, height: 2000, orientation: o });
+    await prepareImage(fakeFile('x.jpg', jpegWith(3000, 2000, { orientation: o })), e.env);
+    assert.deepEqual([e.log.options[0].resizeWidth, e.log.options[0].resizeHeight], [720, 1080], `orientation ${o}`);
+  }
+  for (const o of [2, 3, 4]) {
+    const e = resizingEnv({ width: 3000, height: 2000, orientation: o });
+    await prepareImage(fakeFile('x.jpg', jpegWith(3000, 2000, { orientation: o })), e.env);
+    assert.deepEqual([e.log.options[0].resizeWidth, e.log.options[0].resizeHeight], [1620, 1080], `orientation ${o}`);
+  }
+});
+
+test('an unknown EXIF orientation is never resized by guesswork: it decodes in the oriented path', async () => {
+  const { env, log } = resizingEnv({ width: 4000, height: 3000 });
+  await prepareImage(fakeFile('odd.jpg', jpegWith(4000, 3000, { exifBroken: true })), env);
+  assert.deepEqual(log.options, [{ imageOrientation: 'from-image' }]);
+});
+
+test('without resize support a picture is decoded in full, up to the pixel cap', async () => {
+  const { env, log } = resizingEnv({ width: 8000, height: 6000, resizeUnsupported: true });     // 48 MP
+  const result = await prepareImage(fakeFile('big.png', pngWith(8000, 6000)), env);
+  assert.equal(log.options.length, 2);
+  assert.deepEqual(log.options[1], { imageOrientation: 'from-image' });
+  assert.deepEqual([result.width, result.height, result.originalWidth, result.originalHeight, result.resized], [1440, 1080, 8000, 6000, true]);
+});
+
+test('a source above the pixel cap is refused instead of decoded when it cannot be resized while decoding', async () => {
+  assert.equal(MAX_SOURCE_PIXELS, 64000000);
+  const { env, log } = resizingEnv({ width: 16000, height: 16000, resizeUnsupported: true });   // 256 MP
+  await assert.rejects(prepareImage(fakeFile('flat.png', pngWith(16000, 16000)), env),
+    (err) => err instanceof ImageError && err.code === 'source_too_big' && /16000 x 16000/.test(err.message) && /64 million/.test(err.message));
+  assert.equal(log.options.length, 1);                                  // only the resize attempt was made
+  // an unknown orientation on a huge picture cannot take the resize path either, so it is refused too
+  const odd = resizingEnv({ width: 9000, height: 9000 });
+  await assert.rejects(prepareImage(fakeFile('odd.jpg', jpegWith(9000, 9000, { exifBroken: true })), odd.env), (err) => err.code === 'source_too_big');
+  assert.equal(odd.log.options.length, 0);
+});
+
+test('a header that cannot be probed falls back to the plain decode path', async () => {
+  const { env, log } = fakeEnv({ width: 3000, height: 2000 });
+  const corrupt = bytes([0xff, 0xd8, 0xff, 0xe0, 0, 2]);                // JPEG magic, no frame header
+  const result = await prepareImage(fakeFile('corrupt.jpg', corrupt), env);
+  assert.deepEqual(log.bitmaps, [{ imageOrientation: 'from-image' }]);
+  assert.deepEqual([result.width, result.height], [1620, 1080]);
+});
+
+test('exactly at the pixel cap is still decodable in full', async () => {
+  const { env } = resizingEnv({ width: 8000, height: 8000, resizeUnsupported: true });            // 64 MP exactly
+  const result = await prepareImage(fakeFile('cap.png', pngWith(8000, 8000)), env);
+  assert.equal(result.width, 1080);
 });
