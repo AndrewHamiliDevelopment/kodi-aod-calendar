@@ -1,0 +1,327 @@
+[
+  {
+    "name": "clock",
+    "label": "Clock",
+    "params": [
+      {
+        "key": "position",
+        "type": "select",
+        "label": "Position",
+        "options": [
+          "tl",
+          "tc",
+          "tr",
+          "ml",
+          "mc",
+          "mr",
+          "bl",
+          "bc",
+          "br"
+        ],
+        "default": "mc"
+      },
+      {
+        "key": "size",
+        "type": "select",
+        "label": "Size",
+        "options": [
+          "s",
+          "m",
+          "l",
+          "xl"
+        ],
+        "default": "xl"
+      },
+      {
+        "key": "color",
+        "type": "color",
+        "label": "Color",
+        "default": "#FFFFFF"
+      },
+      {
+        "key": "style",
+        "type": "select",
+        "label": "Digit style",
+        "options": [
+          "thin",
+          "regular",
+          "bold"
+        ],
+        "default": "regular"
+      }
+    ]
+  },
+  {
+    "name": "clock_date",
+    "label": "Clock and date",
+    "params": [
+      {
+        "key": "position",
+        "type": "select",
+        "label": "Position",
+        "options": [
+          "tl",
+          "tc",
+          "tr",
+          "ml",
+          "mc",
+          "mr",
+          "bl",
+          "bc",
+          "br"
+        ],
+        "default": "mc"
+      },
+      {
+        "key": "layout",
+        "type": "select",
+        "label": "Layout",
+        "options": [
+          "stacked",
+          "inline"
+        ],
+        "default": "stacked"
+      },
+      {
+        "key": "time_size",
+        "type": "select",
+        "label": "Clock size",
+        "options": [
+          "s",
+          "m",
+          "l",
+          "xl"
+        ],
+        "default": "l"
+      },
+      {
+        "key": "date_size",
+        "type": "select",
+        "label": "Date size",
+        "options": [
+          "s",
+          "m",
+          "l",
+          "xl"
+        ],
+        "default": "m"
+      },
+      {
+        "key": "color",
+        "type": "color",
+        "label": "Color",
+        "default": "#FFFFFF"
+      },
+      {
+        "key": "style",
+        "type": "select",
+        "label": "Digit style",
+        "options": [
+          "thin",
+          "regular",
+          "bold"
+        ],
+        "default": "regular"
+      }
+    ]
+  },
+  {
+    "name": "image_clock",
+    "label": "Image with clock",
+    "params": [
+      {
+        "key": "image",
+        "type": "media",
+        "label": "Image",
+        "default": ""
+      },
+      {
+        "key": "fit",
+        "type": "select",
+        "label": "Fit",
+        "options": [
+          "fit",
+          "fill"
+        ],
+        "default": "fill"
+      },
+      {
+        "key": "overlay",
+        "type": "number",
+        "label": "Darkening",
+        "min": 0,
+        "max": 1,
+        "step": 0.1,
+        "default": 0.4
+      },
+      {
+        "key": "clock_position",
+        "type": "select",
+        "label": "Clock position",
+        "options": [
+          "tl",
+          "tc",
+          "tr",
+          "ml",
+          "mc",
+          "mr",
+          "bl",
+          "bc",
+          "br"
+        ],
+        "default": "mc"
+      },
+      {
+        "key": "style",
+        "type": "select",
+        "label": "Digit style",
+        "options": [
+          "thin",
+          "regular",
+          "bold"
+        ],
+        "default": "regular"
+      }
+    ]
+  },
+  {
+    "name": "ascii_clock",
+    "label": "ASCII art with clock",
+    "params": [
+      {
+        "key": "art",
+        "type": "media",
+        "label": "ASCII art",
+        "default": ""
+      },
+      {
+        "key": "side",
+        "type": "select",
+        "label": "Art side",
+        "options": [
+          "left",
+          "right"
+        ],
+        "default": "left"
+      },
+      {
+        "key": "clock_position",
+        "type": "select",
+        "label": "Clock position",
+        "options": [
+          "tl",
+          "tc",
+          "tr",
+          "ml",
+          "mc",
+          "mr",
+          "bl",
+          "bc",
+          "br"
+        ],
+        "default": "mc"
+      },
+      {
+        "key": "style",
+        "type": "select",
+        "label": "Digit style",
+        "options": [
+          "thin",
+          "regular",
+          "bold"
+        ],
+        "default": "regular"
+      }
+    ]
+  },
+  {
+    "name": "split",
+    "label": "Split screen",
+    "params": [
+      {
+        "key": "media",
+        "type": "media",
+        "label": "Media",
+        "default": ""
+      },
+      {
+        "key": "kind",
+        "type": "select",
+        "label": "Media kind",
+        "options": [
+          "image",
+          "ascii"
+        ],
+        "default": "image"
+      },
+      {
+        "key": "side",
+        "type": "select",
+        "label": "Media side",
+        "options": [
+          "left",
+          "right"
+        ],
+        "default": "left"
+      },
+      {
+        "key": "style",
+        "type": "select",
+        "label": "Digit style",
+        "options": [
+          "thin",
+          "regular",
+          "bold"
+        ],
+        "default": "regular"
+      }
+    ]
+  },
+  {
+    "name": "corner",
+    "label": "Corner clock",
+    "params": [
+      {
+        "key": "image",
+        "type": "media",
+        "label": "Image",
+        "default": ""
+      },
+      {
+        "key": "clock_position",
+        "type": "select",
+        "label": "Corner",
+        "options": [
+          "tl",
+          "tr",
+          "bl",
+          "br"
+        ],
+        "default": "br"
+      },
+      {
+        "key": "clock_size",
+        "type": "select",
+        "label": "Clock size",
+        "options": [
+          "s",
+          "m",
+          "l",
+          "xl"
+        ],
+        "default": "m"
+      },
+      {
+        "key": "style",
+        "type": "select",
+        "label": "Digit style",
+        "options": [
+          "thin",
+          "regular",
+          "bold"
+        ],
+        "default": "regular"
+      }
+    ]
+  }
+]

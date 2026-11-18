@@ -11,9 +11,9 @@ import { getJson, sendJson } from './api.js';
 import { describeError, isUnauthorized } from './errors.js';
 import { createPreviewSync } from './preview_sync.js';
 import { createPreviewView } from './preview_view.js';
+import { createCustomPanel } from './custom.js';
 import {
-  MODES, FIELD_OPTIONS, cloneJson, isDirty, getPath, setPath, friendlyLabel, paramValue, setParam, switchTemplate,
-  normalizeHex, percent,
+  MODES, FIELD_OPTIONS, cloneJson, isDirty, getPath, setPath, normalizeHex, percent,
 } from './display_model.js';
 
 let current = null;
@@ -83,9 +83,8 @@ function createDisplay(container, ctx) {
   let mediaList = [];
   let destroyed = false;
   let saving = false;
-  let rendered = null;                      // the template the custom panel was last built for
+  let customView = null;
   const refreshers = [];
-  const paramRefreshers = [];
   const memory = { solid: '#000000', image: '' };
   const idOf = (path) => `f-${path.replace(/\./g, '-')}`;
 
@@ -301,86 +300,25 @@ function createDisplay(container, ctx) {
       selectField('calendar.time_format', 'Time format', FIELD_OPTIONS.time_format));
   }
 
-  // custom mode: template picker, parameters generated from GET /api/aod/templates, and a note for freeform
+  // custom mode: the whole panel lives in custom.js; this is only the hook (it reads the draft, edits go through commit)
   function customPanel() {
-    const body = h('div', { class: 'custom-body' });
-    const rebuild = () => {
-      clear(body);
-      paramRefreshers.length = 0;
-      const custom = draft.custom;
-      rendered = custom.template;
-      const options = [...templates.map((t) => [t.name, t.label]), ['freeform', 'Freeform layers']];
-      if (!options.some(([value]) => value === custom.template)) options.push([custom.template, friendlyLabel(custom.template)]);
-      const templateSelect = h('select', { id: 'f-custom-template', onChange: (event) => {
-        draft.custom = switchTemplate(draft.custom, event.target.value);
+    customView = createCustomPanel({
+      ctx,
+      getDraft: () => draft,
+      getTemplates: () => templates,
+      getMedia: () => mediaList,
+      setMedia: (list) => {
+        mediaList = list;
+        refreshAll();                            // the background image menu and the picker buttons use the same list
+      },
+      commit: (mutate) => {
+        if (saving) return;                      // the form is locked while a Save is in flight
+        mutate(draft);
         afterEdit();
-      } }, ...options.map(([value, text]) => h('option', { value }, text)));
-      paramRefreshers.push(() => { if (templateSelect.value !== draft.custom.template) templateSelect.value = draft.custom.template; });
-      body.append(field('f-custom-template', 'Layout', templateSelect));
-      if (custom.template === 'freeform') {
-        const count = Array.isArray(custom.layers) ? custom.layers.length : 0;
-        body.append(h('p', { class: 'hint' }, `This is a freeform layout with ${count} ${count === 1 ? 'layer' : 'layers'}. Editing freeform layers is not available on this page yet; the preview shows what the TV draws.`));
-      } else {
-        const info = templates.find((t) => t.name === custom.template);
-        for (const spec of info ? info.params : []) {
-          const control = paramField(spec);
-          if (control) body.append(control);
-        }
-      }
-      for (const refresh of paramRefreshers) refresh();
-    };
-    refreshers.push(() => {
-      if (rendered !== draft.custom.template) rebuild();
-      else for (const refresh of paramRefreshers) refresh();
+      },
     });
-    return modePanel('custom', 'Custom layout', body);
-  }
-
-  function paramField(spec) {
-    const id = `f-custom-param-${spec.key}`;
-    const read = () => paramValue(draft.custom.params, spec);
-    const write = (value) => {
-      setParam(draft.custom, spec.key, value);
-      afterEdit();
-    };
-    if (spec.type === 'select') {
-      const select = h('select', { id, onChange: (event) => write(event.target.value) }, ...spec.options.map((value) => h('option', { value }, friendlyLabel(value))));
-      paramRefreshers.push(() => { if (select.value !== String(read())) select.value = String(read()); });
-      return field(id, spec.label, select);
-    }
-    if (spec.type === 'color') {
-      const readout = h('code', { class: 'color-readout' });
-      const input = h('input', { type: 'color', id, onInput: (event) => write(normalizeHex(event.target.value) || '#FFFFFF') });
-      paramRefreshers.push(() => {
-        const value = normalizeHex(read()) || '#FFFFFF';
-        if (input.value !== value.toLowerCase()) input.value = value.toLowerCase();
-        readout.textContent = value;
-      });
-      return field(id, spec.label, h('span', { class: 'color-wrap' }, input, readout));
-    }
-    if (spec.type === 'media') {
-      const select = h('select', { id, onChange: (event) => write(event.target.value) });
-      paramRefreshers.push(() => {
-        const value = String(read() ?? '');
-        const wanted = ['', ...mediaList.map((item) => item.id)];
-        if (!wanted.includes(value)) wanted.push(value);
-        if (select.options.length !== wanted.length || [...select.options].some((option, i) => option.value !== wanted[i])) {
-          clear(select);
-          for (const item of wanted) {
-            const known = mediaList.find((entry) => entry.id === item);
-            select.append(h('option', { value: item }, item === '' ? 'None' : known ? known.name : `Unknown image (${item})`));
-          }
-        }
-        if (select.value !== value) select.value = value;
-      });
-      return field(id, spec.label, select, mediaList.length === 0 ? 'No images uploaded yet.' : null);
-    }
-    if (spec.type === 'number') {
-      const range = rangeControl(id, read, write, { min: spec.min, max: spec.max, step: spec.step || 0.1, format: (v) => (spec.max <= 1 ? percent(v) : String(v)) });
-      paramRefreshers.push(range.update);
-      return field(id, spec.label, range.el);
-    }
-    return null;
+    refreshers.push(() => customView.refresh());
+    return modePanel('custom', 'Custom layout', customView.el);
   }
 
   // --- action bar ---------------------------------------------------------------------------------------------
@@ -403,7 +341,6 @@ function createDisplay(container, ctx) {
   function adopt(aod) {
     saved = cloneJson(aod);
     draft = cloneJson(aod);
-    rendered = null;
     refreshAll();
     view.setDraft(cloneJson(draft));
   }
@@ -502,6 +439,7 @@ function createDisplay(container, ctx) {
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
+      if (customView) customView.destroy();
       view.stop();
       sync.clear();
     },

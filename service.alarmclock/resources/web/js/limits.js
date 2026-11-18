@@ -42,9 +42,18 @@ export const SOUND_LIMITS = Object.freeze({
 
 export const IMAGE_LIMITS = Object.freeze({
   maxBytes: 5 * MB,                     // media.MAX_IMAGE_BYTES
-  maxSide: 4096,
-  maxPixels: 16 * 1000 * 1000,
+  totalBytes: 50 * MB,                  // media.MAX_TOTAL_MEDIA_BYTES
+  minBytes: 64,                         // media.MIN_IMAGE_BYTES
+  maxSide: 4096,                        // media.MAX_IMAGE_SIDE
+  maxPixels: 16 * 1000 * 1000,          // media.MAX_IMAGE_PIXELS
 });
+
+// A client choice, not a server limit (must stay inside IMAGE_LIMITS): photos are shrunk to the TV's size before upload.
+export const IMAGE_TARGET = Object.freeze({ w: 1920, h: 1080 });
+
+// ASCII art is uploaded as `ascii-<slug>.png`; the server keeps the stem as the display name, which is how the
+// picker tells art from photos (the server does not tag media). tests/test_web_assets.py checks the round trip.
+export const ASCII_PREFIX = 'ascii-';
 
 export const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 export const TEST_RETRY_DEFAULT_S = 5;   // api.TEST_INTERVAL

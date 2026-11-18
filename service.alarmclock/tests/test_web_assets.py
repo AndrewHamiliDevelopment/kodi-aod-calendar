@@ -146,7 +146,7 @@ def test_only_the_object_url_holder_creates_blob_urls():
 def _js_limits():
     script = ("import * as l from './resources/web/js/limits.js';"
               "console.log(JSON.stringify({BOUNDS: l.BOUNDS, DEFAULT_ALARM: l.DEFAULT_ALARM, SOUND_LIMITS: l.SOUND_LIMITS,"
-              "IMAGE_LIMITS: l.IMAGE_LIMITS, LABEL_MAX: l.LABEL_MAX, NAME_MAX: l.NAME_MAX, MAX_ALARMS: l.MAX_ALARMS,"
+              "IMAGE_LIMITS: l.IMAGE_LIMITS, IMAGE_TARGET: l.IMAGE_TARGET, ASCII_PREFIX: l.ASCII_PREFIX, LABEL_MAX: l.LABEL_MAX, NAME_MAX: l.NAME_MAX, MAX_ALARMS: l.MAX_ALARMS,"
               "TEST: l.TEST_RETRY_DEFAULT_S}));")
     result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ADDON), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
@@ -185,7 +185,15 @@ def test_js_numeric_limits_equal_the_servers():
     assert set(sound["acceptedTypes"]) == set(api_uploads.SOUND_CONTENT_TYPES)
     for ext, ctype in sound["typeByExtension"].items():
         assert api_uploads.TYPE_BY_EXT[ext] == ctype
-    assert js["IMAGE_LIMITS"] == {"maxBytes": media.MAX_IMAGE_BYTES, "maxSide": media.MAX_IMAGE_SIDE, "maxPixels": media.MAX_IMAGE_PIXELS}
+    assert js["IMAGE_LIMITS"] == {"maxBytes": media.MAX_IMAGE_BYTES, "totalBytes": media.MAX_TOTAL_MEDIA_BYTES,
+                                  "minBytes": media.MIN_IMAGE_BYTES, "maxSide": media.MAX_IMAGE_SIDE,
+                                  "maxPixels": media.MAX_IMAGE_PIXELS}
+    # the browser shrinks photos to the TV's size: that must be acceptable to the server, and never an upscale of 4K sources
+    target = js["IMAGE_TARGET"]
+    assert target == {"w": 1920, "h": 1080}
+    assert target["w"] <= media.MAX_IMAGE_SIDE and target["h"] <= media.MAX_IMAGE_SIDE
+    assert target["w"] * target["h"] <= media.MAX_IMAGE_PIXELS
+    assert js["ASCII_PREFIX"] == "ascii-"
 
 
 def _form_samples():
@@ -230,6 +238,35 @@ def test_the_label_limit_is_the_servers():
         config.validate({"alarms": [config.new_alarm(label="x" * 101)]})
 
 
+# ---------------------------------------------------------------- fixtures and the Custom panel
+
+TEMPLATES_FIXTURE = ADDON / "web-tests" / "fixtures" / "templates.json"
+
+
+def write_templates_fixture():
+    """Regenerate the describe() fixture the Node tests use:  REGENERATE_FIXTURES=1 pytest tests/test_web_assets.py -k templates"""
+    from resources.lib.aod import templates
+    TEMPLATES_FIXTURE.write_text(json.dumps(templates.describe(), indent=2) + "\n", encoding="utf-8")
+
+
+def test_the_templates_fixture_equals_the_servers_describe_output():
+    import os
+    from resources.lib.aod import templates
+    if os.environ.get("REGENERATE_FIXTURES"):
+        write_templates_fixture()
+    recorded = json.loads(TEMPLATES_FIXTURE.read_text(encoding="utf-8"))
+    assert recorded == templates.describe(), "web-tests/fixtures/templates.json is stale: run with REGENERATE_FIXTURES=1"
+
+
+def test_the_custom_panel_modules_are_small_and_display_js_only_hooks_in():
+    for name in ("custom.js", "custom_form.js", "custom_model.js", "ascii.js", "ascii_editor.js", "images.js", "media_model.js",
+                 "media_picker.js"):
+        lines = (WEB / "js" / name).read_text(encoding="utf-8").count("\n")
+        assert lines <= 400, "%s has %d lines" % (name, lines)
+    display = (WEB / "js" / "display.js").read_text(encoding="utf-8")
+    assert "createCustomPanel" in display and "paramField" not in display
+
+
 # ---------------------------------------------------------------- served by the real server
 
 @pytest.fixture
@@ -270,7 +307,8 @@ def test_server_serves_the_ui_with_types_and_csp(served):
     assert status == 200 and headers["Content-Type"].startswith("text/javascript")
     assert b"import" in body
     for rel in ("preview.js", "display.js", "api.js", "status.js", "tabs.js", "alarms.js", "alarm_form.js", "alarm_editor.js",
-                "sounds.js", "playback_options.js", "limits.js", "upload.js"):
+                "sounds.js", "playback_options.js", "limits.js", "upload.js", "custom.js", "custom_form.js", "custom_model.js",
+                "ascii.js", "ascii_editor.js", "images.js", "media_model.js", "media_picker.js"):
         status, headers, _ = fetch(served, "/js/" + rel)
         assert status == 200 and headers["Content-Type"].startswith("text/javascript"), rel
 
