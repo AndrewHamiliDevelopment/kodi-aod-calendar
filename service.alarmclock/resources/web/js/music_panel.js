@@ -3,11 +3,11 @@
 // createMusicPanel({onChange}) -> {el, load(), dirty(), destroy()}. GET/PUT /api/music; the PUT body holds exactly the three
 // keys. It has its own draft, dirty state and error text, and it never touches the display draft or the TV preview of
 // the display (those live in display.js). `onChange(options|null)` reports the draft to the preview, which draws the
-// sample band from it (null: nothing to show). A 503 `unavailable` hides the controls; a 422 or 500 keeps the draft.
+// sample band from it (null: nothing to show). A 503 `unavailable` on load hides the controls; any failed save (422, 500, 503) keeps the draft and the controls.
 import { h, clear } from './dom.js';
 import { getJson, sendJson } from './api.js';
 import { isUnauthorized } from './errors.js';
-import { OPTIONS, MUSIC_KEYS, fromServer, isDirty, toBody, isUnavailable, describeMusicError } from './music_model.js';
+import { OPTIONS, MUSIC_KEYS, fromServer, isDirty, toBody, isUnavailable, describeMusicError, saveFailureText, focusAfterSave } from './music_model.js';
 
 const SUB_KEYS = ['music_show_now_playing', 'music_show_cover_art'];
 const SUB_NOTE = 'These two options only apply while the clock is shown during music. Turn on “Show the clock while music is playing” to change them. Your choices are kept.';
@@ -43,10 +43,10 @@ export function createMusicPanel({ onChange = () => {} } = {}) {
   // --- the ready view -----------------------------------------------------------------------------------------
 
   const lock = h('fieldset', { class: 'lock' });
-  const formErrorEl = h('p', { class: 'notice notice-error', role: 'alert', hidden: true });
+  const formErrorEl = h('p', { class: 'notice notice-error', role: 'alert', tabindex: '-1', hidden: true });
   const partialEl = h('p', { class: 'hint', hidden: true }, 'Some values could not be read and show their defaults.');
   const subNote = h('p', { class: 'hint music-sub-note', id: 'music-sub-note' }, SUB_NOTE);
-  const stateText = h('span', { class: 'bar-state', role: 'status' });
+  const stateText = h('span', { class: 'bar-state', role: 'status', tabindex: '-1' });
   const discardBtn = h('button', { type: 'button', class: 'btn', onClick: () => discard() }, 'Discard');
   const saveBtn = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save');
   const actions = h('div', { class: 'music-actions' }, stateText, h('span', { class: 'bar-buttons' }, discardBtn, saveBtn));
@@ -112,6 +112,8 @@ export function createMusicPanel({ onChange = () => {} } = {}) {
 
   async function save() {
     if (!dirty() || saving) return;
+    const fromSave = document.activeElement === saveBtn;   // a keyboard user pressed Save: focus must not fall to <body>
+    let ok = false;
     saving = true;
     lock.disabled = true;
     formError = '';
@@ -124,16 +126,19 @@ export function createMusicPanel({ onChange = () => {} } = {}) {
       const answer = fromServer(response);
       adopt(answer.partial ? sent : response);
       savedNote = true;
+      ok = true;
     } catch (err) {
       if (destroyed || isUnauthorized(err)) return;
-      if (isUnavailable(err)) showUnavailable(err);
-      else formError = `Not saved. ${describeMusicError(err)}`;   // the draft stays as it is
+      formError = saveFailureText(err);          // any failure, a 503 too: the draft and the controls stay as they are
     } finally {
       saving = false;
       lock.disabled = false;
       if (!destroyed) {
         refresh();
         report();
+        const where = focusAfterSave(fromSave, ok);
+        if (where === 'status') stateText.focus();
+        else if (where === 'error') formErrorEl.focus();
       }
     }
   }

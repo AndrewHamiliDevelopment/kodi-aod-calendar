@@ -54,6 +54,17 @@ export function describeMusicError(err) {
   return describeError(err);
 }
 
+/** The error line of a failed save. Every failure (also a 503) keeps the draft and the controls on screen. */
+export function saveFailureText(err) {
+  return `Not saved. ${describeMusicError(err)}`;
+}
+
+/** Where focus goes when a save ends: 'status' / 'error' for a user who pressed Save, else null (leave focus alone). */
+export function focusAfterSave(wasOnSave, ok) {
+  if (!wasOnSave) return null;
+  return ok ? 'status' : 'error';
+}
+
 /** The text of the unsaved-changes dialog of the Display tab for the display draft and the music draft. */
 export function leaveMessage(displayDirty, musicDirty) {
   const what = displayDirty && musicDirty ? 'display and music playback' : musicDirty ? 'music playback' : 'display';

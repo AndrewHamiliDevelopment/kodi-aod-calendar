@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MUSIC_KEYS, MUSIC_DEFAULTS, OPTIONS, fromServer, isDirty, toBody, isUnavailable, describeMusicError, leaveMessage,
+  MUSIC_KEYS, MUSIC_DEFAULTS, OPTIONS, fromServer, isDirty, toBody, isUnavailable, describeMusicError, leaveMessage, saveFailureText, focusAfterSave,
 } from '../resources/web/js/music_model.js';
 import { ApiError, ERROR_TEXT } from '../resources/web/js/errors.js';
 
@@ -79,4 +79,17 @@ test('leaveMessage names what is unsaved', () => {
   assert.match(both, /display/i);
   assert.match(both, /music/i);
   assert.match(both, /Leave without saving/);
+});
+
+test('a failed save explains itself, also for a 503 (the draft is kept, nothing is hidden)', () => {
+  assert.equal(saveFailureText(new ApiError(503, 'unavailable', 'x')), 'Not saved. Music options are not available on this device');
+  assert.match(saveFailureText(new ApiError(422, 'invalid', 'music_show_cover_art: must be true or false')), /^Not saved\. Not accepted: music_show_cover_art/);
+  assert.match(saveFailureText(new ApiError(500, 'internal', 'boom')), /^Not saved\. .*internal error \(500\)/);
+});
+
+test('focus after a save follows the keyboard user and leaves everyone else alone', () => {
+  assert.equal(focusAfterSave(true, true), 'status');
+  assert.equal(focusAfterSave(true, false), 'error');
+  assert.equal(focusAfterSave(false, true), null);
+  assert.equal(focusAfterSave(false, false), null);
 });

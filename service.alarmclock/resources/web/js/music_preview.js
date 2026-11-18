@@ -16,6 +16,8 @@ export const BAND = Object.freeze({
 
 export const TEXT_CHARS = 24;          // longest text line the device hands to Kodi
 export const SEPARATOR = ' - ';        // between artist and album on the second line
+// Shown under the preview box (never over it) while the sample band is drawn: the browser cannot know what is playing.
+export const SAMPLE_CAPTION = 'The music band in the preview is a sample: the TV shows the real track.';
 export const SAMPLE = Object.freeze({ title: 'Song title', artist: 'Artist', album: 'Album' });
 
 const COVER_COLOR = '#5A6573';

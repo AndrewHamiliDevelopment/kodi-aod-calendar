@@ -323,7 +323,18 @@ def test_the_music_modules_exist_are_small_and_display_js_only_hooks_in():
 def test_the_music_section_needs_no_change_to_index_html():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     assert "music" not in html.lower()          # it is built by js/music_panel.js inside the Display tab
-    assert "music-band" in (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    assert "music-band" in css and "music-tag" not in css
+
+
+def test_the_sample_is_marked_outside_the_preview_box():
+    """No overlay element may sit on the preview (it hides clock digits in custom layouts and is not on the device):
+    the box holds exactly stage, band, dim, and a caption under the box says the band is a sample."""
+    sample = (WEB / "js" / "music_sample.js").read_text(encoding="utf-8")
+    assert "music-tag" not in sample and "music sample" not in sample
+    view = (WEB / "js" / "preview_view.js").read_text(encoding="utf-8")
+    assert "stage, band.el, dim)" in view
+    assert "SAMPLE_CAPTION" in view and "music-caption" in view
 
 
 # ---------------------------------------------------------------- served by the real server

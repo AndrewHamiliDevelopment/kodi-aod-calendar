@@ -5,6 +5,7 @@
 // Background and dim are drawn like on the device: the background fills the stage, the black dim overlay goes on top.
 import { h, applyStyle } from './dom.js';
 import { createMusicSample } from './music_sample.js';
+import { SAMPLE_CAPTION } from './music_preview.js';
 import {
   scaleFor, controlToCss, cssUrl, mediaUrl, normColor, localNaiveIso, nowParts, analogControls, calendarControls,
 } from './preview.js';
@@ -20,7 +21,8 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   const dim = h('div', { class: 'preview-dim' });
   const band = createMusicSample();          // the sample music band: above the clock, below the dim overlay
   const box = h('div', { class: 'preview-box', role: 'img', 'aria-label': 'Preview of the display' }, stage, band.el, dim);
-  const el = h('div', { class: 'preview-wrap' }, box);
+  const caption = h('p', { class: 'hint music-caption', hidden: true }, SAMPLE_CAPTION);   // under the box, never over it
+  const el = h('div', { class: 'preview-wrap' }, box, caption);
 
   let draft = null;
   let controls = [];
@@ -138,6 +140,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
     /** The draft music options of the Music section (or null): shows or hides the sample band; no request is made. */
     setMusic(options) {
       band.set(options, scaleFor(box.clientWidth));
+      caption.hidden = band.el.hidden;
       box.setAttribute('aria-label', band.el.hidden ? 'Preview of the display' : 'Preview of the display, with a sample of the music band');
     },
     /** A new draft (a private copy): redraws at once, and refetches the planned controls for digital and custom. */

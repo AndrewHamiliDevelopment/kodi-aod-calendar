@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BAND, SAMPLE, TEXT_CHARS, clip, planBand, bandControls, bandCss } from '../resources/web/js/music_preview.js';
+import { BAND, SAMPLE, TEXT_CHARS, clip, planBand, bandControls, bandCss, SAMPLE_CAPTION } from '../resources/web/js/music_preview.js';
 import { STAGE, scaleFor } from '../resources/web/js/preview.js';
 
 const opts = (aod, now, cover) => ({ aod_during_music: aod, music_show_now_playing: now, music_show_cover_art: cover });
@@ -150,4 +150,8 @@ test('bandCss at scale 0 or junk gives zero sizes and never throws', () => {
     for (const item of items) assert.equal(item.css.width, '0px');
   }
   assert.deepEqual(bandCss({ visible: false, cover: false, lines: [], left: 96 }, 0.2), []);
+});
+
+test('the sample is marked by a caption outside the preview box, not by an overlay', () => {
+  assert.equal(SAMPLE_CAPTION, 'The music band in the preview is a sample: the TV shows the real track.');
 });
