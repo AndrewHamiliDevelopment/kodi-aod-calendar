@@ -232,6 +232,86 @@ def test_dismiss_when_not_ringing_returns_false():
     assert r.engine.snooze() is False
 
 
+def test_dismiss_while_snoozed_cancels_the_alarm_without_any_player_call():
+    r = Rig()
+    r.ring(at=(6, 30, 10))
+    assert r.engine.snooze() and r.state == "snoozed"
+    r.k.start_playing(OTHER)                      # the user started something else during the snooze
+    r.k.volume = 33
+    calls_before = len(r.k.calls)
+    assert r.engine.dismiss() is True
+    assert r.state == "idle"
+    assert r.k.calls[calls_before:] == []         # nothing was stopped, restored or resumed
+    assert r.k.now_playing["file"] == OTHER["file"] and r.k.volume == 33
+    assert r.ui.events[-1] == ("show_idle",)      # which clears the snooze property
+    status = r.engine.status()
+    assert status["alarm_id"] is None and status["snoozes_used"] == 0           # the counters are reset
+    assert status["next_fire"] == r.engine.next_alarm()[1].isoformat()          # the next alarm, not the old snooze time
+    assert r.done == []                                                         # a recurring alarm stays enabled
+    r.tick_at(6, 39, 10)                          # the cancelled snooze never comes back
+    assert r.state == "idle" and r.engine.dismiss() is False
+
+
+def test_dismiss_while_snoozed_makes_no_stop_restore_or_take_over_call_on_the_playback():
+    pb = mock_playback()
+    r = Rig(playback=pb)
+    r.ring()
+    r.engine.snooze()
+    stops, restores, takes = pb.stop_alarm_sound.call_count, pb.restore.call_count, pb.take_over.call_count
+    assert r.engine.dismiss()
+    assert (pb.stop_alarm_sound.call_count, pb.restore.call_count, pb.take_over.call_count) == (stops, restores, takes)
+    assert [c for c in pb.method_calls if c[0] not in ("snapshot", "take_over", "stop_alarm_sound", "restore", "tick")] == []
+
+
+def test_dismiss_while_snoozed_disables_a_scheduled_one_shot_like_a_dismissed_ring():
+    r = Rig()
+    ring_one_shot(r)
+    r.engine.snooze()
+    assert r.done == []
+    assert r.engine.dismiss()
+    assert r.done == ["a1"] and r.state == "idle"
+    assert r.ui.events[-1] == ("show_idle",)
+
+
+def test_dismiss_while_snoozed_does_not_disable_a_test_rings_one_shot():
+    r = Rig()
+    r.cfg["alarms"] = [make_alarm(one_shot_date="2026-11-16")]
+    assert r.engine.fire_test("a1")
+    r.engine.snooze()
+    assert r.engine.dismiss()
+    assert r.done == [] and r.state == "idle"
+
+
+def test_dismiss_twice_and_snooze_after_a_snoozed_dismiss_are_refused():
+    r = Rig()
+    r.ring()
+    r.engine.snooze()
+    assert r.engine.snooze() is False and r.state == "snoozed"      # a snooze while snoozed is still a no-op
+    assert r.engine.dismiss() is True
+    assert r.engine.dismiss() is False and r.engine.snooze() is False
+    assert r.state == "idle"
+
+
+def test_a_snoozed_dismiss_after_a_re_ring_cycle_and_a_ringing_dismiss_still_work():
+    r = Rig()
+    r.ring()
+    r.snooze_and_refire()
+    assert r.engine.snooze() and r.engine.status()["snoozes_used"] == 2
+    assert r.engine.dismiss() and r.state == "idle" and r.engine.status()["snoozes_used"] == 0
+    r.cfg["alarms"].append(make_alarm(id="a2", time="06:50"))
+    r.tick_at(6, 50, 0)
+    assert r.state == "ringing" and r.engine.status()["alarm_id"] == "a2"
+    assert r.engine.dismiss() and r.state == "idle"
+
+
+def test_a_failing_ui_does_not_block_a_snoozed_dismiss():
+    r = Rig()
+    r.ring()
+    r.engine.snooze()
+    r.ui.fail = {"show_idle"}
+    assert r.engine.dismiss() is True and r.state == "idle"
+
+
 def test_dismiss_respects_resume_after_alarm_flag():
     r = Rig(resume_after_alarm=False)
     r.ring()

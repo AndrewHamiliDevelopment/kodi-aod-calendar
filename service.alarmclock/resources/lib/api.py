@@ -305,8 +305,9 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
         return _ok()
 
     def dismiss(req: Request) -> Response:
+        # ends a ringing alarm and cancels a snoozed one; 409 only when nothing is active
         if not engine.dismiss():
-            raise HttpError(409, "not_ringing", "No alarm is ringing")
+            raise HttpError(409, "not_ringing", "No alarm is ringing or snoozed")
         return _ok()
 
     # aod ------------------------------------------------------------------------------------------------

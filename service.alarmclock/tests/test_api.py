@@ -421,12 +421,26 @@ def test_snooze_and_dismiss_act_through_the_engine(rig):
     assert rig.post("/api/alarm/snooze").json() == {"ok": True}
     status = rig.engine.status()
     assert status["state"] == "snoozed" and status["snoozes_used"] == 1
-    assert rig.post("/api/alarm/dismiss").status == 409  # snoozed is not ringing
+    assert rig.post("/api/alarm/snooze").status == 409           # a snooze while snoozed is refused as before
     rig.now = T(2026, 11, 16, 6, 10)
     rig.engine.tick()
     assert rig.engine.status()["state"] == "ringing"
     assert rig.post("/api/alarm/dismiss").json() == {"ok": True}
     assert rig.engine.status()["state"] == "idle"
+
+
+def test_dismiss_cancels_a_snoozed_alarm_with_no_player_calls(rig):
+    assert rig.post("/api/alarms/a1/test").status == 202
+    assert rig.post("/api/alarm/snooze").status == 200
+    assert rig.engine.status()["state"] == "snoozed"
+    calls_before = len(rig.kodi.calls)
+    r = rig.post("/api/alarm/dismiss")
+    assert r.status == 200 and r.json() == {"ok": True}
+    assert rig.engine.status()["state"] == "idle" and rig.engine.status()["snoozes_used"] == 0
+    assert rig.kodi.calls[calls_before:] == []                   # playback was already restored when it snoozed
+    again = rig.post("/api/alarm/dismiss")
+    assert again.status == 409 and again.code() == "not_ringing"
+    assert rig.post("/api/alarm/snooze").status == 409
 
 
 def test_deleting_a_ringing_alarm_is_cancelled_by_the_engine(rig):

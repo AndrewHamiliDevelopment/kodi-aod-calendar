@@ -54,6 +54,14 @@ def test_handle_dismiss_command_dismisses(ringing_engine):
     assert engine.status()["state"] == "idle"
 
 
+def test_handle_dismiss_command_also_cancels_a_snoozed_alarm(ringing_engine):
+    engine = ringing_engine
+    service.handle_notification(engine, SENDER, "Other.command", '{"cmd": "snooze"}')
+    assert engine.status()["state"] == "snoozed"
+    service.handle_notification(engine, SENDER, "Other.command", '{"cmd": "dismiss"}')
+    assert engine.status()["state"] == "idle"
+
+
 def test_handle_ignores_foreign_sender(ringing_engine):
     engine = ringing_engine
     service.handle_notification(engine, "other.addon", "Other.command", '{"cmd": "dismiss"}')

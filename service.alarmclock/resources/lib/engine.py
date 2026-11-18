@@ -2,7 +2,8 @@
 
 The engine decides when an alarm rings, snoozes, auto-stops or is cancelled, and drives the
 playback module and a UiPort accordingly. It never touches Kodi directly and one RLock guards
-every public method, because snooze and dismiss arrive from other threads.
+every public method, because snooze and dismiss arrive from other threads. `dismiss()` ends a ringing alarm and
+also cancels a snoozed one (no player call: playback was restored when it snoozed); `snooze()` needs a ringing alarm.
 """
 from __future__ import annotations
 
@@ -128,8 +129,10 @@ class AlarmEngine:
             return True
 
     def dismiss(self) -> bool:
+        """End the active alarm: a ringing one is stopped and the player restored; a snoozed one is cancelled (its sound
+        was stopped and the volume restored when it snoozed, so no player call is made). False only when idle."""
         with self._lock:
-            if self._state != RINGING:
+            if self._state == IDLE:
                 return False
             cfg = self._get_config()
             self._end_ring(cfg, _find(cfg, self._alarm_id))
