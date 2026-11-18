@@ -5,6 +5,7 @@ import io
 import os
 import re
 import threading
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -60,11 +61,14 @@ class FakeAddonFactory:
         self.made = 0
         self.fail_make = False
         self.fail_read = False
+        self.delay = 0.0               # seconds a made Addon takes, to let threads overlap
 
     def __call__(self):
         if self.fail_make:
             raise RuntimeError("no addon")
         self.made += 1
+        if self.delay:
+            time.sleep(self.delay)
         outer = self
 
         class A:
@@ -100,12 +104,15 @@ def test_cec_wake_sits_with_the_alarm_screen_settings_and_old_ids_are_not_renumb
 
 # --- CEC wake ---------------------------------------------------------------------------------------------------------
 
-def test_cec_wake_only_when_enabled(builtins):
+def test_cec_wake_only_when_enabled(builtins, lines):
     KodiUi(cec_enabled=lambda: False).wake_screen()
     assert builtins == ["WakeUp"]
+    assert [m for _, m in lines if "CEC" in m] == []        # nothing logged when it is off
     del builtins[:]
     KodiUi(cec_enabled=lambda: True).wake_screen()
     assert builtins == ["WakeUp", "CECActivateSource"]      # WakeUp first, then the TV is asked to switch input
+    assert [(level, m) for level, m in lines if "CEC" in m] == [
+        (xbmc.LOGINFO, "[service.alarmclock] CEC: activate source requested")]     # exactly one INFO line, no debug needed
 
 
 def test_cec_setting_is_read_at_wake_time_from_a_fresh_addon(monkeypatch, builtins):
@@ -272,25 +279,32 @@ def test_debug_never_raises_even_if_xbmc_log_does(monkeypatch, debug_setting):
 
 
 def test_debug_is_safe_from_many_threads(lines, debug_setting):
-    factory, _ = debug_setting
+    """Workers push the clock past the refresh interval while they log, so refreshes really overlap."""
+    factory, clock = debug_setting
     factory.values["debug_logging"] = True
+    factory.delay = 0.001                                           # a refresh takes a moment: other threads log meanwhile
     log.debug("warm up")                                            # the first read happens before the threads race
     del lines[:]
     errors = []
+    workers, per_worker, bump_every = 4, 200, 50
 
     def worker():
         try:
-            for i in range(200):
+            for i in range(per_worker):
+                if i % bump_every == 0:
+                    clock.now += log.DEBUG_CACHE_SECONDS + 1        # the cache expires: someone refreshes
                 log.debug("t %d", i)
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
-    threads = [threading.Thread(target=worker) for _ in range(4)]
+    threads = [threading.Thread(target=worker) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert errors == [] and len(lines) == 800 and factory.made == 1
+    bumps = workers * (per_worker // bump_every)
+    assert errors == [] and len(lines) == workers * per_worker      # the value stays on through every refresh
+    assert 2 <= factory.made <= 1 + bumps * workers                 # refreshed, but bounded by expiries times threads
 
 
 def test_the_default_reader_asks_a_fresh_addon_for_the_setting(monkeypatch):

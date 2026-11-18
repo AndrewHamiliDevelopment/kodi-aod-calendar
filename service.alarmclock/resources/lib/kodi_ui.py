@@ -86,7 +86,7 @@ class KodiUi(_Guarded):
         self._call("wake screen", lambda: xbmc.executebuiltin("WakeUp"))
         wanted: List[bool] = []
         if self._call("read CEC wake setting", lambda: wanted.append(bool(self._cec_enabled()))) and wanted[0]:
-            log.debug("CEC wake enabled: activating the source")
+            log.info("CEC: activate source requested")      # INFO, so the option's effect shows without debug logging
             self._call("CEC activate source", lambda: xbmc.executebuiltin("CECActivateSource"))
 
     def notify(self, message: str) -> None:
