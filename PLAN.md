@@ -1116,6 +1116,21 @@ test('fitWithin never upscales and keeps aspect', () => { assert.deepEqual(fitWi
 
 ---
 
+## Task 24b: AOD during music playback ("visualisation" mode) (added 2026-11-18 at the user's request, before hardening)
+
+Kodi's own music visualisations (`xbmc.player.musicviz`) are native C/C++ add-ons and cannot be written in Python, so this is NOT a Kodi visualisation add-on. Instead the AOD can be shown while audio-only playback runs. This deliberately relaxes SPEC rule 4 ("auto-opens only when nothing is playing; auto-opened windows close when playback starts") behind an opt-in setting that defaults to OFF, so the default behaviour is unchanged.
+- Setting `aod_during_music` (bool, default false) in settings.xml + strings.po; read fresh each tick like `auto_open_idle_minutes`.
+- Behaviour when on: while the player is playing AUDIO ONLY (never video, never when an alarm is not involved in any other way), the idle auto-opener may open the AOD and an auto-opened AOD does NOT close when audio playback starts; it still closes (yields) when VIDEO starts. Read-only player access through `PlaybackReader` only; the AOD never changes the playing item or volume (rules 2-4 stay). Optional `now playing` text (artist, title) shown as an extra info line from `PlaybackReader` (read-only `Player.GetItem`), as a new layer type or a field on the common settings; cover art is out of scope.
+- No audio-reactive graphics: Python add-ons cannot read the audio samples.
+- Tests: pure policy tests (audio vs video vs none, setting on/off, manual vs auto-opened), the choke-point test stays green.
+- Device check: music playing + idle -> AOD opens and stays; start a video -> AOD closes; alarm during music still works exactly as before.
+
+## Task 24c: Kodi screensaver entry (spike first) (moved here from after Task 26)
+
+Spike on the device whether one add-on can be `xbmc.service` + `xbmc.ui.screensaver` (Kodi 21.3), then a thin screensaver that opens the same AOD window, selectable in Settings > Interface > Screensaver, with the idle-open setting `auto_open_idle_minutes` kept as the alternative. If the spike fails, document and drop it.
+
+---
+
 ## Task 25: Hardening (Phase 6; mostly on-device)
 
 **Files:**
