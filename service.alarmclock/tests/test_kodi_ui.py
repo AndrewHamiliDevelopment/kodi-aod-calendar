@@ -203,6 +203,83 @@ def test_preview_none_clears_and_notifies(rec):
     assert rec.names() == ["publish_preview", "notify_config_changed"]
 
 
+class PortClock:
+    def __init__(self):
+        self.value = 1000.0
+
+    def __call__(self):
+        return self.value
+
+
+def test_an_identical_preview_refresh_republishes_without_notifying(rec):
+    clock = PortClock()
+    port = KodiAodPort(now=clock)
+    cfg = {"mode": "analog", "analog": {"face": "classic"}}
+    port.preview(cfg)
+    assert rec.names() == ["publish_preview", "notify_config_changed"]
+    del rec.calls[:]
+    clock.value += 30                                           # the web editor's refresh
+    port.preview({"analog": {"face": "classic"}, "mode": "analog"})    # same content, other key order
+    assert rec.names() == ["publish_preview"]                  # the expiry stamp is renewed, the window is not told
+    assert rec.preview == {"analog": {"face": "classic"}, "mode": "analog"}
+    clock.value += 30
+    port.preview(cfg)
+    assert rec.names() == ["publish_preview", "publish_preview"]
+
+
+def test_a_changed_or_cleared_preview_still_notifies(rec):
+    clock = PortClock()
+    port = KodiAodPort(now=clock)
+    port.preview({"mode": "analog"})
+    del rec.calls[:]
+    port.preview({"mode": "digital"})
+    assert rec.names() == ["publish_preview", "notify_config_changed"]
+    del rec.calls[:]
+    port.preview(None)
+    assert rec.names() == ["publish_preview", "notify_config_changed"]
+    del rec.calls[:]
+    port.preview({"mode": "digital"})                           # after a clear, even the old payload notifies again
+    assert rec.names() == ["publish_preview", "notify_config_changed"]
+
+
+def test_a_refresh_after_the_preview_could_have_lapsed_notifies_again(rec):
+    clock = PortClock()
+    port = KodiAodPort(now=clock)
+    port.preview({"mode": "analog"})
+    del rec.calls[:]
+    clock.value += ipc.PREVIEW_TTL_SECONDS - 1
+    port.preview({"mode": "analog"})
+    assert rec.names() == ["publish_preview"]
+    del rec.calls[:]
+    clock.value += ipc.PREVIEW_TTL_SECONDS + 1                  # a gap longer than the lifetime: the window dropped it
+    port.preview({"mode": "analog"})
+    assert rec.names() == ["publish_preview", "notify_config_changed"]
+
+
+def test_a_failed_publish_or_announce_is_retried_with_a_notification(rec, monkeypatch):
+    monkeypatch.setattr(kodi_ui.log, "error", lambda *a: None)
+    port = KodiAodPort(now=PortClock())
+    rec.fail = {"notify_config_changed"}
+    port.preview({"mode": "analog"})
+    rec.fail = set()
+    del rec.calls[:]
+    port.preview({"mode": "analog"})                            # the window was never told: this one must tell it
+    assert rec.names() == ["publish_preview", "notify_config_changed"]
+    rec.fail = {"publish_preview"}
+    port.preview({"mode": "analog"})
+    rec.fail = set()
+    del rec.calls[:]
+    port.preview({"mode": "analog"})
+    assert rec.names() == ["publish_preview", "notify_config_changed"]
+
+
+def test_preview_refresh_on_the_real_clock_default_is_safe(rec):
+    port = KodiAodPort()
+    port.preview({"mode": "analog"})
+    port.preview({"mode": "analog"})
+    assert rec.names() == ["publish_preview", "notify_config_changed", "publish_preview"]
+
+
 def test_aod_port_never_raises(rec, monkeypatch):
     monkeypatch.setattr(kodi_ui.log, "error", lambda *a: None)
     rec.fail = {"is_aod_open", "open_aod", "send_command", "publish_preview", "notify_config_changed"}

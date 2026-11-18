@@ -135,7 +135,8 @@ def test_analog_id_constants():
 
 def test_solid_pngs():
     for name, rgb in (("white.png", (255, 255, 255)), ("black.png", (0, 0, 0))):
-        im = Image.open(MEDIA / name).convert("RGBA")
+        with Image.open(MEDIA / name) as raw:
+            im = raw.convert("RGBA")
         assert im.size == (4, 4)
         assert im.tobytes() == bytes(rgb + (255,)) * 16
 
@@ -147,7 +148,8 @@ def test_analog_date_label_is_clear_of_every_dial_mark():
     left -= int(dial.find("left").text)                      # into the dial image's own coordinates
     top -= int(dial.find("top").text)
     for face in ("classic", "minimal", "bold"):
-        alpha = Image.open(MEDIA / "analog" / face / "dial.png").convert("RGBA").getchannel("A")
+        with Image.open(MEDIA / "analog" / face / "dial.png") as raw:
+            alpha = raw.convert("RGBA").getchannel("A")
         assert alpha.crop((left, top, left + width, top + height)).getbbox() is None, face
 
 
@@ -391,7 +393,8 @@ def test_band_does_not_overlap_the_opaque_pixels_of_the_analog_dial_for_the_ship
     assert {"classic", "minimal", "bold"} <= set(faces)
     dial = rect(by_id(9101))                                  # the dial image is drawn at (420, 0), 1080x1080, keep
     for face in faces:
-        alpha = Image.open(MEDIA / "analog" / face / "dial.png").convert("RGBA").getchannel("A")
+        with Image.open(MEDIA / "analog" / face / "dial.png") as raw:
+            alpha = raw.convert("RGBA").getchannel("A")
         scale = dial[2] / alpha.size[0]
         for left, top, width, height in band_rects():
             x0, y0 = (left - dial[0]) / scale, (top - dial[1]) / scale

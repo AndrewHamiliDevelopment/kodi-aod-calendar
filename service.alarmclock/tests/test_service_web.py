@@ -876,7 +876,8 @@ def test_kodi_settings_getters_never_raise_when_the_addon_fails(monkeypatch):
 
 def test_index_page_is_self_contained_html5():
     """No inline script, no external resources (the full CSP scan is in test_web_assets.py)."""
-    text = open(os.path.join(service.WEB_ROOT, "index.html"), encoding="utf-8").read()
+    with open(os.path.join(service.WEB_ROOT, "index.html"), encoding="utf-8") as fh:
+        text = fh.read()
     assert text.lstrip().lower().startswith("<!doctype html>")
     assert "http://" not in text and "https://" not in text
     assert "<script>" not in text.lower()

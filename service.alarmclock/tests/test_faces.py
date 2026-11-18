@@ -21,7 +21,8 @@ def path(face, layer):
 
 
 def load(face, layer):
-    return Image.open(path(face, layer)).convert("RGBA")
+    with Image.open(path(face, layer)) as img:
+        return img.convert("RGBA")
 
 
 def alpha_rows(img):
@@ -52,8 +53,8 @@ def parametrize_layers():
 def test_every_layer_is_rgba_1080_square(face, layer):
     p = path(face, layer)
     assert p.is_file()
-    img = Image.open(p)
-    assert img.mode == "RGBA" and img.size == (SIZE, SIZE)
+    with Image.open(p) as img:
+        assert img.mode == "RGBA" and img.size == (SIZE, SIZE)
 
 
 @parametrize_layers()
@@ -136,12 +137,13 @@ def test_generate_writes_fifteen_files_of_the_right_size(tmp_path):
     files = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.png"))
     assert files == sorted("%s/%s.png" % (f, l) for f in FACES for l in LAYERS)
     for f in tmp_path.rglob("*.png"):
-        assert Image.open(f).size == (SIZE, SIZE)
+        with Image.open(f) as img:
+            assert img.size == (SIZE, SIZE)
 
 
 def test_generated_files_match_the_committed_ones(tmp_path):
     _tool().generate(tmp_path)
     for face in FACES:
         for layer in LAYERS:
-            assert Image.open(tmp_path / face / (layer + ".png")).convert("RGBA").tobytes() == \
-                load(face, layer).tobytes()
+            with Image.open(tmp_path / face / (layer + ".png")) as generated:
+                assert generated.convert("RGBA").tobytes() == load(face, layer).tobytes()

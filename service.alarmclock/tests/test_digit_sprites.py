@@ -24,7 +24,8 @@ def _pixels(img):
 
 
 def load(style, ch):
-    return Image.open(sprite_path(style, ch)).convert("RGBA")
+    with Image.open(sprite_path(style, ch)) as img:
+        return img.convert("RGBA")
 
 
 def test_sprites_exist_with_expected_geometry():
@@ -110,8 +111,8 @@ def test_generate_writes_every_sprite_with_the_right_size(tmp_path):
     assert len(files) == 33 and files == expected
     for style in digits.DIGIT_STYLES:
         for ch in digits.GLYPHS:
-            img = Image.open(tmp_path / style / ("colon.png" if ch == ":" else ch + ".png"))
-            assert img.size == (round(digits.ADVANCE[ch] * 480), 480) and img.mode == "RGBA"
+            with Image.open(tmp_path / style / ("colon.png" if ch == ":" else ch + ".png")) as img:
+                assert img.size == (round(digits.ADVANCE[ch] * 480), 480) and img.mode == "RGBA"
 
 
 def _bbox_y(img):

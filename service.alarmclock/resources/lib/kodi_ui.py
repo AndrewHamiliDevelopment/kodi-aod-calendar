@@ -8,6 +8,7 @@ call succeeds again.
 from __future__ import annotations
 
 import json
+import time
 import traceback
 from datetime import datetime
 from typing import Callable, List, Optional, Set
@@ -97,6 +98,12 @@ class KodiUi(_Guarded):
 class KodiAodPort(_Guarded):
     """What the web server drives: open/close the AOD, preview a config, announce a config change."""
 
+    def __init__(self, now: Callable[[], float] = time.monotonic) -> None:
+        super().__init__()
+        self._now = now
+        self._last_preview: Optional[str] = None      # the JSON text of the preview that is currently published
+        self._last_preview_at = 0.0                    # when it was last (re)published
+
     def open(self) -> None:
         def open_window() -> None:
             if not ipc.is_aod_open():     # never stack a second window on an open one
@@ -108,19 +115,34 @@ class KodiAodPort(_Guarded):
         self._call("close AOD", lambda: ipc.send_command("close_aod"))
 
     def preview(self, aod_cfg: Optional[dict]) -> None:
-        """Show this aod config in the open window until preview(None); the window reloads on the notification."""
+        """Show this aod config in the open window until preview(None); the window reloads on the notification.
+
+        The web editor re-sends its preview every ~30 s to keep it alive. A refresh with the same config only restarts
+        the expiry (the property is published again) and sends no `config_changed`, so the window does not rebuild its
+        view (a flicker) for nothing; a changed config, None, or a refresh after the previous one could have lapsed
+        notifies as before."""
+        text: Optional[str] = None
         if aod_cfg is not None:
             try:
                 if not isinstance(aod_cfg, dict):
                     raise ValueError("not an object")
-                if len(json.dumps(aod_cfg)) > ipc.MAX_PREVIEW_BYTES:
+                text = json.dumps(aod_cfg, sort_keys=True)
+                if len(text) > ipc.MAX_PREVIEW_BYTES:
                     raise ValueError("larger than %d bytes" % ipc.MAX_PREVIEW_BYTES)
             except (TypeError, ValueError, RecursionError) as exc:
                 log.error("AOD preview refused: %s", exc)
                 return
+        now = self._now()
+        unchanged = (text is not None and text == self._last_preview
+                     and 0 <= now - self._last_preview_at < ipc.PREVIEW_TTL_SECONDS)
         if not self._call("publish preview", lambda: ipc.publish_preview(aod_cfg)):
+            self._last_preview = None
             return
-        self._call("announce preview", ipc.notify_config_changed)
+        self._last_preview, self._last_preview_at = text, now
+        if unchanged:
+            return                                    # still showing it: only the expiry stamp was refreshed
+        if not self._call("announce preview", ipc.notify_config_changed):
+            self._last_preview = None                 # the window was not told: the next refresh must tell it
 
     def config_changed(self) -> None:
         self._call("announce config change", ipc.notify_config_changed)
