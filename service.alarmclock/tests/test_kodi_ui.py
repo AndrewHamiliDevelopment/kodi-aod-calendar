@@ -163,7 +163,7 @@ def test_failure_logging_is_rate_limited(rec, dialog, monkeypatch):
 def test_wake_screen_runs_the_wakeup_builtin(monkeypatch):
     builtins = []
     monkeypatch.setattr(xbmc, "executebuiltin", lambda b, *a, **k: builtins.append(b))
-    KodiUi().wake_screen()
+    KodiUi(cec_enabled=lambda: False).wake_screen()
     assert builtins == ["WakeUp"]
 
 

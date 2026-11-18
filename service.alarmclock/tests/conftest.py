@@ -49,3 +49,13 @@ def no_real_web_server(request, monkeypatch):
     if request.node.get_closest_marker("real_web") is None:
         import service
         monkeypatch.setattr(service, "WebController", _NoWebController, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def debug_logging_off(monkeypatch):
+    """The Kodi stub answers True to every getSettingBool: keep debug logging off (the default) unless a test turns it on."""
+    from resources.lib import log
+    monkeypatch.setattr(log, "_read_debug_setting", lambda: False)
+    log.reset_debug_cache()
+    yield
+    log.reset_debug_cache()

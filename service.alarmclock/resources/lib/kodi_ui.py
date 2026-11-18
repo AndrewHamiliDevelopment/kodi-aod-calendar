@@ -10,14 +10,24 @@ from __future__ import annotations
 import json
 import traceback
 from datetime import datetime
-from typing import Callable, Optional, Set
+from typing import Callable, List, Optional, Set
 
 import xbmc
+import xbmcaddon
 import xbmcgui
 
 from resources.lib import ipc, log
 
 NOTIFICATION_MS = 5000
+CEC_WAKE_SETTING = "cec_wake"
+
+
+def read_cec_wake() -> bool:
+    """The `cec_wake` setting, read fresh (a long-lived Addon caches its values); any failure means off."""
+    try:
+        return xbmcaddon.Addon().getSettingBool(CEC_WAKE_SETTING) is True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class _Guarded:
@@ -39,6 +49,10 @@ class _Guarded:
 
 
 class KodiUi(_Guarded):
+    def __init__(self, cec_enabled: Optional[Callable[[], bool]] = None) -> None:
+        super().__init__()
+        self._cec_enabled = cec_enabled if cec_enabled is not None else read_cec_wake
+
     def show_ringing(self, label: str, alarm_id: str) -> None:
         log.info("alarm ringing: %s (%s)", label, alarm_id)
         self._call("publish ringing", lambda: ipc.publish_ringing({"label": label, "alarm_id": alarm_id}))
@@ -64,7 +78,16 @@ class KodiUi(_Guarded):
         self._call("clear snooze", lambda: ipc.publish_snooze(None))
 
     def wake_screen(self) -> None:
-        xbmc.executebuiltin("WakeUp")
+        """Always WakeUp; also CECActivateSource when the `cec_wake` setting is on (read now, not at start-up).
+
+        Each step is guarded on its own: a failing builtin or setting read is logged (once until it recovers) and
+        never stops the other step, the ring or the engine.
+        """
+        self._call("wake screen", lambda: xbmc.executebuiltin("WakeUp"))
+        wanted: List[bool] = []
+        if self._call("read CEC wake setting", lambda: wanted.append(bool(self._cec_enabled()))) and wanted[0]:
+            log.debug("CEC wake enabled: activating the source")
+            self._call("CEC activate source", lambda: xbmc.executebuiltin("CECActivateSource"))
 
     def notify(self, message: str) -> None:
         xbmcgui.Dialog().notification("Alarm Clock", message, xbmcgui.NOTIFICATION_WARNING,

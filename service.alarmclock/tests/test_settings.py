@@ -23,7 +23,7 @@ def test_settings_schema_and_structure():
     assert len(root.findall("section")) == 1
     assert len(root.find("section").findall("category")) == 1
     groups = root.find("section").find("category").findall("group")
-    assert [g.get("label") for g in groups] == ["30009", "30016", "30017", "30018"]   # Web UI, Alarm screen, Display, Music
+    assert [g.get("label") for g in groups] == ["30009", "30016", "30017", "30018", "30027"]   # Web UI, Alarm screen, Display, Music, Troubleshooting
 
 
 def test_auto_open_setting_definition():
@@ -116,7 +116,7 @@ def test_music_defaults_in_the_code_match_settings_xml():
 def test_the_music_group_is_in_the_display_category_after_the_existing_groups():
     root = ET.parse(SETTINGS).getroot()
     (category,) = root.find("section").findall("category")
-    group = category.findall("group")[-1]
+    group = [g for g in category.findall("group") if g.get("label") == "30018"][0]
     assert group.get("label") == "30018" and po_strings()["30018"] == "Music playback"
     assert [s.get("id") for s in group.findall("setting")] == list(MUSIC)
 

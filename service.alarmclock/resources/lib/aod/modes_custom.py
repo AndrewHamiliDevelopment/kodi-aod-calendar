@@ -40,6 +40,7 @@ DIM_OVERLAY = (-16, -16, 1952, 1112)  # the same oversize box as the skin's dim 
 DIM_MEDIA = "builtin:black"
 
 BUILTIN_PREFIX = "builtin:"
+MAX_REPORTED_MISSING = 64           # distinct missing media ids remembered for the one-line-each warning
 MEDIA_SUBDIR = ("resources", "media")
 
 _ASPECT = {"fill": 1, "fit": 2}     # xbmcgui.ControlImage aspectRatio: 0 stretch, 1 scale up (cover), 2 scale down
@@ -97,22 +98,37 @@ def make_resolver(addon_dir: str, check_exists: bool = False,
     a file path or None. Those answers are NOT remembered, because the uploader is another process and an image can
     arrive after a first miss. Without `stored`, non-built-in ids resolve to None."""
     cache: Dict[str, Optional[str]] = {}
+    missing: Set[str] = set()       # ids already reported as missing; cleared for an id once it resolves again
+
+    def note(media_id, path: Optional[str]) -> Optional[str]:
+        """One WARNING per missing id (the clock asks every second); the layer using it is simply not drawn."""
+        key = repr(media_id)[:80]
+        if path is not None:
+            missing.discard(key)
+        elif key not in missing and len(missing) < MAX_REPORTED_MISSING:
+            missing.add(key)
+            log.warning("media %s not found, the layers using it are not drawn", key)
+        return path
 
     def resolve(media_id: str) -> Optional[str]:
         if isinstance(media_id, str) and not media_id.startswith(BUILTIN_PREFIX):
             if stored is None:
                 return None
             try:
-                return stored(media_id)
+                path = stored(media_id)
             except Exception as exc:  # noqa: BLE001  (a broken media store must not break the clock)
-                log.warning("stored media lookup failed: %r", exc)
+                if "lookup" not in missing:       # once until a lookup works again, not once per tick
+                    missing.add("lookup")
+                    log.warning("stored media lookup failed: %r", exc)
                 return None
+            missing.discard("lookup")
+            return note(media_id, path)
         if media_id in cache:
             return cache[media_id]
         path = resolve_builtin(addon_dir, media_id)
         if path is not None and check_exists and not os.path.isfile(path):
             path = None
-        cache[media_id] = path
+        cache[media_id] = note(media_id, path)
         return path
 
     return resolve

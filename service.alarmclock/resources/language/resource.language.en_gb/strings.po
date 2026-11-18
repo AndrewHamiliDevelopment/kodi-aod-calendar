@@ -108,3 +108,23 @@ msgstr ""
 msgctxt "#30024"
 msgid "Show the cover image of the playing song next to the title. A song without cover art shows no image."
 msgstr ""
+
+msgctxt "#30025"
+msgid "Also wake the TV over HDMI-CEC when an alarm rings"
+msgstr ""
+
+msgctxt "#30026"
+msgid "Off by default. The screen is always woken when an alarm rings. When this is on, the add-on also asks the TV to switch to this device over HDMI-CEC (Kodi's CECActivateSource). Needs a TV and a Kodi CEC setup that support it; a failure never stops the alarm."
+msgstr ""
+
+msgctxt "#30027"
+msgid "Troubleshooting"
+msgstr ""
+
+msgctxt "#30028"
+msgid "Write debug lines to the Kodi log"
+msgstr ""
+
+msgctxt "#30029"
+msgid "Off by default. When on, extra detail from this add-on (marked DEBUG) is written to kodi.log at the normal log level, without turning on Kodi's own debug logging. Takes effect within a few seconds. Passwords are never logged."
+msgstr ""

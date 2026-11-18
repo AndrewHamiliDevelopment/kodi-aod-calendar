@@ -217,7 +217,7 @@ IDLE ──fire time──► RINGING ──snooze──► SNOOZED ──timer�
 1. Check the grace window: if the fire time is more than `grace_minutes` ago (device was off or asleep), skip it and log
 2. Snapshot player and volume state (section 2)
 3. Open the AOD window in ringing state if it isn't open
-4. Wake the screen (`deactivatescreensaver`; optionally CEC wake)
+4. Wake the screen (`WakeUp`; with the `cec_wake` setting on, also `CECActivateSource`)
 5. Stop whatever is playing (the alarm never plays alongside other media); start the alarm sound; begin the volume ramp
 6. Wait for Snooze, Dismiss, or auto-stop
 

@@ -55,6 +55,11 @@
             <heading>30005</heading>
           </control>
         </setting>
+        <setting id="cec_wake" type="boolean" label="30025" help="30026">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
       </group>
       <group id="3" label="30017">
         <setting id="auto_open_idle_minutes" type="integer" label="30001" help="30002">
@@ -82,6 +87,13 @@
           <control type="toggle"/>
         </setting>
         <setting id="music_show_cover_art" type="boolean" label="30023" help="30024">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+      <group id="5" label="30027">
+        <setting id="debug_logging" type="boolean" label="30028" help="30029">
           <level>0</level>
           <default>false</default>
           <control type="toggle"/>

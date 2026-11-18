@@ -10,8 +10,9 @@ refused. Pure Python, no Kodi modules.
 from __future__ import annotations
 
 import os
-from typing import Any, BinaryIO, Dict, List, Optional
+from typing import Any, BinaryIO, Dict, List, Optional, Set
 
+from resources.lib import log
 from resources.lib.blobstore import Blob, BlobError, BlobStore
 
 MAX_SOUND_BYTES = 20 * 1024 * 1024
@@ -20,6 +21,7 @@ MIN_SOUND_BYTES = 64
 SOUND_HEAD_BYTES = 64 * 1024     # how far the WAV chunk walk looks for `fmt ` (JUNK, bext and LIST chunks come first)
 
 DEFAULT_ID = "default"
+MAX_REPORTED_SOUNDS = 64          # distinct unusable sound ids remembered for the once-only warning
 
 
 def wav_check(head: bytes) -> bool:
@@ -77,6 +79,7 @@ def _entry(blob: Blob) -> Dict[str, Any]:
 class Sounds:
     def __init__(self, data_dir: str, bundled_default: str) -> None:
         self._bundled = bundled_default
+        self._reported: Set[str] = set()      # sound ids already warned about, forgotten once the sound works again
         self._store = BlobStore(os.path.join(data_dir, "sounds"),
                                 {".wav": wav_check, ".mp3": mp3_check},
                                 MAX_SOUND_BYTES, MAX_TOTAL_SOUND_BYTES,
@@ -111,12 +114,42 @@ class Sounds:
             return self._bundled
         return self._store.path(sound_id)
 
+    @staticmethod
+    def _unusable(path: str) -> Optional[str]:
+        """Why a stored sound file cannot be played (the upload refuses files under MIN_SOUND_BYTES), else None."""
+        try:
+            size = os.path.getsize(path)
+            if size < MIN_SOUND_BYTES:
+                return "is empty or truncated (%d bytes)" % size
+            with open(path, "rb") as handle:
+                handle.read(1)
+        except OSError as exc:
+            return "cannot be read (%s)" % (exc.strerror or type(exc).__name__)
+        return None
+
+    def _report(self, key: str, problem: Optional[str]) -> None:
+        """One WARNING per sound id (every ring and re-ring asks); forgotten when the sound works again."""
+        if problem is None:
+            self._reported.discard(key)
+        elif key not in self._reported and len(self._reported) < MAX_REPORTED_SOUNDS:
+            self._reported.add(key)
+            log.warning("custom alarm sound %s %s, using the default sound instead", key, problem)
+
     def resolve(self, sound: Any) -> str:
-        """An alarm's `sound` dict to a file path; the bundled default for anything missing or malformed."""
+        """An alarm's `sound` dict to a file path; the bundled default for anything missing, unusable or malformed.
+
+        A custom sound that was deleted after the alarm was saved (no index entry, or the file is gone), or whose file
+        is empty or unreadable, falls back to the bundled default with one WARNING; the alarm still rings.
+        """
         if isinstance(sound, dict) and sound.get("type") == "custom":
             sound_id = sound.get("id")
             if isinstance(sound_id, str):
+                key = sound_id[:64]
                 path = self._store.path(sound_id)
-                if path is not None:
+                problem = "is missing" if path is None else self._unusable(path)
+                self._report(key, problem)
+                if problem is None:
                     return path
+            else:
+                self._report("(no id)", "has no valid id")
         return self._bundled
