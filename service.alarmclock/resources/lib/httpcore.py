@@ -528,15 +528,17 @@ class BodyReader(io.RawIOBase):
 class HeaderReader:
     """Wraps the connection's buffered reader while a request line and headers are read.
 
-    Waiting for the first byte of a request is bounded by the per-receive idle timeout only; from the first byte
+    Waiting for the first byte of a request (a new connection or an idle keep-alive one) is bounded by
+    `first_byte` seconds (default: the per-receive idle timeout; the shorter of the two applies); from the first byte
     on, the *whole* request line plus headers must arrive within `deadline` seconds in total (a client dripping
     one header per second is cut off). `readline` is the only call http.server makes; everything else is
     delegated to the real reader."""
 
-    def __init__(self, raw: BinaryIO, sock: Any, idle: float, deadline: float) -> None:
+    def __init__(self, raw: BinaryIO, sock: Any, idle: float, deadline: float, first_byte: Optional[float] = None) -> None:
         self._raw = raw
         self._sock = sock
         self._idle = idle
+        self._first = idle if first_byte is None else min(idle, first_byte)
         self._span = deadline
         self._deadline: Optional[float] = None
         self._waiting = True
@@ -544,7 +546,7 @@ class HeaderReader:
     def begin_request(self) -> None:
         self._deadline = None
         self._waiting = True
-        self._sock.settimeout(self._idle)
+        self._sock.settimeout(self._first)
 
     def end_headers(self) -> None:
         self._deadline = None
@@ -553,7 +555,7 @@ class HeaderReader:
 
     def _arm(self) -> None:
         if self._deadline is None:
-            self._sock.settimeout(self._idle)
+            self._sock.settimeout(self._first if self._waiting else self._idle)
             return
         left = self._deadline - time.monotonic()
         if left <= 0:

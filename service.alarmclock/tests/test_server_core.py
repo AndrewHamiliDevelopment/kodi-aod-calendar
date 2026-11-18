@@ -1222,8 +1222,11 @@ def test_connection_cap_limits_handler_threads(make_env):
         for sk in socks:
             sk.settimeout(0.2)
             try:
-                if sk.recv(1) == b"":
-                    closed += 1
+                data = sk.recv(4096)         # an over-cap peer may get a 503 first, then the close
+                while data:
+                    assert data.startswith(b"HTTP/1.1 503"), data
+                    data = sk.recv(4096)
+                closed += 1
             except socket.timeout:
                 pass
             except OSError:
@@ -1386,6 +1389,210 @@ def test_non_lan_peer_is_dropped_at_accept_without_a_thread(make_env):
         assert httpd._slots.acquire(blocking=False)  # the dropped peer never took a slot
     for _ in range(3):
         httpd._slots.release()
+
+
+# ---------------------------------------------------------------- first-byte timeout, per-IP cap, 503 on overflow
+
+def _read_to_eof(sock, timeout=3.0):
+    """Everything the server sends until it closes the connection (None when it does not close within `timeout`)."""
+    sock.settimeout(timeout)
+    out = b""
+    try:
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return out
+            out += chunk
+    except socket.timeout:
+        return None
+    except ConnectionResetError:
+        return out
+
+
+PING = b"GET /api/ping HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer pw\r\n\r\n"
+
+
+def test_an_idle_connection_is_closed_at_the_first_byte_timeout_while_an_active_one_is_served(make_env):
+    e = make_env(timeout=5, first_byte_timeout=0.25, max_connections=4)
+    idle = socket.create_connection(("127.0.0.1", e.port), timeout=3)
+    try:
+        assert e.client.get("/api/ping", auth="Bearer pw").status == 200      # a second connection is served meanwhile
+        assert _read_to_eof(idle) == b""                                      # closed by the server, nothing answered
+    finally:
+        idle.close()
+    assert _eventually(lambda: e.server.active_connections == 0)
+
+
+def test_an_idle_keepalive_connection_is_closed_at_the_first_byte_timeout(make_env):
+    e = make_env(timeout=5, first_byte_timeout=0.25)
+    s = socket.create_connection(("127.0.0.1", e.port), timeout=3)
+    try:
+        s.sendall(PING)
+        s.settimeout(3)
+        assert s.recv(4096).startswith(b"HTTP/1.1 200")
+        assert _read_to_eof(s) == b""
+    finally:
+        s.close()
+
+
+def test_the_first_byte_timeout_does_not_limit_a_request_that_has_started(make_env):
+    e = make_env(timeout=5, first_byte_timeout=0.2, header_deadline=5)
+    s = socket.create_connection(("127.0.0.1", e.port), timeout=3)
+    try:
+        s.sendall(PING[:12])                       # the first byte arrived: the 10 s style header deadline applies, not this
+        time.sleep(0.45)
+        s.sendall(PING[12:])
+        s.settimeout(3)
+        assert s.recv(4096).startswith(b"HTTP/1.1 200")
+    finally:
+        s.close()
+
+
+def test_first_byte_timeout_defaults_and_header_reader_unit():
+    from resources.lib.httpcore import HeaderReader
+    from resources.lib.server import DEFAULT_FIRST_BYTE_TIMEOUT, DEFAULT_MAX_CONNECTIONS_PER_IP
+    assert DEFAULT_FIRST_BYTE_TIMEOUT == 10.0 and DEFAULT_MAX_CONNECTIONS_PER_IP == 16
+
+    class Sock:
+        def __init__(self):
+            self.timeouts = []
+
+        def settimeout(self, value):
+            self.timeouts.append(value)
+
+    sock = Sock()
+    reader = HeaderReader(io.BufferedReader(io.BytesIO(b"GET / HTTP/1.1\r\n\r\n")), sock, idle=30.0, deadline=10.0, first_byte=10.0)
+    reader.begin_request()
+    assert sock.timeouts[-1] == 10.0                 # the wait for the first byte
+    assert reader.readline() == b"GET / HTTP/1.1\r\n"
+    reader.end_headers()
+    assert sock.timeouts[-1] == 30.0                 # back to the per-receive idle timeout
+    assert HeaderReader(io.BytesIO(b""), Sock(), idle=2.0, deadline=10.0, first_byte=10.0)._first == 2.0   # never above idle
+    assert HeaderReader(io.BytesIO(b""), Sock(), idle=2.0, deadline=10.0)._first == 2.0
+
+
+def _hold(port, count):
+    return [socket.create_connection(("127.0.0.1", port), timeout=3) for _ in range(count)]
+
+
+def _close_all(socks):
+    for sk in socks:
+        sk.close()
+
+
+def test_the_per_ip_cap_is_enforced_per_address_and_every_slot_comes_back(make_env, monkeypatch):
+    e = make_env(max_connections=4, max_connections_per_ip=2, timeout=5, first_byte_timeout=5)
+    httpd = e.server._httpd
+    seen = {"ip": None}
+    monkeypatch.setattr(ApiServer, "resolve_client_ip", lambda self, addr: seen["ip"] or str(addr[0]))
+    holders = _hold(e.port, 2)
+    other = None
+    try:
+        assert _eventually(lambda: httpd.connections_by_ip == {"127.0.0.1": 2})
+        third = socket.create_connection(("127.0.0.1", e.port), timeout=3)
+        try:
+            raw = _read_to_eof(third)
+        finally:
+            third.close()
+        assert raw is not None and raw.startswith(b"HTTP/1.1 503"), raw      # the same address is over its share ...
+        assert httpd.connections_by_ip == {"127.0.0.1": 2}
+        seen["ip"] = "10.9.9.9"                                                # ... another address still connects
+        other = socket.create_connection(("127.0.0.1", e.port), timeout=3)
+        other.sendall(PING)
+        other.settimeout(3)
+        assert other.recv(4096).startswith(b"HTTP/1.1 200")
+        assert httpd.connections_by_ip == {"127.0.0.1": 2, "10.9.9.9": 1}
+        seen["ip"] = None
+    finally:
+        _close_all(holders + ([other] if other else []))
+    assert _eventually(lambda: e.server.active_connections == 0 and httpd.connections_by_ip == {})
+    for _ in range(3 * 4):                                                     # sequential use of 3x the total capacity
+        assert e.client.get("/api/ping", auth="Bearer pw").status == 200
+        assert _eventually(lambda: e.server.active_connections == 0)
+    assert httpd.connections_by_ip == {} and httpd._keys == {}
+    for _ in range(4):
+        assert httpd._slots.acquire(blocking=False)
+    assert not httpd._slots.acquire(blocking=False)
+    for _ in range(4):
+        httpd._slots.release()
+
+
+def test_an_over_cap_connection_gets_a_non_blocking_503_with_retry_after(make_env):
+    e = make_env(max_connections=2, timeout=5, first_byte_timeout=5)
+    holders = _hold(e.port, 2)
+    try:
+        assert _eventually(lambda: e.server.active_connections == 2)
+        extra = socket.create_connection(("127.0.0.1", e.port), timeout=3)
+        try:
+            raw = _read_to_eof(extra)
+        finally:
+            extra.close()
+    finally:
+        _close_all(holders)
+    head, _, body = raw.partition(b"\r\n\r\n")
+    lines = head.lower().split(b"\r\n")
+    assert lines[0] == b"http/1.1 503 service unavailable"
+    assert b"retry-after: 2" in lines and b"connection: close" in lines
+    assert b"content-length: %d" % len(body) in lines
+    assert json.loads(body.decode())["error"]["code"] == "service_unavailable"
+    assert _eventually(lambda: e.client.get("/api/ping", auth="Bearer pw").status == 200)
+
+
+def test_the_503_can_never_block_or_raise():
+    from resources.lib.server import BUSY_RESPONSE, _Server
+
+    class Sock:
+        def __init__(self, fail):
+            self.fail = fail
+            self.sent = []
+
+        def setblocking(self, flag):
+            assert flag is False                          # never a blocking send
+            if self.fail == "setblocking":
+                raise OSError("bad")
+
+        def recv(self, n):
+            raise BlockingIOError()
+
+        def send(self, data):
+            if self.fail == "send":
+                raise BlockingIOError("send buffer full")
+            self.sent.append(data)
+            return len(data)
+
+    for fail in ("setblocking", "send"):
+        _Server._reject_busy(Sock(fail))                  # must not raise
+    ok = Sock(None)
+    _Server._reject_busy(ok)
+    assert ok.sent == [BUSY_RESPONSE]
+
+
+def test_counters_are_released_when_the_thread_cannot_start(make_env, monkeypatch):
+    e = make_env(max_connections=2, max_connections_per_ip=1)
+    httpd = e.server._httpd
+    original = threading.Thread.start
+    state = {"fail": True}
+
+    def flaky(self):
+        if state["fail"] and "process_request_thread" in repr(getattr(self, "_target", None)):
+            state["fail"] = False
+            raise RuntimeError("can't start new thread")
+        return original(self)
+
+    monkeypatch.setattr(threading.Thread, "start", flaky)
+    try:
+        e.client.get("/api/ping", auth="Bearer pw")
+    except (OSError, http.client.HTTPException):
+        pass
+    assert not state["fail"], "the thread start failure was not triggered"
+    assert _eventually(lambda: e.client.get("/api/ping", auth="Bearer pw").status == 200)   # the per-IP share of 1 is free again
+    assert _eventually(lambda: httpd.connections_by_ip == {} and e.server.active_connections == 0 and httpd._keys == {})
+
+
+def test_the_per_ip_limit_is_at_least_one(make_env):
+    e = make_env(max_connections_per_ip=0)
+    assert e.server.max_connections_per_ip == 1
+    assert e.client.get("/api/ping", auth="Bearer pw").status == 200
 
 
 # ---------------------------------------------------------------- fix round 1: rate-limit key, cookies

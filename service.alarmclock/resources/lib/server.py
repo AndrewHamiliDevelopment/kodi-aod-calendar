@@ -26,9 +26,12 @@ Content-Length, bad query), `bad_json` (400), `range_not_satisfiable` (416), `ur
 Route existence is public: an unknown `/api/x` is 404 and a known route is 401 (no credentials) or 405 (wrong method)
 even when unauthenticated. `ApiServer.router` is a snapshot of the caller's `Router` taken at construction time.
 
-Resource limits: at most `max_connections` live connections (extra sockets are closed at once), a per-receive idle
-timeout, an absolute `header_deadline` for the request line plus headers and an absolute `body_deadline` for reading
-a body; non-LAN peers are dropped at accept time without a thread.
+Resource limits: at most `max_connections` live connections and at most `max_connections_per_ip` of them per client
+IP (IPv6 clients are counted per /64); an extra socket gets a best-effort, non-blocking `503` with `Retry-After: 2` and
+`Connection: close` and is closed at once. A connection that sends no first byte of a request line within
+`first_byte_timeout` (a new connection or an idle keep-alive one) is closed; besides that a per-receive idle timeout,
+an absolute `header_deadline` for the request line plus headers (counted from the first byte) and an absolute
+`body_deadline` for reading a body apply; non-LAN peers are dropped at accept time without a thread.
 
 Login sessions live in memory only (random, at most 32, 12 h of age), the password is compared with
 `hmac.compare_digest`, and failed logins and failed Bearer attempts share one per-IP limiter (5 per 60 s, then 429).
@@ -60,7 +63,9 @@ CHUNK_BYTES = 64 * 1024
 DEFAULT_TIMEOUT = 30.0  # per receive; also the limit for an idle keep-alive connection
 DEFAULT_HEADER_DEADLINE = 10.0  # request line + all headers, in total, from the first byte
 DEFAULT_BODY_DEADLINE = 60.0  # reading a request body, in total (uploads on slow Wi-Fi: raise it)
+DEFAULT_FIRST_BYTE_TIMEOUT = 10.0  # no first byte of a request line (new or idle keep-alive connection): closed
 DEFAULT_MAX_CONNECTIONS = 32
+DEFAULT_MAX_CONNECTIONS_PER_IP = 16
 SESSION_TTL = 12 * 3600
 MAX_SESSIONS = 32
 LOGIN_MAX_BODY = 4096
@@ -71,9 +76,14 @@ HTML_CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' bl
 _STATUS_CODES = {
     400: "bad_request", 403: "forbidden", 404: "not_found", 405: "method_not_allowed", 408: "request_timeout",
     411: "length_required", 413: "payload_too_large", 414: "uri_too_long", 416: "range_not_satisfiable",
-    429: "rate_limited", 431: "headers_too_large", 500: "internal", 501: "not_implemented", 505: "bad_request",
+    429: "rate_limited", 431: "headers_too_large", 500: "internal", 501: "not_implemented", 503: "service_unavailable",
+    505: "bad_request",
 }
 _DISCONNECTS = (ConnectionError, socket.timeout)
+_BUSY_BODY = b'{"error":{"code":"service_unavailable","message":"Too many connections; retry shortly"}}'
+BUSY_RESPONSE = (b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nConnection: close\r\n"
+                 b"Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n"
+                 b"X-Content-Type-Options: nosniff\r\nContent-Length: " + str(len(_BUSY_BODY)).encode() + b"\r\n\r\n" + _BUSY_BODY)
 
 
 def _sanitize(value: Any) -> str:
@@ -96,7 +106,8 @@ class _Handler(BaseHTTPRequestHandler):
         super().setup()
         api = self.server.api  # type: ignore[attr-defined]
         self._real_rfile = self.rfile
-        self.rfile = HeaderReader(self.rfile, self.connection, api.timeout, api.header_deadline)  # type: ignore[assignment]
+        self.rfile = HeaderReader(self.rfile, self.connection, api.timeout, api.header_deadline,  # type: ignore[assignment]
+                                  api.first_byte_timeout)
         self.server.track(self.connection)  # type: ignore[attr-defined]
 
     def finish(self) -> None:
@@ -391,6 +402,8 @@ class _Server(ThreadingHTTPServer):
         self.api = api
         self._slots = threading.BoundedSemaphore(api.max_connections)
         self._active = 0                       # connections holding a slot (read-only view: active_connections)
+        self._per_ip: Dict[str, int] = {}      # live connections per client key; an entry is dropped at zero
+        self._keys: Dict[Any, str] = {}        # connection socket -> the key it was counted under
         self._conns: Set[socket.socket] = set()
         self._conns_lock = threading.Lock()
         if ":" in address[0]:
@@ -418,29 +431,81 @@ class _Server(ThreadingHTTPServer):
         log.debug("http: dropped connection from non-LAN address %s", client_address[0])
         return False
 
+    def _ip_key(self, client_address: Any) -> str:
+        try:
+            ip = self.api.resolve_client_ip(client_address)
+        except Exception:  # noqa: BLE001
+            ip = str(client_address[0])
+        return rate_key(str(ip))
+
+    @staticmethod
+    def _reject_busy(request: Any) -> None:
+        """Best effort, never blocking and never raising: a tiny 503 on a fresh socket (its send buffer is empty, so the
+        non-blocking send takes it whole) after draining what the client already sent, so closing does not reset the
+        answer away."""
+        try:
+            request.setblocking(False)
+            try:
+                request.recv(4096)
+            except OSError:
+                pass
+            request.send(BUSY_RESPONSE)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _refuse(self, request: Any) -> None:
+        self._reject_busy(request)
+        self.shutdown_request(request)
+
     def process_request(self, request: Any, client_address: Any) -> None:
-        """Cap the live connections: when every slot is taken the new socket is closed straight away."""
+        """Cap the live connections, in total and per client IP: an extra socket is answered with a best-effort 503 and
+        closed straight away, without a thread."""
         if not self._slots.acquire(blocking=False):
             log.debug("http: connection limit reached, dropping %s", client_address[0])
-            self.shutdown_request(request)
+            self._refuse(request)
             return
+        key = self._ip_key(client_address)
         with self._conns_lock:
-            self._active += 1
+            count = self._per_ip.get(key, 0)
+            over = count >= self.api.max_connections_per_ip
+            if not over:
+                self._per_ip[key] = count + 1
+                self._keys[request] = key
+                self._active += 1
+        if over:
+            self._slots.release()
+            log.debug("http: per-address connection limit reached, dropping %s", client_address[0])
+            self._refuse(request)
+            return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._slots.release()  # the handler thread never started
-            with self._conns_lock:
-                self._active -= 1
+            self._release(request)  # the handler thread never started
             raise
+
+    def _release(self, request: Any) -> None:
+        self._slots.release()
+        with self._conns_lock:
+            key = self._keys.pop(request, None)
+            if key is not None:
+                left = self._per_ip.get(key, 0) - 1
+                if left > 0:
+                    self._per_ip[key] = left
+                else:
+                    self._per_ip.pop(key, None)
+            self._active -= 1      # after the slot release: 0 active means every slot is back
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._slots.release()
-            with self._conns_lock:
-                self._active -= 1      # after the release: 0 active means every slot is back
+            self._release(request)
+
+    @property
+    def connections_by_ip(self) -> Dict[str, int]:
+        """A copy of the live per-client counters (keys are `rate_key` values); empty once every connection is gone."""
+        with self._conns_lock:
+            return dict(self._per_ip)
 
     @property
     def active_connections(self) -> int:
@@ -477,7 +542,8 @@ class ApiServer:
                  clock: Callable[[], float] = time.monotonic, timeout: float = DEFAULT_TIMEOUT,
                  session_ttl: float = SESSION_TTL, max_sessions: int = MAX_SESSIONS, poll_interval: float = 0.25,
                  max_connections: int = DEFAULT_MAX_CONNECTIONS, header_deadline: float = DEFAULT_HEADER_DEADLINE,
-                 body_deadline: float = DEFAULT_BODY_DEADLINE) -> None:
+                 body_deadline: float = DEFAULT_BODY_DEADLINE, first_byte_timeout: float = DEFAULT_FIRST_BYTE_TIMEOUT,
+                 max_connections_per_ip: int = DEFAULT_MAX_CONNECTIONS_PER_IP) -> None:
         if not isinstance(password, str) or not password:
             raise ValueError("a non-empty password is required")
         self.host = host
@@ -486,6 +552,8 @@ class ApiServer:
         self.builtin_root = builtin_root
         self.timeout = timeout
         self.max_connections = max_connections
+        self.max_connections_per_ip = max(1, int(max_connections_per_ip))
+        self.first_byte_timeout = first_byte_timeout
         self.header_deadline = header_deadline
         self.body_deadline = body_deadline  # Task 20 may raise it for big uploads
         self._poll_interval = poll_interval  # also the worst-case delay of stop()
