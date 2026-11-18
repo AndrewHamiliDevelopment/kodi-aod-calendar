@@ -134,3 +134,9 @@ Deployed 513444b-era code (HEAD of that moment) as a clean `git archive`; the TV
 - Sub-toggles apply live within about 4 s: cover off hides the image and the text stays; now-playing off keeps only the cover. Flag off while the AOD was auto-opened and music plays: the window yielded and closed (rule 4 as before) with the music still playing.
 - A manual launch (`Addons.ExecuteAddon`) 3 s after starting playback produced no window (Kodi refused activation while the player's busy dialog was up); the idle auto-opener retried later and succeeded. Only the ringing path retries immediately; a manual launch during a player start can be refused (harmless, user retries).
 - Not verified: screensaver hold during music (the screensaver never started within the test), video start closing an auto-opened AOD with the flag on, an alarm firing during music, an untagged file's cover label, PVR radio.
+
+## Task 24c spike: one add-on as service plus screensaver on Kodi 21.3 (2026-11-18) - FEASIBLE
+
+A throwaway add-on `service.spike.dual` declaring BOTH `xbmc.service` and `xbmc.ui.screensaver` (python libraries) was installed on the box and removed afterwards.
+- Kodi listed it under both `Addons.GetAddons` types (`xbmc.service` and `xbmc.ui.screensaver`; the screensaver list grew from 2 builtin ones to 3); the service started normally.
+- With `screensaver.mode` temporarily set to it (original `screensaver.xbmc.builtin.dim`, restored and verified) and `GUI.ActivateScreensaver`, its screensaver entry script executed (`System.ScreenSaverActive` true) and `Input.Back` woke it. So a thin screensaver entry that opens the AOD window is possible; the open question left for Task 24c proper is how the AOD window behaves when started from the screensaver context (Kodi tears the screensaver down on input; a WindowXML may need to be a dialog, and the wake/close hand-off must be tested). Nothing from the spike remains on the box.
