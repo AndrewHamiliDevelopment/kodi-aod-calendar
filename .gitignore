@@ -4,3 +4,4 @@ __pycache__/
 dist/
 node_modules/
 .pytest_cache/
+test-artifacts/
