@@ -12,6 +12,8 @@ import { describeError, isUnauthorized } from './errors.js';
 import { createPreviewSync } from './preview_sync.js';
 import { createPreviewView } from './preview_view.js';
 import { createCustomPanel } from './custom.js';
+import { createMusicPanel } from './music_panel.js';
+import { leaveMessage } from './music_model.js';
 import {
   MODES, FIELD_OPTIONS, cloneJson, isDirty, getPath, setPath, normalizeHex, percent,
 } from './display_model.js';
@@ -84,6 +86,7 @@ function createDisplay(container, ctx) {
   let destroyed = false;
   let saving = false;
   let customView = null;
+  let music = null;                              // the Music playback card: its own draft, Save and Discard (music_panel.js)
   const refreshers = [];
   const memory = { solid: '#000000', image: '' };
   const idOf = (path) => `f-${path.replace(/\./g, '-')}`;
@@ -392,16 +395,20 @@ function createDisplay(container, ctx) {
 
   function build() {
     clear(container);
+    if (music) music.destroy();
+    music = createMusicPanel({ onChange: (options) => view.setMusic(options) });
     lock.append(modePicker(), digitalPanel(), analogPanel(), calendarPanel(), customPanel(), commonPanel());
     const layout = h('div', { class: 'display' },
       h('div', { class: 'display-preview' }, view.el, viewNote, tvNote),
       h('form', { class: 'display-form', onSubmit: (event) => event.preventDefault() },
         lock),
+      h('div', { class: 'display-music' }, music.el),
       bar);
     container.append(layout);
     refreshAll();
     view.start();
     view.setDraft(cloneJson(draft));
+    music.load();                                // independent of the display: it loads its own settings
   }
 
   async function load() {
@@ -430,8 +437,9 @@ function createDisplay(container, ctx) {
   return {
     load,
     async canLeave() {
-      if (!dirty()) return true;
-      return ctx.confirm({ title: 'Unsaved changes', message: 'You have display changes that are not saved. Leave without saving them?', confirmLabel: 'Leave and discard', cancelLabel: 'Keep editing' });
+      const musicDirty = Boolean(music) && music.dirty();
+      if (!dirty() && !musicDirty) return true;
+      return ctx.confirm({ title: 'Unsaved changes', message: leaveMessage(dirty(), musicDirty), confirmLabel: 'Leave and discard', cancelLabel: 'Keep editing' });
     },
     flush: () => sync.clear(),
     destroy() {
@@ -440,6 +448,7 @@ function createDisplay(container, ctx) {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
       if (customView) customView.destroy();
+      if (music) music.destroy();
       view.stop();
       sync.clear();
     },

@@ -46,6 +46,7 @@ export const ERROR_TEXT = {
   busy: 'The alarm clock is busy. Try again shortly.',
   unsupported_media_type: 'That kind of file is not supported.',
   bad_json: 'The alarm clock could not read the request.',
+  unavailable: 'Music options are not available on this device',
   port_failed: 'The alarm clock could not reach the display on the TV.',
   offline: 'Cannot reach the alarm clock. Check that Kodi is running and that you are on the same network.',
 };

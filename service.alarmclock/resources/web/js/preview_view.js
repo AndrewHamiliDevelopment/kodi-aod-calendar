@@ -4,6 +4,7 @@
 //  - analog and calendar: drawn here from handAngles / monthGrid (preview.js), the way the device draws them.
 // Background and dim are drawn like on the device: the background fills the stage, the black dim overlay goes on top.
 import { h, applyStyle } from './dom.js';
+import { createMusicSample } from './music_sample.js';
 import {
   scaleFor, controlToCss, cssUrl, mediaUrl, normColor, localNaiveIso, nowParts, analogControls, calendarControls,
 } from './preview.js';
@@ -17,7 +18,8 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   onProblem = () => {}, clock = () => new Date() }) {
   const stage = h('div', { class: 'preview-stage' });
   const dim = h('div', { class: 'preview-dim' });
-  const box = h('div', { class: 'preview-box', role: 'img', 'aria-label': 'Preview of the display' }, stage, dim);
+  const band = createMusicSample();          // the sample music band: above the clock, below the dim overlay
+  const box = h('div', { class: 'preview-box', role: 'img', 'aria-label': 'Preview of the display' }, stage, band.el, dim);
   const el = h('div', { class: 'preview-wrap' }, box);
 
   let draft = null;
@@ -51,6 +53,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
 
   function render() {
     scale = scaleFor(box.clientWidth);
+    band.render(scale);
     controls.forEach((control, index) => {
       let node = nodes[index];
       if (!node) {
@@ -132,6 +135,11 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
 
   return {
     el,
+    /** The draft music options of the Music section (or null): shows or hides the sample band; no request is made. */
+    setMusic(options) {
+      band.set(options, scaleFor(box.clientWidth));
+      box.setAttribute('aria-label', band.el.hidden ? 'Preview of the display' : 'Preview of the display, with a sample of the music band');
+    },
     /** A new draft (a private copy): redraws at once, and refetches the planned controls for digital and custom. */
     setDraft(next) {
       draft = next;

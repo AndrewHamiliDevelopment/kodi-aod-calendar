@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError, ERROR_TEXT, describeError, isOffline, isUnauthorized } from '../resources/web/js/errors.js';
 
-const REQUIRED = ['unauthorized', 'forbidden', 'bad_origin', 'rate_limited', 'payload_too_large', 'invalid', 'not_found', 'already_ringing', 'not_ringing', 'busy', 'offline'];
+const REQUIRED = ['unauthorized', 'forbidden', 'bad_origin', 'rate_limited', 'payload_too_large', 'invalid', 'not_found', 'already_ringing', 'not_ringing', 'busy', 'offline', 'unavailable'];
 
 test('the table covers every code the UI must explain', () => {
   for (const code of REQUIRED) assert.ok(code in ERROR_TEXT, code);

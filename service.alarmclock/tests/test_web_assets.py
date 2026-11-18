@@ -267,6 +267,65 @@ def test_the_custom_panel_modules_are_small_and_display_js_only_hooks_in():
     assert "createCustomPanel" in display and "paramField" not in display
 
 
+# ---------------------------------------------------------------- the music section (Task 24b-2)
+
+MUSIC_MODULES = ("music_model.js", "music_preview.js", "music_sample.js", "music_panel.js")
+
+
+def _js_music():
+    script = ("import * as m from './resources/web/js/music_model.js';"
+              "import * as p from './resources/web/js/music_preview.js';"
+              "console.log(JSON.stringify({KEYS: m.MUSIC_KEYS, DEFAULTS: m.MUSIC_DEFAULTS, BAND: p.BAND, CHARS: p.TEXT_CHARS}));")
+    result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ADDON), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@needs_node
+def test_js_music_keys_and_defaults_equal_the_servers():
+    from resources.lib.aod import music_settings
+    js = _js_music()
+    assert js["KEYS"] == list(music_settings.MusicSettings.KEYS)
+    assert js["DEFAULTS"] == music_settings.DEFAULTS
+    assert list(js["DEFAULTS"]) == js["KEYS"]
+
+
+@needs_node
+def test_js_music_band_geometry_equals_the_skin_and_the_band_module():
+    from resources.lib.aod import music_band
+    js = _js_music()
+    assert js["CHARS"] == music_band.TEXT_CHARS
+    band = js["BAND"]
+    assert band["cover"] == {"x": music_band.COVER_LEFT, "y": music_band.COVER_TOP, "size": music_band.COVER_SIZE}
+    assert band["textLeftWithCover"] == music_band.TEXT_LEFT_WITH_COVER and band["textLeft"] == music_band.TEXT_LEFT
+    assert band["textWidth"] == music_band.TEXT_WIDTH and band["lineHeight"] == music_band.LINE_HEIGHT
+    assert (band["titleTop"], band["lineTop"]) == (music_band.TITLE_TOP, music_band.LINE_TOP)
+    xml = (ADDON / "resources" / "skins" / "Default" / "1080i" / "aod.xml").read_text(encoding="utf-8")
+    group = xml[xml.index('<control type="group" id="9400">'):xml.index('<control type="image" id="9004">')]
+    for control, left, top, width, height in (("9401", 96, 930, 80, 80), ("9402", 196, 930, 460, 44), ("9403", 196, 974, 460, 44)):
+        block = group[group.index('id="%s"' % control):]
+        for tag, value in (("left", left), ("top", top), ("width", width), ("height", height)):
+            assert "<%s>%d</%s>" % (tag, value, tag) in block.split("</control>")[0], (control, tag)
+
+
+def test_the_music_modules_exist_are_small_and_display_js_only_hooks_in():
+    for name in MUSIC_MODULES:
+        lines = (WEB / "js" / name).read_text(encoding="utf-8").count("\n")
+        assert lines <= 400, "%s has %d lines" % (name, lines)
+    display = (WEB / "js" / "display.js").read_text(encoding="utf-8")
+    assert "createMusicPanel" in display and "leaveMessage" in display and "api/music" not in display
+    assert display.count("\n") <= 480, "display.js must stay a thin hook, it has %d lines" % display.count("\n")
+    view = (WEB / "js" / "preview_view.js").read_text(encoding="utf-8")
+    assert "createMusicSample" in view
+    assert "/api/music" in (WEB / "js" / "music_panel.js").read_text(encoding="utf-8")
+
+
+def test_the_music_section_needs_no_change_to_index_html():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert "music" not in html.lower()          # it is built by js/music_panel.js inside the Display tab
+    assert "music-band" in (WEB / "css" / "app.css").read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------- served by the real server
 
 @pytest.fixture
@@ -308,7 +367,8 @@ def test_server_serves_the_ui_with_types_and_csp(served):
     assert b"import" in body
     for rel in ("preview.js", "display.js", "api.js", "status.js", "tabs.js", "alarms.js", "alarm_form.js", "alarm_editor.js",
                 "sounds.js", "playback_options.js", "limits.js", "upload.js", "custom.js", "custom_form.js", "custom_model.js",
-                "ascii.js", "ascii_editor.js", "images.js", "media_model.js", "media_picker.js", "media_upload.js"):
+                "ascii.js", "ascii_editor.js", "images.js", "media_model.js", "media_picker.js", "media_upload.js",
+                "music_model.js", "music_preview.js", "music_sample.js", "music_panel.js"):
         status, headers, _ = fetch(served, "/js/" + rel)
         assert status == 200 and headers["Content-Type"].startswith("text/javascript"), rel
 
