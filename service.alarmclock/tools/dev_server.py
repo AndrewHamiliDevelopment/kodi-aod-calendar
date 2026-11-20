@@ -159,7 +159,7 @@ def build(args: argparse.Namespace, data_dir: str):
                          disable_one_shot)
     router = Router()
     # the add-on settings (music options) live in memory: the same defaults as settings.xml, lost on exit
-    register_routes(router, ApiDeps(store, engine, aod, playback, settings=MemorySettings()))
+    register_routes(router, ApiDeps(store, engine, aod, playback.reader(), settings=MemorySettings()))
     register_upload_routes(router, sounds, media)
     server = ApiServer(host=args.host, port=args.port, password=args.password, web_root=WEB_ROOT,
                        builtin_root=BUILTIN_ROOT, router=router)

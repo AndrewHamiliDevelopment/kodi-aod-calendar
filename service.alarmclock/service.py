@@ -362,6 +362,13 @@ def _lan_ip() -> Optional[str]:
         return None
 
 
+def api_deps(services: Services, settings: SettingsPort) -> ApiDeps:
+    """What the web API may use. Its player access is a read-only `PlaybackReader`, never the `Playback` that
+    owns take_over, restore and stop_alarm_sound."""
+    return ApiDeps(store=services.store, engine=services.engine, aod=KodiAodPort(),
+                   reader=services.playback.reader(), settings=settings)
+
+
 def _start_web(services: Services, settings: SettingsPort,
                notify: Callable[[str], None]) -> Tuple[Optional[ApiServer], Optional[tuple]]:
     """Start the web server; returns (server or None, the settings it was started with). Never raises.
@@ -386,8 +393,7 @@ def _start_web(services: Services, settings: SettingsPort,
         if services.sounds is None or services.media is None:
             raise RuntimeError("the sound and media stores are missing")
         router = Router()
-        register_routes(router, ApiDeps(store=services.store, engine=services.engine, aod=KodiAodPort(),
-                                        reader=services.playback, settings=settings))
+        register_routes(router, api_deps(services, settings))
         register_upload_routes(router, services.sounds, services.media)
         server = ApiServer(host=WEB_HOST, port=port, password=password, web_root=WEB_ROOT,
                            builtin_root=BUILTIN_ROOT, router=router, body_deadline=WEB_BODY_DEADLINE,

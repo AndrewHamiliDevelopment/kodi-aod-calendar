@@ -241,9 +241,9 @@ def _result(reply: dict):
 class PlaybackReader:
     """Read-only view of the player: the only class the AOD window and web server may import."""
 
-    def __init__(self, kodi: KodiPort | None = None):
+    def __init__(self, kodi: KodiPort | None = None, lock=None):  # `lock`: share the owner's RLock
         self._kodi = kodi if kodi is not None else RealKodi()
-        self._lock = threading.RLock()
+        self._lock = lock if lock is not None else threading.RLock()
 
     def _active_players(self) -> list:
         return _result(self._kodi.rpc("Player.GetActivePlayers")) or []
@@ -324,6 +324,11 @@ class Playback(PlaybackReader):
         self._last_failed_play = 0.0
         self._reset_alarm()
         self._kodi.set_ended_callback(self.on_playback_ended)
+
+    def reader(self) -> PlaybackReader:
+        """A read-only view over the same Kodi port and lock: what the web API gets instead of this object, so it
+        cannot reach take_over, restore or stop_alarm_sound (a plain PlaybackReader has no such methods at all)."""
+        return PlaybackReader(self._kodi, self._lock)
 
     def _reset_alarm(self) -> None:
         self._active = False

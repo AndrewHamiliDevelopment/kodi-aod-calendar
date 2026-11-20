@@ -57,11 +57,23 @@ def debug_enabled():
 
 
 def _emit(level, msg, args):
+    """Format and write one line. Never raises: not for a bad format string, not for text Kodi cannot take (a lone
+    surrogate makes xbmc.log fail while encoding), not for a failing xbmc.log."""
     try:
-        text = msg % args if args else str(msg)
-    except (TypeError, ValueError):
-        text = "%s %r" % (msg, args)  # a bad format string must never take the service down
-    xbmc.log(PREFIX + text, level)
+        try:
+            text = msg % args if args else str(msg)
+        except Exception:  # noqa: BLE001  (a bad format string, or an argument whose __str__ fails)
+            text = "%s %r" % (msg, args)  # a bad format string must never take the service down
+        line = PREFIX + text
+        try:
+            xbmc.log(line, level)
+        except Exception:  # noqa: BLE001
+            try:
+                xbmc.log(line.encode("utf-8", "replace").decode(), level)  # lone surrogates become "?"
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001  (even the fallback formatting failed: drop the line)
+        pass
 
 
 def debug(msg, *args):

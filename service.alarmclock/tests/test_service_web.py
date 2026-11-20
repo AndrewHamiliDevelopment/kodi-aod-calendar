@@ -1113,3 +1113,16 @@ def test_kodi_set_bool_survives_an_addon_that_cannot_be_made(monkeypatch):
     monkeypatch.setattr(xbmcaddon, "Addon", boom)
     with pytest.raises(RuntimeError):
         service.KodiSettings().set_bool("k", True)
+
+
+# ---------------------------------------------------------------- the API only gets a read-only player facade
+
+def test_the_api_deps_carry_a_read_only_player_facade(tmp_path):
+    from resources.lib.playback import Playback, PlaybackReader
+    svc, clock = make_svc(tmp_path)
+    deps = service.api_deps(svc, FakeSettings())
+    assert type(deps.reader) is PlaybackReader and not isinstance(deps.reader, Playback)
+    for name in ("take_over", "stop_alarm_sound", "stop_if_playing", "restore", "tick", "on_playback_ended", "reader"):
+        assert not hasattr(deps.reader, name), name
+    assert deps.reader.is_playing() is False           # the reads work, over the same port
+    assert deps.engine is svc.engine and deps.store is svc.store

@@ -21,7 +21,22 @@ FORBIDDEN = [
     re.compile(r"\bgetCondVisibility\b"),
     # any other bare Player.<Name> info label or JSON-RPC method (Player.Volume, Player.Muted, Player.HasMedia, ...)
     re.compile(r"\bPlayer\.[A-Z]"),
+    # the JSON-RPC entry point itself: any method name could be built at run time (final review R1 m1)
+    re.compile(r"\bexecuteJSONRPC\b", re.I),
+    # Kodi builtins that control the player or the volume, case-insensitive like Kodi's own parser
+    re.compile(r"\b(PlayerControl|PlayMedia|PlayWith|PlayDisc|SetVolume|ToggleMute)\s*\(", re.I),
+    re.compile(r"\bAction\(\s*(Stop|Play|Pause|PlayPause|Mute|Volume\w*|FastForward|Rewind|SkipNext|SkipPrevious|"
+               r"NextTrack|PreviousTrack|Step\w+|BigStep\w+|PlayerProcessInfo)\b", re.I),
+    # a player or application method name built by concatenation or formatting
+    re.compile(r"""['"](Player|Application)\.['"]?\s*[+%]"""),
+    re.compile(r"""['"](Player|Application)['"]\s*\+\s*['"]\."""),
+    re.compile(r"""['"](Player|Application)\.(%s|\{|\$)"""),
+    re.compile(r"""\bgetattr\([^)]*['"]Player['"]"""),
 ]
+
+# the elements and attributes of a skin that run an action (builtin): <onclick>, <onload>, ..., onclick="..."
+SKIN_ACTION_ELEMENT = re.compile(r"<(on\w+)\b[^>]*>(.*?)</\1\s*>", re.S | re.I)
+SKIN_ACTION_ATTRIBUTE = re.compile(r"""\bon\w+\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
 
 
 def find_violations(root: Path) -> list:
@@ -34,6 +49,22 @@ def find_violations(root: Path) -> list:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if any(p.search(line) for p in FORBIDDEN):
                 hits.append("%s:%d: %s" % (rel, number, line.strip()))
+    return hits
+
+
+def find_skin_violations(root: Path) -> list:
+    """Return 'path:line: text' for every skin action (onclick, onload, ... element or attribute) under
+    resources/skins that invokes a player or volume builtin."""
+    hits = []
+    for path in sorted(Path(root).glob("resources/skins/**/*.xml")):
+        text = path.read_text(encoding="utf-8")
+        actions = [(m.start(2), m.group(2)) for m in SKIN_ACTION_ELEMENT.finditer(text)]
+        for m in SKIN_ACTION_ATTRIBUTE.finditer(text):
+            actions.append((m.start(), m.group(1) if m.group(1) is not None else m.group(2)))
+        for offset, action in actions:
+            if any(p.search(action) for p in FORBIDDEN):
+                number = text.count("\n", 0, offset) + 1
+                hits.append("%s:%d: %s" % (path.relative_to(root), number, " ".join(action.split())))
     return hits
 
 
@@ -57,7 +88,47 @@ def find_violations(root: Path) -> list:
     "label = 'Player.HasMedia'\n",
     "label = 'Player.Playing'\n",
     "label = 'Player.Seeking'\n",
+    # executeJSONRPC outside playback.py, in any spelling
+    "xbmc.executeJSONRPC(request)\n",
+    "from xbmc import executeJSONRPC\n",
+    "call = getattr(xbmc, 'executejsonrpc')\n",
+    # player builtins in strings
+    "xbmc.executebuiltin('PlayerControl(Stop)')\n",
+    "xbmc.executebuiltin('playercontrol(stop)')\n",
+    "xbmc.executebuiltin('PlayMedia(/a.wav)')\n",
+    "xbmc.executebuiltin('SetVolume(50)')\n",
+    "xbmc.executebuiltin('SetVolume (50)')\n",
+    "xbmc.executebuiltin('PlayWith(video)')\n",
+    "xbmc.executebuiltin('Action(Stop)')\n",
+    "xbmc.executebuiltin('Action(Mute)')\n",
+    "xbmc.executebuiltin('Action(VolumeUp)')\n",
+    "xbmc.executebuiltin('Action( Pause )')\n",
+    "xbmc.executebuiltin('Action(Play)')\n",
+    # method names built at run time
+    "method = 'Player.' + name\n",
+    "method = \"Player.\" + name\n",
+    "method = 'Player' + '.Stop'\n",
+    "method = 'Application.' + name\n",
+    "method = 'Player.%s' % name\n",
+    "method = 'Player.{}'.format(name)\n",
+    "method = 'Application.%s' % name\n",
+    "cls = getattr(xbmc, 'Player')\n",
 ])
+
+
+@pytest.mark.parametrize("src", [
+    "xbmc.executebuiltin('NotifyAll(service.alarmclock,command,{})')\n",
+    "xbmc.executebuiltin('RunScript(service.alarmclock,aod)')\n",
+    "xbmc.executebuiltin('ResetScreensaver')\n",
+    "xbmc.executebuiltin('WakeUp')\n",
+    "def onAction(self, action):\n    pass\n",
+    "win.onAction(Act(7))\n",
+    "label = 'Playback'\n",
+    "name = 'player' + 'x'\n",
+])
+def test_guard_does_not_flag_what_the_addon_legitimately_uses(tmp_path, src):
+    (tmp_path / "x.py").write_text(src)
+    assert find_violations(tmp_path) == []
 def test_guard_flags_violation(tmp_path, src):  # the guard itself works
     (tmp_path / "x.py").write_text(src)
     assert find_violations(tmp_path)
@@ -73,3 +144,53 @@ def test_guard_ignores_playback_module_and_tests(tmp_path):
 
 def test_no_player_calls_outside_playback():
     assert find_violations(ADDON_ROOT) == []
+
+
+# --- the skin XML guard -------------------------------------------------------------------------
+
+def write_skin(tmp_path, body):
+    skin = tmp_path / "resources" / "skins" / "Default" / "1080i"
+    skin.mkdir(parents=True, exist_ok=True)
+    (skin / "aod.xml").write_text("<window>\n<controls>\n%s\n</controls>\n</window>\n" % body)
+
+
+@pytest.mark.parametrize("body", [
+    "<control type=\"button\"><onclick>PlayerControl(Stop)</onclick></control>",
+    "<control type=\"button\"><onclick>PlayMedia(/x.mp4)</onclick></control>",
+    "<onload>SetVolume(100)</onload>",
+    "<onload>\n  Action(VolumeUp)\n</onload>",
+    "<onfocus>Action(Stop)</onfocus>",
+    "<onclick>ALARM CLOCK,Action(Mute)</onclick>",
+    "<onclick condition=\"true\">PlayerControl(Play)</onclick>",
+    "<control type=\"button\" onclick=\"PlayerControl(Stop)\"/>",
+    "<control type=\"button\" onload='SetVolume(5)'/>",
+    "<onclick>Player.Stop</onclick>",
+])
+def test_skin_guard_flags_player_builtins_in_actions(tmp_path, body):
+    write_skin(tmp_path, body)
+    hits = find_skin_violations(tmp_path)
+    assert hits and hits[0].startswith("resources/skins/Default/1080i/aod.xml:")
+
+
+@pytest.mark.parametrize("body", [
+    "<onleft>9014</onleft>",
+    "<onclick>SetFocus(9013)</onclick>",
+    "<onclick>RunScript(service.alarmclock,aod)</onclick>",
+    "<visible>true</visible><label>PlayerControl is a word in a label</label>",
+])
+def test_skin_guard_ignores_harmless_actions(tmp_path, body):
+    write_skin(tmp_path, body)
+    assert find_skin_violations(tmp_path) == []
+
+
+def test_skin_guard_reports_the_line_of_the_action(tmp_path):
+    write_skin(tmp_path, "<control>\n<onclick>PlayerControl(Stop)</onclick>\n</control>")
+    assert find_skin_violations(tmp_path)[0].startswith("resources/skins/Default/1080i/aod.xml:5:")
+
+
+def test_skin_guard_needs_no_skins_directory(tmp_path):
+    assert find_skin_violations(tmp_path) == []
+
+
+def test_no_player_builtins_in_the_skin():
+    assert find_skin_violations(ADDON_ROOT) == []
