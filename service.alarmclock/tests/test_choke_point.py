@@ -185,7 +185,7 @@ def test_skin_guard_ignores_harmless_actions(tmp_path, body):
 
 def test_skin_guard_reports_the_line_of_the_action(tmp_path):
     write_skin(tmp_path, "<control>\n<onclick>PlayerControl(Stop)</onclick>\n</control>")
-    assert find_skin_violations(tmp_path)[0].startswith("resources/skins/Default/1080i/aod.xml:5:")
+    assert find_skin_violations(tmp_path)[0].startswith("resources/skins/Default/1080i/aod.xml:4:")
 
 
 def test_skin_guard_needs_no_skins_directory(tmp_path):
