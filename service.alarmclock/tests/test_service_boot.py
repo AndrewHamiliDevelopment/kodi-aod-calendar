@@ -96,10 +96,17 @@ def test_an_ipc_dismiss_right_after_an_ipc_snooze_is_ignored(ringing_engine):
 def test_the_ignored_dismiss_is_logged_at_info(ringing_engine, monkeypatch):
     lines = []
     monkeypatch.setattr(service.log, "info", lambda fmt, *a: lines.append(fmt % a))
-    guard = service.StaleDismissGuard(Mono())
-    ipc_cmd(ringing_engine, "snooze", guard)
+    clock = Mono()
+    guard = service.StaleDismissGuard(clock)
+    ipc_cmd(ringing_engine, "snooze", guard)              # the snooze path logs its own restore lines: count only ours
     ipc_cmd(ringing_engine, "dismiss", guard)
-    assert len(lines) == 1 and "dismiss" in lines[0]
+    ignored = [line for line in lines if "ignoring a dismiss" in line]
+    assert len(ignored) == 1 and "snooze" in ignored[0]
+    clock.now += 1.5
+    del lines[:]
+    ipc_cmd(ringing_engine, "dismiss", guard)             # after the window the dismiss acts and logs nothing of the kind
+    assert [line for line in lines if "ignoring a dismiss" in line] == []
+    assert ringing_engine.status()["state"] == "idle"
 
 
 def test_a_rest_dismiss_right_after_an_ipc_snooze_always_cancels(ringing_engine):
