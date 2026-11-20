@@ -30,7 +30,7 @@ def names(k, name):
 
 def test_constants():
     assert SFX_REPEAT_SECONDS == 10.5
-    assert QUICK_END_SECONDS == 2.0
+    assert QUICK_END_SECONDS == 0.3
     assert QUICK_END_LIMIT == 3
 
 
@@ -324,7 +324,7 @@ def test_stale_error_after_failed_start_is_ignored_once():
     assert plays(k) == n and p._quick_ends == 0
     k.fire_ended()  # the budget was one: a real ending now
     assert plays(k) == n + 1 and names(k, "play_file")[-1] == ("play_file", "d.wav")
-    assert p._quick_ends == 1
+    assert p._quick_ends == 0  # a natural end after a second of playing is no failure
 
 
 def test_stale_budget_expires_after_window():
@@ -362,3 +362,57 @@ def test_failed_replay_start_also_counts_as_stale_budget():
     assert plays(k) == n
     k.fire_ended()
     assert plays(k) == n + 1
+
+
+# --- a short custom sound that ends naturally keeps looping (final review R1 I2) --------------------------
+
+def test_a_short_custom_sound_ending_naturally_loops_forever_and_is_never_replaced():
+    k, p, t = make()
+    take_over(p)
+    for _ in range(10):  # a 1.5 s beep: it ends, well past the quick-failure window, ten times
+        t[0] += 1.5
+        k.fire_ended()
+    assert names(k, "play_file") == [("play_file", "s.wav")] * 11
+    assert not names(k, "play_sfx") and p._stage == "custom"
+
+
+def test_real_errors_still_fall_back_to_the_default_after_the_limit():
+    k, p, t = make()
+    take_over(p)
+    for _ in range(QUICK_END_LIMIT):
+        t[0] += 5  # each errored long after its start: still an error
+        k.fire_ended(error=True)
+    assert names(k, "play_file")[-1] == ("play_file", "d.wav")
+    assert p._stage == "default"
+
+
+def test_errors_are_counted_in_a_row_a_natural_end_resets_them():
+    k, p, t = make()
+    take_over(p)
+    for _ in range(QUICK_END_LIMIT - 1):
+        t[0] += 5
+        k.fire_ended(error=True)
+    t[0] += 1.5
+    k.fire_ended()                      # a natural end: the counter starts over
+    for _ in range(QUICK_END_LIMIT - 1):
+        t[0] += 5
+        k.fire_ended(error=True)
+    assert ("play_file", "d.wav") not in k.calls
+
+
+def test_immediate_endings_still_count_as_failures_without_an_error_flag():
+    k, p, t = make()
+    take_over(p)
+    for _ in range(QUICK_END_LIMIT):
+        t[0] += QUICK_END_SECONDS / 2   # the "natural" end came at once: nothing real plays
+        k.fire_ended()
+    assert p._stage == "default" and names(k, "play_file")[-1] == ("play_file", "d.wav")
+
+
+def test_an_end_just_past_the_quick_window_is_natural():
+    k, p, t = make()
+    take_over(p)
+    for _ in range(QUICK_END_LIMIT * 2):
+        t[0] += QUICK_END_SECONDS + 0.05
+        k.fire_ended()
+    assert p._stage == "custom" and p._quick_ends == 0

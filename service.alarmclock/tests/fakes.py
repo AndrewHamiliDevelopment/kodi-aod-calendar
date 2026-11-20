@@ -38,7 +38,7 @@ class FakeKodi:
         self.players_override: Optional[list] = None  # a raw Player.GetActivePlayers answer (pictures, odd types)
         self.now_playing: Optional[dict] = None
         self._playlists: Dict[Tuple[int, int], Tuple[str, str]] = {}  # (id, pos) -> (type, file)
-        self._ended_callback: Optional[Callable[[], None]] = None
+        self._ended_callback: Optional[Callable[[bool], None]] = None
         if now_playing is not None:
             self.start_playing(now_playing)
 
@@ -52,13 +52,14 @@ class FakeKodi:
         if pid is not None and pos is not None:
             self._playlists[(pid, pos)] = (item["type"], item["file"])
 
-    def fire_ended(self) -> None:
+    def fire_ended(self, error: bool = False) -> None:
+        """Kodi's onPlayBackEnded (error=False) or onPlayBackError (error=True)."""
         if self._ended_callback is not None:
-            self._ended_callback()
+            self._ended_callback(error)
 
     # --- KodiPort -------------------------------------------------------------------
 
-    def set_ended_callback(self, callback: Callable[[], None]) -> None:
+    def set_ended_callback(self, callback: Callable[[bool], None]) -> None:
         self._ended_callback = callback
 
     def play_file(self, path: str) -> bool:

@@ -41,8 +41,8 @@ WAIT_MAX_SECONDS = 10.0
 RESTORE_RETRIES = 3  # re-applications of volume/mute when the read-back does not match
 RESTORE_RETRY_SECONDS = 0.3
 SFX_REPEAT_SECONDS = 10.5  # playSFX plays a short clip once; repeat it a little after it ends
-QUICK_END_SECONDS = 2.0  # a sound that ends sooner than this after starting is "quick"
-QUICK_END_LIMIT = 3  # consecutive quick endings before falling back one stage
+QUICK_END_SECONDS = 0.3  # a sound that ends sooner than this after starting failed (a short sound ending is fine)
+QUICK_END_LIMIT = 3  # consecutive failed endings (errors, or ends within QUICK_END_SECONDS) before falling back a stage
 STALE_EVENT_SECONDS = 3.0  # how long a failed start may still produce a stale error event
 
 STAGE_CUSTOM, STAGE_DEFAULT, STAGE_SFX = "custom", "default", "sfx"
@@ -67,7 +67,8 @@ class KodiPort(Protocol):
 
     def stop_sfx(self) -> None: ...
 
-    def set_ended_callback(self, callback: Callable[[], None]) -> None: ...
+    def set_ended_callback(self, callback: Callable[[bool], None]) -> None:
+        """`callback(error)` runs when the playing sound ended: error is True for a playback error, False for an end."""
 
     def info_label(self, label: str) -> str:
         """Kodi's text for an info label (xbmc.getInfoLabel); "" when it has none. Read-only."""
@@ -78,22 +79,22 @@ class _EndedPlayer(xbmc.Player):
 
     def __init__(self):
         xbmc.Player.__init__(self)
-        self.callback: Optional[Callable[[], None]] = None
+        self.callback: Optional[Callable[[bool], None]] = None
 
-    def _notify(self) -> None:
+    def _notify(self, error: bool) -> None:
         callback = self.callback
         if callback is None:
             return
         try:
-            callback()
+            callback(error)
         except Exception as exc:  # a callback bug must not break Kodi's player thread
             log.error("playback-ended callback failed: %r", exc)
 
     def onPlayBackEnded(self):
-        self._notify()
+        self._notify(False)
 
     def onPlayBackError(self):
-        self._notify()
+        self._notify(True)
 
 
 class RealKodi:
@@ -136,7 +137,7 @@ class RealKodi:
         except Exception as exc:
             log.warning("stopSFX failed: %r", exc)
 
-    def set_ended_callback(self, callback: Callable[[], None]) -> None:
+    def set_ended_callback(self, callback: Callable[[bool], None]) -> None:
         self._player.callback = callback
 
     def info_label(self, label: str) -> str:
@@ -391,8 +392,11 @@ class Playback(PlaybackReader):
             if self._stage == STAGE_SFX and self._clock() - self._last_sfx >= SFX_REPEAT_SECONDS:
                 self._start_sfx()
 
-    def on_playback_ended(self) -> None:
-        """Kodi's player callback: the alarm sound ended (or errored), so play it again."""
+    def on_playback_ended(self, error: bool = False) -> None:
+        """Kodi's player callback: the alarm sound ended (or errored), so play it again.
+
+        Only an error, or an ending within QUICK_END_SECONDS of the start, counts towards the fallback: a short custom
+        sound (a 1.5 s beep) that ends naturally just loops, forever if need be."""
         with self._lock:
             if not self._active or self._stage == STAGE_SFX or self._replaying:
                 return
@@ -402,7 +406,7 @@ class Playback(PlaybackReader):
                 self._expected_stale -= 1
                 log.debug("ignoring a stale player event from a failed start")
                 return
-            if self._clock() - self._last_start < QUICK_END_SECONDS:
+            if error or self._clock() - self._last_start < QUICK_END_SECONDS:
                 self._quick_ends += 1
             else:
                 self._quick_ends = 0
