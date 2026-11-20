@@ -145,3 +145,20 @@ def test_the_service_default_for_the_allowed_hosts_matches_settings_xml():
     import service
     assert service.ALLOWED_HOSTS_KEY == "web_ui_allowed_hosts"
     assert ringing_setting(service.ALLOWED_HOSTS_KEY).findtext("default") == ""
+
+
+def test_every_string_setting_with_an_empty_default_allows_empty():
+    """Kodi (CSettingString::Deserialize) drops a `type="string"` setting whose default is empty unless
+    `<constraints><allowempty>true</allowempty></constraints>` is present: the field vanishes from the dialog and kodi.log
+    fills with "error reading the default value" lines. The Kodi stubs cannot show this, so check the structure."""
+    root = ET.parse(SETTINGS).getroot()
+    strings = [s for s in root.iter("setting") if s.get("type") == "string"]
+    assert {s.get("id") for s in strings} >= {"web_ui_password", "web_ui_allowed_hosts"}
+    for s in strings:
+        if (s.findtext("default") or "").strip():
+            continue
+        constraints = s.find("constraints")
+        allow = constraints.findtext("allowempty") if constraints is not None else None
+        assert allow == "true", (
+            "string setting %r has an empty default but no <constraints><allowempty>true</allowempty></constraints>: "
+            "Kodi would not show it in the settings dialog" % s.get("id"))

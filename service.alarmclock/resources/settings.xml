@@ -23,6 +23,9 @@
         <setting id="web_ui_password" type="string" label="30014" help="30015">
           <level>0</level>
           <default></default>
+          <constraints>
+            <allowempty>true</allowempty>
+          </constraints>
           <control type="edit" format="string">
             <heading>30014</heading>
           </control>
@@ -30,6 +33,9 @@
         <setting id="web_ui_allowed_hosts" type="string" label="30030" help="30031">
           <level>0</level>
           <default></default>
+          <constraints>
+            <allowempty>true</allowempty>
+          </constraints>
           <control type="edit" format="string">
             <heading>30030</heading>
           </control>

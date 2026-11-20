@@ -54,7 +54,7 @@ msgid "Enable the web UI"
 msgstr ""
 
 msgctxt "#30011"
-msgid "Serves the alarm and display editor to other devices on your home network. Only devices on the local network (private, loopback or link-local addresses) can connect; any other address gets a 403 error. Changes apply within a few seconds."
+msgid "Serves the alarm and display editor to other devices on your home network. Only devices on the local network (private, loopback or link-local addresses) can connect; connections from any other address are dropped without a reply. Changes apply within a few seconds."
 msgstr ""
 
 msgctxt "#30012"

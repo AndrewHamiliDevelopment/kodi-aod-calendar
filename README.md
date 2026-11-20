@@ -140,6 +140,7 @@ grep "service.alarmclock" /storage/.kodi/temp/kodi.log | grep -E "service starte
 - `restore verify`: the volume and mute check after an alarm; it should show the values you wanted.
 - Turn on "Write debug lines to the Kodi log" for more detail; turn it off again afterwards.
 - No wake-up of the TV: turn on the CEC setting and check that Kodi's own CEC support works with your TV.
+- The password field is missing from the settings dialog: look in `kodi.log` for `CSettingString` errors (`error reading the default value of "web_ui_password"`) and update to the latest zip; older builds declared the empty-default string settings without `allowempty`, so Kodi dropped them from the dialog.
 - Cannot open the web UI: check the port setting, that you use `http://` (not https), and the Host check above.
 
 ## Post-install smoke checklist

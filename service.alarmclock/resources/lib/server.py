@@ -632,7 +632,7 @@ class ApiServer:
             thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": self._poll_interval}, name="alarmclock-http", daemon=True)
             self._httpd, self._thread = httpd, thread
             thread.start()
-            log.info("web server listening on %s:%d", self.host, httpd.server_address[1])
+            log.debug("web server bound on %s:%d", self.host, httpd.server_address[1])
 
     def stop(self) -> None:
         with self._lifecycle:

@@ -157,3 +157,7 @@ Built `service.alarmclock-1.0.0.zip` (133 files, 1.0 MB, byte-identical on a sec
 - A test alarm fired through the API: ringing, the AOD opened by the alarm, the sound played; dismiss restored the pre-alarm volume (15) and playback state (`restore verify ... got volume=15`); the test alarm was deleted (item 3). The AOD also opens by `RunScript` (item 4).
 - While the add-on is disabled during the swap, the still-running service and window processes log `auto-open check failed` and `cannot read the music settings` tracebacks (Unknown addon id): harmless, upgrade-time only.
 - Not exercised: the rollback to an older zip (only 1.0.0 exists yet), the Kodi "Install from zip" dialog.
+
+## Settings dialog finding (2026-11-20)
+
+Kodi drops string settings with an empty default unless allowempty is true; symptom: field missing in the dialog and thousands of CSettingString errors in kodi.log (`error reading the default value of "web_ui_password"`); found on the device after the settings screen was opened; the unit tests cannot detect this (kodistubs), so settings.xml is checked structurally by a test (`tests/test_settings.py`). Fix: `<constraints><allowempty>true</allowempty></constraints>` on `web_ui_password` and `web_ui_allowed_hosts`.

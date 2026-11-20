@@ -41,7 +41,7 @@ DEFAULT_SOUND_PATH = os.path.join(ADDON_DIR, "resources", "sounds", "default_ala
 WEB_ROOT = os.path.join(ADDON_DIR, "resources", "web")
 BUILTIN_ROOT = os.path.join(ADDON_DIR, "resources", "media")
 
-WEB_HOST = "0.0.0.0"          # all interfaces; the server itself refuses every non-LAN client with a 403
+WEB_HOST = "0.0.0.0"          # all interfaces; the server drops every non-LAN client at accept time, without a reply
 DEFAULT_WEB_PORT = 8099
 MIN_WEB_PORT, MAX_WEB_PORT = 1024, 65535
 WEB_BODY_DEADLINE = 300       # seconds: a 20 MB sound over wifi (see api_uploads); the core default is 60
