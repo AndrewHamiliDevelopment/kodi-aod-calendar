@@ -184,10 +184,13 @@ def read_auto_open_minutes() -> int:
     return xbmcaddon.Addon().getSettingInt("auto_open_idle_minutes")
 
 
-def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.now,
+def build(data_dir: str, kodi_port=None, now: Optional[Callable[[], datetime]] = None,
           ui: Optional[UiPort] = None, auto_opener: Optional[AutoOpener] = None,
           ringing_opener: Optional[RingingOpener] = None,
           mono: Optional[Callable[[], float]] = None) -> Services:
+    wall_injected = now is not None          # a test's fake wall clock: the steady clock is derived from it
+    if now is None:
+        now = datetime.now
     store = ConfigStore(os.path.join(data_dir, "config.json"))
     store.load()
     ui = ui if ui is not None else KodiUi()
@@ -216,7 +219,7 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
         on_one_shot_done=disable_one_shot,
         now=now,
         # snooze and auto-stop run on the steady clock; a test that injects the wall clock gets one derived from it
-        mono=mono if mono is not None else (time.monotonic if now is datetime.now else None),
+        mono=mono if mono is not None else (time.monotonic if not wall_injected else None),
     )
     if auto_opener is None:
         auto_opener = AutoOpener(
