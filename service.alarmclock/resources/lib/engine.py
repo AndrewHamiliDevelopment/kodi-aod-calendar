@@ -89,6 +89,7 @@ class AlarmEngine:
         self._lock = threading.RLock()
         self._fired: Set[Tuple[str, datetime]] = set()
         self._pending: List[scheduler.Fire] = []  # due while another alarm was active, to ring when it ends
+        self._closed = False  # set when `shutdown()` starts: no new ring, test ring or tick after that
         self._idle_since: datetime = now()  # when the engine last returned to idle: pending grace counts from here
         self._reset_ring()
         current = now()
@@ -122,6 +123,8 @@ class AlarmEngine:
     def tick(self) -> None:
         """Once per second. Never raises, so the service loop survives any bug here."""
         with self._lock:
+            if self._closed:
+                return
             try:
                 self._tick()
             except Exception:
@@ -129,6 +132,8 @@ class AlarmEngine:
 
     def fire_test(self, alarm_id: str) -> bool:
         with self._lock:
+            if self._closed:
+                return False
             cfg = self._get_config()
             alarm = _find(cfg, alarm_id)
             if alarm is None or self._state != IDLE:
@@ -180,7 +185,10 @@ class AlarmEngine:
         """The service is stopping (Kodi quits, the add-on is disabled): do not leave the alarm sound playing or the
         volume at the alarm's level. A ringing alarm is stopped and volume and mute restored (the media is not
         resumed), then the UI goes idle; a snoozed one only goes idle and keeps its persisted record, so the next start
-        re-arms it. Never raises, and waits at most `lock_timeout` for the engine lock so it cannot hang the stop."""
+        re-arms it. Alarms still queued behind the active one are named in one missed-alarm notification. From the
+        first line on the engine refuses new rings, test rings and ticks (the web server stays up for a moment longer).
+        Never raises, and waits at most `lock_timeout` for the engine lock so it cannot hang the stop."""
+        self._closed = True
         try:
             if not self._lock.acquire(timeout=lock_timeout):
                 log.warning("alarm engine shutdown skipped: the engine is busy")
@@ -193,6 +201,15 @@ class AlarmEngine:
             log.error("alarm engine shutdown failed: %s", traceback.format_exc())
 
     def _shutdown(self) -> None:
+        pending, self._pending = self._pending, []
+        if pending:
+            try:
+                cfg = self._get_config()
+                waiting = [f for f in pending if (_find(cfg, f.alarm_id) or {}).get("enabled")]
+                if waiting:
+                    self._safe(self._notify_missed, cfg, sorted(waiting, key=lambda f: (f.fire_at, f.alarm_id)))
+            except Exception:
+                log.error("cannot report the pending alarms at shutdown: %s", traceback.format_exc())
         if self._state == IDLE:
             return
         ringing = self._state == RINGING
@@ -206,11 +223,11 @@ class AlarmEngine:
         log.info("service stopping while an alarm is %s", self._state)
         self._reset_ring()
         if ringing:
-            self._save_ring()
             self._safe(self._playback.stop_alarm_sound, reason=reason)
             self._safe(self._playback.restore, snap, reason=reason, resume_media=False,
                        restore_volume=bool(flags.get("restore_volume")) and known,
                        restore_mute=bool(flags.get("override_mute")) and known)
+            self._save_ring()  # cleared only now: a Kodi kill in the middle of the restore is still recovered at the next start
         self._ui_call("show_idle")
 
     def recover(self) -> None:
@@ -440,6 +457,8 @@ class AlarmEngine:
     # --- ring lifecycle -------------------------------------------------------------
 
     def _begin_ring(self, cfg: dict, alarm: dict, reason: str) -> None:
+        if self._closed:
+            return
         try:
             snap, known = self._playback.snapshot(), True
         except Exception:
@@ -556,8 +575,8 @@ def _parse_ring(raw: object) -> Optional[dict]:
     if not isinstance(raw, dict) or raw.get("state") not in (RINGING, SNOOZED):
         return None
     alarm_id, reason = raw.get("alarm_id"), raw.get("reason")
-    if not isinstance(alarm_id, str) or not alarm_id or not isinstance(reason, str):
-        return None
+    if not isinstance(alarm_id, str) or not alarm_id or reason not in ("scheduled", "test"):
+        return None  # a record can only come from a scheduled or a test ring ("recovery" never starts a sound)
     used = raw.get("snoozes_used")
     volume, muted = raw.get("volume"), raw.get("muted")
     if isinstance(used, bool) or not isinstance(used, int) or not 0 <= used <= 1000:

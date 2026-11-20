@@ -458,6 +458,37 @@ def test_sfx_repeat_is_not_started_while_user_media_plays_and_the_stage_ends(mon
     assert k.now_playing["file"] == "/m/user.mkv"   # and the user's media was not touched
 
 
+def stuck_player(k, path):
+    k.start_playing(dict(type="audio", file=path, position_s=0.0, paused=False, playlist_id=None, playlist_position=None))
+
+
+def test_a_stuck_player_holding_the_alarm_sound_does_not_end_the_sfx():
+    for path in ("s.wav", "d.wav", "./s.wav"):
+        k, p, t = sfx_stage()
+        stuck_player(k, path)                  # left behind by the failed sound start: it is the alarm's own file
+        t[0] += SFX_REPEAT_SECONDS
+        p.tick()
+        assert len(names(k, "play_sfx")) == 2, path
+        assert not names(k, "stop_sfx"), path
+
+
+def test_a_player_with_other_media_still_ends_the_sfx_even_next_to_the_alarm_files():
+    k, p, t = sfx_stage()
+    stuck_player(k, "/m/user.mp3")
+    t[0] += SFX_REPEAT_SECONDS
+    p.tick()
+    assert len(names(k, "play_sfx")) == 1 and names(k, "stop_sfx")
+
+
+def test_a_player_whose_file_cannot_be_read_counts_as_other_media():
+    k, p, t = sfx_stage()
+    stuck_player(k, "s.wav")
+    k.fail_rpc.add("Player.GetItem")
+    t[0] += SFX_REPEAT_SECONDS
+    p.tick()
+    assert len(names(k, "play_sfx")) == 1 and names(k, "stop_sfx")
+
+
 def test_a_failing_player_read_keeps_the_sfx_going():
     k, p, t = sfx_stage()
     k.fail_rpc.add("Player.GetActivePlayers")

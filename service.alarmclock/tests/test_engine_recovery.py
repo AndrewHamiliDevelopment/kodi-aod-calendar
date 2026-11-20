@@ -284,6 +284,8 @@ GARBAGE = [
     dict(RINGING_RECORD, volume=101), dict(RINGING_RECORD, volume=-1), dict(RINGING_RECORD, volume=True),
     dict(RINGING_RECORD, muted="no"), snoozed_record(until=None), snoozed_record(until="tomorrow"),
     snoozed_record(until=5), snoozed_record(until="2026-11-16T06:39:00+02:00"),
+    dict(RINGING_RECORD, reason="recovery"), dict(RINGING_RECORD, reason="manual"), dict(RINGING_RECORD, reason=""),
+    snoozed_record(reason="recovery"),
 ]
 
 
@@ -379,3 +381,78 @@ def test_take_over_with_reason_recovery_is_refused():
         p.take_over(reason="recovery", sound_path="s.wav", fallback_path="d.wav",
                     ramp=VolumeRamp(20, 80, 60), override_mute=False)
     assert k.calls == []
+
+
+def test_a_record_with_the_test_reason_is_accepted(warnings):
+    r = Rig(store=RingStore(ring=dict(RINGING_RECORD, reason="test", volume=35, muted=True)), volume=80)
+    alarm_sound_playing(r.k)
+    r.engine.recover()
+    assert r.k.volume == 35 and r.state == "idle"
+
+
+# --- shutdown ordering, closing, pending alarms (final re-review M2 to M4) ----------------------------------
+
+def test_shutdown_clears_the_ring_record_only_after_the_stop_and_the_restore():
+    seen = []
+    pb = mock_playback()
+    r = Rig(playback=pb, store=RingStore())
+    pb.stop_alarm_sound.side_effect = lambda **kw: seen.append(("stop", r.store.ring is not None))
+    pb.restore.side_effect = lambda *a, **kw: seen.append(("restore", r.store.ring is not None))
+    r.ring()
+    assert r.store.ring is not None
+    r.engine.shutdown()
+    assert seen == [("stop", True), ("restore", True)]      # a kill in the middle still leaves the record for recovery
+    assert r.store.ring is None
+
+
+def test_fire_test_after_shutdown_refuses_without_playing():
+    r = Rig(store=RingStore())
+    r.engine.shutdown()
+    calls = len(r.k.calls)
+    assert r.engine.fire_test("a1") is False
+    assert r.state == "idle" and len(r.k.calls) == calls and r.store.ring is None
+    assert not r.ui.events_contain("show_ringing")
+
+
+def test_ticks_after_shutdown_ring_nothing():
+    r = Rig(store=RingStore())
+    r.engine.shutdown()
+    r.tick_at(6, 30, 0)                             # an alarm is due, but the engine is closed
+    assert r.state == "idle" and r.k.mutating_calls == []
+    assert not r.ui.events_contain("show_ringing")
+
+
+def test_shutdown_while_ringing_does_not_let_a_following_tick_ring_again():
+    r = Rig(alarms=[make_alarm(), make_alarm(id="b", label="Backup", time="06:35")], store=RingStore())
+    r.ring()
+    r.engine.shutdown()
+    r.tick_at(6, 35, 0)
+    assert r.state == "idle" and r.engine.fire_test("b") is False
+
+
+def test_pending_alarms_are_named_in_one_notification_at_shutdown():
+    r = Rig(alarms=[make_alarm(), make_alarm(id="b", label="Backup", time="06:35")], store=RingStore())
+    r.ring()
+    r.tick_at(6, 35, 0)                             # B is due behind the ringing A
+    assert r.ui.notifies == []
+    r.engine.shutdown()
+    assert r.ui.notifies == ["Missed alarm: Backup 06:35"]
+
+
+def test_several_pending_alarms_make_one_summary_and_a_deleted_one_is_left_out():
+    alarms = [make_alarm(), make_alarm(id="b", label="B", time="06:31"), make_alarm(id="c", label="C", time="06:32"),
+              make_alarm(id="d", label="D", time="06:33")]
+    r = Rig(alarms=alarms, store=RingStore())
+    r.ring()
+    for minute in (31, 32, 33):
+        r.tick_at(6, minute, 0)
+    r.cfg["alarms"] = [a for a in r.cfg["alarms"] if a["id"] != "d"]
+    r.engine.shutdown()
+    assert r.ui.notifies == ["Missed 2 alarms"]
+
+
+def test_shutdown_without_pending_alarms_sends_no_notification():
+    r = Rig(store=RingStore())
+    r.ring()
+    r.engine.shutdown()
+    assert r.ui.notifies == []

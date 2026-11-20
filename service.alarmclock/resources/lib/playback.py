@@ -513,13 +513,24 @@ class Playback(PlaybackReader):
         self._reset_alarm()
 
     def _other_media_playing(self) -> bool:
-        """True when a player is active. In the sfx stage the alarm itself plays through no player at all, so
-        anything active is the user's. A failing read counts as no (the sfx is the last resort, keep it going)."""
+        """True when a player is active that is not the alarm's own sound. In the sfx stage the alarm plays through no
+        player at all, so anything active is the user's, except a player still holding the alarm's own sound or its
+        fallback (a stuck player left behind by the failed sound start): that one must not end the last-resort sfx. A
+        failing read of the player list counts as no (the sfx is the last resort, keep it going); a player whose file
+        cannot be read counts as other media."""
         try:
-            return bool(self._active_players())
+            players = self._active_players()
         except KodiRpcError as exc:
             log.warning("Player.GetActivePlayers failed: %s", exc)
             return False
+        own = {os.path.normpath(p) for p in (self._sound_path, self._fallback_path) if isinstance(p, str) and p}
+        for player in players:
+            reply = self._try_rpc("Player.GetItem", {"playerid": player["playerid"], "properties": ["file"]})
+            item = ((reply or {}).get("result") or {}).get("item") or {}
+            playing = item.get("file")
+            if not isinstance(playing, str) or os.path.normpath(playing) not in own:
+                return True
+        return False
 
     def _read_volume_mute(self) -> Optional[tuple]:
         reply = self._try_rpc("Application.GetProperties", {"properties": ["volume", "muted"]})
