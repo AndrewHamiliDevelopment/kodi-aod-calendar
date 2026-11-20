@@ -99,7 +99,10 @@ def test_cec_wake_sits_with_the_alarm_screen_settings_and_old_ids_are_not_renumb
     (group,) = [g for g in ET.parse(SETTINGS).getroot().iter("group") if g.get("label") == "30016"]
     assert [s.get("id") for s in group.findall("setting")] == ["ringing_ok_action", "ringing_back_action", "cec_wake"]
     assert strings["30016"] == "Alarm screen" and strings["30024"].startswith("Show the cover image")
-    assert [int(i) for i in strings][-5:] == [30025, 30026, 30027, 30028, 30029]
+    ids = [int(i) for i in strings]
+    start = ids.index(30025)
+    assert ids[start:start + 5] == [30025, 30026, 30027, 30028, 30029]       # in place, not renumbered
+    assert ids[:start] == sorted(ids[:start]) and all(i < 30025 for i in ids[:start])
 
 
 # --- CEC wake ---------------------------------------------------------------------------------------------------------

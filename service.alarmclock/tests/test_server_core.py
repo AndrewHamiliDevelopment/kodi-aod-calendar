@@ -1429,8 +1429,19 @@ def test_an_idle_keepalive_connection_is_closed_at_the_first_byte_timeout(make_e
     try:
         s.sendall(PING)
         s.settimeout(3)
-        assert s.recv(4096).startswith(b"HTTP/1.1 200")
-        assert _read_to_eof(s) == b""
+        raw = b""
+        while b"\r\n\r\n" not in raw:                    # the whole first response: headers, then Content-Length bytes
+            chunk = s.recv(4096)
+            assert chunk, "closed before answering"
+            raw += chunk
+        head, _, body = raw.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 200")
+        length = int([l.split(b":")[1] for l in head.lower().split(b"\r\n") if l.startswith(b"content-length:")][0])
+        while len(body) < length:
+            chunk = s.recv(4096)
+            assert chunk, "closed mid-body"
+            body += chunk
+        assert _read_to_eof(s) == b""                       # only now: the idle keep-alive connection is closed
     finally:
         s.close()
 
@@ -1610,7 +1621,14 @@ def test_rate_key_unit():
 def test_ipv6_clients_share_the_budget_per_64(make_env, monkeypatch):
     e = make_env()
     addresses = iter(["fd00::1", "fd00::2", "fd00::3", "fd00::dead:beef", "fd00::4", "fd00::5"])
-    monkeypatch.setattr(ApiServer, "resolve_client_ip", lambda self, addr: next(addresses))
+    assigned = {}                      # peer port -> address: one address per connection, however often the seam is asked
+
+    def per_connection(self, addr):
+        if addr[1] not in assigned:
+            assigned[addr[1]] = next(addresses)
+        return assigned[addr[1]]
+
+    monkeypatch.setattr(ApiServer, "resolve_client_ip", per_connection)
     codes = [e.client.post_json("/api/login", {"password": "bad"}).status for _ in range(6)]
     assert codes == [401] * 5 + [429]
     monkeypatch.setattr(ApiServer, "resolve_client_ip", lambda self, addr: "fd00:0:0:1::7")  # another /64
