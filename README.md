@@ -86,8 +86,9 @@ network you trust and never forward the port to the internet.
 
 - If Kodi crashes or the service stops while an alarm rings, the service restores the volume and mute state from before the alarm at the
   next start and stops a leftover alarm sound; a snooze that was running and is still inside the grace window is re-armed.
-- Snooze and auto-stop timers fire on whichever of the wall clock or the monotonic clock is due first, so a suspend of the box does not
-  delay them.
+- A snooze fires on whichever of the wall clock or the monotonic clock is due first, so a suspend of the box does not delay it.
+  Auto-stop follows the monotonic clock only, so a clock correction (NTP, daylight saving) never silences a ringing alarm early;
+  after a suspend it simply ends late. An alarm that falls due while another one is snoozed or ringing waits and rings when that one ends.
 
 ## Alarms need Kodi awake
 

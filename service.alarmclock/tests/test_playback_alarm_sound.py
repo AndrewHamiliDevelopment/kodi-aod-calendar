@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from resources.lib import log
+
 from resources.lib.playback import (
-    QUICK_END_LIMIT, QUICK_END_SECONDS, SFX_REPEAT_SECONDS, STALE_EVENT_SECONDS, Playback,
+    QUICK_END_LIMIT, QUICK_END_SECONDS, RATE_MAX_RESTARTS, RATE_MIN_AVERAGE_SECONDS, SFX_REPEAT_SECONDS, STALE_EVENT_SECONDS, Playback,
     VolumeRamp,
 )
 from tests.fakes import FakeKodi
@@ -462,3 +464,85 @@ def test_a_failing_player_read_keeps_the_sfx_going():
     t[0] += SFX_REPEAT_SECONDS
     p.tick()
     assert len(names(k, "play_sfx")) == 2
+
+
+# --- the restart-rate guard: a sound that ends just past the quick window, again and again -------------------------
+
+def warnings_of(monkeypatch):
+    lines = []
+    monkeypatch.setattr(log, "warning", lambda msg, *args: lines.append(msg % args if args else msg))
+    return lines
+
+
+def test_rate_guard_constants():
+    assert RATE_MAX_RESTARTS == 20 and RATE_MIN_AVERAGE_SECONDS == 1.0
+
+
+def test_a_sound_that_ends_after_a_third_of_a_second_forever_falls_back_to_the_default(monkeypatch):
+    lines = warnings_of(monkeypatch)
+    k, p, t = make()
+    take_over(p)
+    for _ in range(RATE_MAX_RESTARTS):                 # 0.4 s each: past QUICK_END_SECONDS, so never a "quick end"
+        t[0] += 0.4
+        k.fire_ended()
+    assert p._stage == "custom" and not names(k, "play_sfx")      # 20 restarts are still allowed
+    t[0] += 0.4
+    k.fire_ended()                                      # the 21st within 60 s, average 0.4 s
+    assert p._stage == "default" and names(k, "play_file")[-1] == ("play_file", "d.wav")
+    assert len([m for m in lines if "restarted" in m]) == 1
+    assert p._quick_ends < QUICK_END_LIMIT                # it was the rate guard, not the quick-end counter
+
+
+def test_the_guard_falls_back_one_stage_at_a_time_down_to_the_sfx(monkeypatch):
+    lines = warnings_of(monkeypatch)
+    k, p, t = make()
+    take_over(p)
+    for _ in range(RATE_MAX_RESTARTS + 1):
+        t[0] += 0.4
+        k.fire_ended()
+    assert p._stage == "default"
+    for _ in range(RATE_MAX_RESTARTS):
+        t[0] += 0.4
+        k.fire_ended()
+    assert p._stage == "default"                          # the history restarted with the new stage
+    t[0] += 0.4
+    k.fire_ended()
+    assert p._stage == "sfx" and names(k, "play_sfx")
+    assert len([m for m in lines if "restarted" in m]) == 2
+
+
+def test_a_legitimately_short_sound_looping_every_one_and_a_half_seconds_is_never_replaced(monkeypatch):
+    lines = warnings_of(monkeypatch)
+    k, p, t = make()
+    take_over(p)
+    for _ in range(90):                                   # a 1.5 s beep for 135 s: about 40 restarts a minute
+        t[0] += 1.5
+        k.fire_ended()
+    assert p._stage == "custom" and not names(k, "play_sfx")
+    assert names(k, "play_file") == [("play_file", "s.wav")] * 91
+    assert not [m for m in lines if "restarted" in m]
+
+
+def test_endings_older_than_a_minute_do_not_count(monkeypatch):
+    warnings_of(monkeypatch)
+    k, p, t = make()
+    take_over(p)
+    for _ in range(15):
+        t[0] += 0.4
+        k.fire_ended()
+    t[0] += 70.0                                          # a long pause: the first fifteen leave the 60 s window
+    k.fire_ended()
+    for _ in range(14):
+        t[0] += 0.4
+        k.fire_ended()
+    assert p._stage == "custom"                           # 15 in the window, not more than 20
+
+
+def test_the_average_decides_not_a_single_short_ending(monkeypatch):
+    warnings_of(monkeypatch)
+    k, p, t = make()
+    take_over(p)
+    for i in range(RATE_MAX_RESTARTS + 5):                # mostly long plays with an occasional short one: average > 1 s
+        t[0] += 0.4 if i % 5 == 0 else 2.0
+        k.fire_ended()
+    assert p._stage == "custom"

@@ -43,6 +43,13 @@ RESTORE_RETRY_SECONDS = 0.3
 SFX_REPEAT_SECONDS = 10.5  # playSFX plays a short clip once; repeat it a little after it ends
 QUICK_END_SECONDS = 0.3  # a sound that ends sooner than this after starting failed (a short sound ending is fine)
 QUICK_END_LIMIT = 3  # consecutive failed endings (errors, or ends within QUICK_END_SECONDS) before falling back a stage
+# A broken-but-openable sound can report isPlaying and end a little later than QUICK_END_SECONDS (drain or callback
+# delay), so it never counts as a quick end and would loop silently forever. Rate guard: more than RATE_MAX_RESTARTS
+# endings inside RATE_WINDOW_SECONDS with an average play time under RATE_MIN_AVERAGE_SECONDS falls back one stage. A
+# legitimately short sound (a 1.5 s beep: about 40 restarts a minute) plays longer than that on average and is left alone.
+RATE_WINDOW_SECONDS = 60.0
+RATE_MAX_RESTARTS = 20
+RATE_MIN_AVERAGE_SECONDS = 1.0
 STALE_EVENT_SECONDS = 3.0  # how long a failed start may still produce a stale error event
 
 STAGE_CUSTOM, STAGE_DEFAULT, STAGE_SFX = "custom", "default", "sfx"
@@ -342,6 +349,7 @@ class Playback(PlaybackReader):
         self._last_start = 0.0
         self._last_sfx = 0.0
         self._quick_ends = 0
+        self._ends: list = []  # (clock, play time) of the recent endings, for the rate guard
         self._replaying = False
 
     # --- gated entry points ---------------------------------------------------------
@@ -427,7 +435,10 @@ class Playback(PlaybackReader):
                 self._expected_stale -= 1
                 log.debug("ignoring a stale player event from a failed start")
                 return
-            if error or self._clock() - self._last_start < QUICK_END_SECONDS:
+            now = self._clock()
+            played = now - self._last_start
+            self._ends = [(t, d) for t, d in self._ends if now - t <= RATE_WINDOW_SECONDS] + [(now, played)]
+            if error or played < QUICK_END_SECONDS:
                 self._quick_ends += 1
             else:
                 self._quick_ends = 0
@@ -435,6 +446,13 @@ class Playback(PlaybackReader):
             if self._quick_ends >= QUICK_END_LIMIT:
                 stage = _STAGES[_STAGES.index(stage) + 1]
                 log.warning("alarm sound keeps ending at once, falling back to %s", stage)
+            elif (len(self._ends) > RATE_MAX_RESTARTS
+                  and sum(d for _, d in self._ends) / len(self._ends) < RATE_MIN_AVERAGE_SECONDS):
+                stage = _STAGES[_STAGES.index(stage) + 1]
+                log.warning("alarm sound restarted %d times within %d s with an average play time under %.0f s, "
+                            "falling back to %s", len(self._ends), int(RATE_WINDOW_SECONDS), RATE_MIN_AVERAGE_SECONDS, stage)
+            if stage != self._stage:
+                self._ends = []
             self._replaying = True
             try:
                 self._start_from(stage)

@@ -58,16 +58,78 @@ def test_a_pending_alarm_is_logged_once_not_every_second(infos):
     assert len([line for line in infos if "pending" in line]) == 1
 
 
-def test_a_pending_alarm_past_its_grace_period_is_dropped_with_one_missed_notice():
+def test_a_pending_alarm_is_not_dropped_while_another_alarm_is_still_active():
+    """The grace window of a pending alarm counts from when the engine returns to idle, not from its due time."""
     r = backup_rig()
     r.ring()
     at(r, D(6, 35, 0))
-    at(r, D(6, 40, 1))                                    # grace is 5 minutes: B is too late now
-    assert r.ui.notifies == ["Missed alarm: Backup 06:35"]
-    assert r.engine.status()["alarm_id"] == "a1"          # A is still ringing
+    at(r, D(6, 40, 1))                                    # more than 5 minutes after B was due, but A is still ringing
+    assert r.ui.notifies == []
+    assert r.engine.status()["alarm_id"] == "a1"
+    r.clock = D(6, 41, 0)
     r.engine.dismiss()
-    at(r, D(6, 40, 2))
-    assert r.state == "idle" and r.ui.notifies == ["Missed alarm: Backup 06:35"]
+    at(r, D(6, 41, 1))
+    assert r.state == "ringing" and r.engine.status()["alarm_id"] == "b"      # B rings at once
+    r.engine.dismiss()
+    at(r, D(6, 41, 2))
+    assert r.state == "idle" and r.ui.notifies == []
+
+
+def test_a_backup_due_four_minutes_into_a_snooze_rings_when_that_alarm_ends():
+    r = Rig(alarms=[make_alarm(), make_alarm(id="b", label="Backup", time="06:34")])   # grace 5, snooze 9 (the defaults)
+    r.ring()
+    assert r.engine.snooze()                              # A snoozed to 06:39
+    at(r, D(6, 34, 0))                                    # B is due four minutes into the snooze
+    r.clock = D(6, 40, 0)
+    assert r.engine.dismiss()                             # A is cancelled at 06:40, six minutes after B was due
+    at(r, D(6, 40, 1))
+    assert r.state == "ringing" and r.engine.status()["alarm_id"] == "b"
+
+
+def test_a_backup_waits_through_the_snooze_and_the_second_ring_of_the_first_alarm():
+    r = Rig(alarms=[make_alarm(), make_alarm(id="b", label="Backup", time="06:34")])
+    r.ring()
+    assert r.engine.snooze()                              # A snoozed to 06:39
+    at(r, D(6, 34, 0))                                    # B due four minutes into the snooze
+    r.refire()                                            # A rings again at 06:39 (B is five minutes old)
+    at(r, D(6, 41, 0))
+    assert r.engine.status()["alarm_id"] == "a1" and r.ui.notifies == []
+    r.clock = D(6, 42, 0)
+    r.engine.dismiss()
+    at(r, D(6, 42, 1))
+    assert r.state == "ringing" and r.engine.status()["alarm_id"] == "b"
+
+
+def test_a_backup_due_long_before_the_first_alarm_is_dismissed_rings_at_once():
+    r = backup_rig()
+    r.ring()
+    at(r, D(6, 35, 0))                                    # B due, pending
+    at(r, D(6, 50, 0))                                    # A has rung for 20 minutes (auto-stop is 30)
+    assert r.engine.status()["alarm_id"] == "a1"
+    r.clock = D(6, 50, 5)
+    r.engine.dismiss()
+    at(r, D(6, 50, 6))
+    assert r.engine.status()["alarm_id"] == "b" and r.state == "ringing"
+
+
+def test_two_backups_queue_and_ring_one_after_another():
+    r = Rig(alarms=[make_alarm(), make_alarm(id="b", label="B", time="06:35"), make_alarm(id="c", label="C", time="06:36")])
+    r.ring()
+    at(r, D(6, 35, 0))
+    at(r, D(6, 36, 0))
+    r.clock = D(6, 50, 0)
+    r.engine.dismiss()
+    at(r, D(6, 50, 1))
+    assert r.engine.status()["alarm_id"] == "b"
+    at(r, D(6, 50, 30))
+    assert r.engine.status()["alarm_id"] == "b"           # C keeps waiting behind B
+    r.clock = D(6, 52, 0)
+    r.engine.dismiss()
+    at(r, D(6, 52, 1))
+    assert r.engine.status()["alarm_id"] == "c" and r.state == "ringing"
+    r.engine.dismiss()
+    at(r, D(6, 52, 2))
+    assert r.state == "idle" and r.ui.notifies == []
 
 
 def test_a_pending_alarm_that_is_deleted_or_disabled_meanwhile_does_not_ring():
@@ -199,14 +261,44 @@ def test_a_forward_wall_step_or_a_suspend_rings_a_snooze_at_once():
     assert r.state == "ringing"
 
 
-def test_auto_stop_fires_on_whichever_clock_is_due_first():
+def test_a_forward_wall_clock_step_does_not_auto_stop_a_ringing_alarm():
     r, steady = steady_rig()
     at(r, T(2026, 11, 1, 1, 55, 0))
-    assert r.state == "ringing"                            # auto-stop after 30 minutes: wall 02:25, steady 2800
+    assert r.state == "ringing"                            # auto-stop after 30 minutes: steady 1000 + 1800
     steady.value += 100
-    at(r, T(2026, 11, 1, 2, 24, 59))
+    at(r, T(2026, 11, 1, 2, 35, 0))                        # an NTP correction: 40 minutes forward, past the wall deadline
     assert r.state == "ringing"
-    at(r, T(2026, 11, 1, 2, 25, 0))                        # wall deadline first (the steady clock was frozen)
+    steady.value = 2799
+    at(r, T(2026, 11, 1, 2, 40, 0))
+    assert r.state == "ringing"
+    steady.value = 2800
+    at(r, T(2026, 11, 1, 2, 41, 0))                        # the steady clock decides
+    assert r.state == "idle"
+
+
+def test_a_dst_spring_forward_keeps_the_ring_length():
+    r, steady = steady_rig(start=T(2026, 3, 8, 1, 50, 0))
+    at(r, T(2026, 3, 8, 1, 55, 0))
+    assert r.state == "ringing"
+    steady.value += 240
+    at(r, T(2026, 3, 8, 3, 59, 0))                         # 02:00 became 03:00: the wall clock jumped an hour
+    assert r.state == "ringing"
+    steady.value = 1000 + 1799
+    at(r, T(2026, 3, 8, 4, 24, 59))
+    assert r.state == "ringing"
+    steady.value = 1000 + 1800
+    at(r, T(2026, 3, 8, 4, 25, 0))
+    assert r.state == "idle"
+
+
+def test_a_suspend_during_a_ring_leaves_the_auto_stop_late_and_the_alarm_audible():
+    r, steady = steady_rig()
+    at(r, T(2026, 11, 1, 1, 55, 0))
+    steady.value += 10
+    at(r, T(2026, 11, 1, 4, 0, 0))                         # the box slept for two hours: the steady clock stood still
+    assert r.state == "ringing" and r.k.now_playing is not None      # still audible
+    steady.value = 1000 + 1800
+    at(r, T(2026, 11, 1, 4, 1, 0))
     assert r.state == "idle"
 
 
@@ -218,6 +310,15 @@ def test_auto_stop_follows_the_steady_clock_when_the_wall_clock_steps_back():
     assert r.state == "ringing"
     steady.value = 2800
     at(r, T(2026, 11, 1, 0, 31, 0))
+    assert r.state == "idle"
+
+
+def test_without_a_steady_clock_auto_stop_follows_the_wall_clock():
+    r = Rig()
+    r.ring()
+    r.tick_at(6, 59, 59)
+    assert r.state == "ringing"
+    r.tick_at(7, 0, 0)
     assert r.state == "idle"
 
 

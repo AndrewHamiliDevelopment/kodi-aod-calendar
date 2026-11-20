@@ -7,7 +7,7 @@ v1.0.0 (2026-11-20)
 - Safety rules: playback is only touched by alarms, a Host check, upload limits, and a restore check after every alarm
 - Crash and stop recovery: after a Kodi crash or service stop during an alarm the volume is restored at the next start and a snooze still within the grace window is re-armed
 - Hardened web server: a Host check (extra names in the "Extra host names" setting), per-route request limits, login rate limits per address and overall, JSON bodies must be application/json
-- Snooze and auto-stop timers fire on whichever of the wall clock or the monotonic clock is due first, so a suspend does not delay them
+- Snooze fires on whichever of the wall clock or the monotonic clock is due first; auto-stop follows the monotonic clock only, so a clock step never silences a ringing alarm
 
 Bundled assets and licenses
 - Add-on code: GPL-2.0-or-later (LICENSE.txt holds the GPL-2.0 text; its section 9 is the "or any later version" grant)

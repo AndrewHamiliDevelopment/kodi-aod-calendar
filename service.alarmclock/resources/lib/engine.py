@@ -60,11 +60,17 @@ class LastTickStore(Protocol):
 
 
 class AlarmEngine:
-    """The alarm lifecycle. Snooze and auto-stop deadlines are kept on two clocks: the wall clock (what the user sees)
-    and a steady clock (`mono`). A deadline is due when EITHER says so: a wall clock stepped back (DST fall-back,
-    an NTP correction) cannot stretch it, because the steady clock still fires on time; a steady clock that stood still
-    (the device was suspended: `time.monotonic` does not count that time on Linux) or a wall clock stepped forward
-    cannot make it late, because the wall deadline fires at once."""
+    """The alarm lifecycle. Deadlines are kept on two clocks: the wall clock (what the user sees) and a steady clock
+    (`mono`).
+
+    A SNOOZE is due when EITHER says so: a wall clock stepped back (DST fall-back, an NTP correction) cannot stretch
+    it, because the steady clock still fires on time; a steady clock that stood still (the device was suspended:
+    `time.monotonic` does not count that time on Linux) or a wall clock stepped forward cannot make it late, because the
+    wall deadline fires at once. Ringing early is the safe direction.
+
+    AUTO-STOP is decided on the steady clock ONLY: silencing an alarm early is the unsafe direction, so a wall clock
+    that steps forward (NTP +40 minutes, DST spring-forward) must not end a ring. A suspend leaves the stop late (the
+    alarm stays audible). Without an injected steady clock the steady clock is derived from the wall clock (tests)."""
 
     def __init__(self, get_config: Callable[[], dict], playback: Playback, ui: UiPort,
                  resolve_sound: Callable[[dict], str], default_sound_path: str,
@@ -83,6 +89,7 @@ class AlarmEngine:
         self._lock = threading.RLock()
         self._fired: Set[Tuple[str, datetime]] = set()
         self._pending: List[scheduler.Fire] = []  # due while another alarm was active, to ring when it ends
+        self._idle_since: datetime = now()  # when the engine last returned to idle: pending grace counts from here
         self._reset_ring()
         current = now()
         stored = last_tick_store.load()
@@ -346,8 +353,7 @@ class AlarmEngine:
         else:
             try:
                 span = timedelta(minutes=alarm["auto_stop_minutes"])
-                expired = (now >= self._ring_started + span
-                           or self._mono_now() - self._ring_started_mono >= span.total_seconds())
+                expired = self._mono_now() - self._ring_started_mono >= span.total_seconds()   # steady clock only
             except (OverflowError, TypeError, ValueError):
                 log.error("auto-stop time of %s is unusable (%r), ending the alarm", alarm["id"], alarm["auto_stop_minutes"])
                 expired = True
@@ -374,15 +380,18 @@ class AlarmEngine:
             self._safe(self._notify_missed, cfg, sorted(skipped, key=lambda f: (f.fire_at, f.alarm_id)))
 
     def _expire_pending(self, cfg: dict, now: datetime, grace: int) -> List[scheduler.Fire]:
-        """Drop the pending occurrences that are past the grace period (returned: they count as missed) or whose
-        alarm was deleted or disabled meanwhile (not returned)."""
+        """Drop the pending occurrences whose alarm was deleted or disabled meanwhile (not returned) and, once the
+        engine is idle again, those still past the grace period (returned: they count as missed). The grace window of a
+        pending occurrence counts from when the engine returned to idle (or its due time, if later): an alarm that
+        waited behind another one that snoozed or rang for a long time still rings when that one ends."""
         keep, missed = [], []
+        idle = self._state == IDLE
         for fire in self._pending:
             alarm = _find(cfg, fire.alarm_id)
             if alarm is None or not alarm["enabled"]:
                 log.info("dropping alarm %s due at %s: it was deleted or disabled", fire.alarm_id,
                          fire.fire_at.isoformat())
-            elif now - fire.fire_at > timedelta(minutes=grace):
+            elif idle and now - max(fire.fire_at, self._idle_since) > timedelta(minutes=grace):
                 log.info("alarm %s due at %s waited too long behind another alarm", fire.alarm_id,
                          fire.fire_at.isoformat())
                 missed.append(fire)
@@ -500,6 +509,7 @@ class AlarmEngine:
         scheduled = reason == "scheduled"
         alarm_id, snoozed, known = self._alarm_id, self._state == SNOOZED, self._volume_known
         self._reset_ring()
+        self._idle_since = self._now()
         self._save_ring()  # the ring is over: nothing left to recover
         if not snoozed:
             self._safe(self._playback.stop_alarm_sound, reason=reason)
