@@ -2,7 +2,7 @@
 """Generate the AOD digit sprites (0-9 and the colon) in three weights.
 
 Original artwork drawn from geometric strokes (lines, arcs, round caps); no fonts and no third-party
-glyphs. Released CC0 / public domain.
+glyphs. The generated artwork is part of the add-on and licensed under GPL-2.0-or-later like the rest.
 
 Output: resources/media/digits/<style>/<name>.png for style in thin|regular|bold and name in
 0..9|colon. Every sprite is round(ADVANCE[ch] * 480) wide and 480 high, RGBA, pure white with

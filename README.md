@@ -1,5 +1,9 @@
 # Alarm Clock and Always-On Display for Kodi
 
+Copyright the add-on's authors. Licensed under GPL-2.0-or-later: you may use, change and share it under the terms of the GNU General
+Public License, version 2 or (at your option) any later version. `service.alarmclock/LICENSE.txt` holds the GPL-2.0 text; its
+section 9 is the "or any later version" grant. The file ships inside the add-on zip.
+
 `service.alarmclock` turns a Kodi box into an always-on clock (digital, analog, calendar or a custom layout) with a full alarm clock:
 repeats, snooze, a volume ramp and your own alarm sounds. Everything is set up from a web page on your home network. Normal
 playback is never touched except when an alarm fires: the alarm takes over, then the previous playback is restored.
@@ -31,7 +35,7 @@ playback is never touched except when an alarm fires: the alarm takes over, then
 - The web password is generated on first start and shown in the add-on settings (Settings > Add-ons > My add-ons > Services >
   Alarm Clock and Always-On Display > Configure > Web UI). You can replace it with your own.
 - Open the web UI from any computer or phone on the same network: `http://<kodi-ip>:8099/` (the exact address is also written to
-  `kodi.log`, see "web server listening" below).
+  `kodi.log`, see "web UI listening" below).
 - Open the clock on the TV with Programs > Add-ons > Alarm Clock and Always-On Display, or use it as the screensaver (below).
 
 ## Upgrade
@@ -51,11 +55,39 @@ you have used until the new version has proved itself.
 The web UI and API are plain HTTP: there is no TLS, so the password and everything you upload travel unencrypted. Use it on a
 network you trust and never forward the port to the internet.
 
-- Only clients with a private, loopback or link-local address are served; any other client gets 403.
-- Every request needs the password (token or password; the API refuses to start without one).
+- Only clients with a private, loopback, link-local or IPv6 unique-local address are served. The server listens on all
+  interfaces, but connections from outside the home network (non-private addresses) are dropped without a reply.
+- Every API request needs the password (`Authorization: Bearer <password>`, or the session cookie you get by signing in; the web UI
+  will not start without a password). The page shell (`index.html`, the JavaScript and CSS) and the bundled built-in images
+  (`/builtin/*.png`) are public: they hold no data of yours.
 - A Host check stops other web sites from reaching the box through your browser (DNS rebinding): you can use the box's IP address,
   `localhost` or its own hostname. If you reach it by another name (for example `libreelec.lan`), add that name in the add-on
   setting "Extra host names for the web UI", separated by commas. Any other name is refused.
+
+### Security notes
+
+- **Plain HTTP on the LAN, no TLS.** Anyone who can watch your network traffic can read the password and the data.
+- **Session cookie.** The web UI signs you in with a cookie named `alarmclock_session` (random, kept in memory only, valid for 12 hours,
+  lost when the add-on restarts). It is `HttpOnly` and `SameSite=Strict` but has no `Secure` flag (that needs HTTPS), and cookies are
+  not scoped to a port: browsers also send it to other web servers on the same IP address, such as Kodi's own web interface.
+- **The password is stored as plain text** in `userdata/addon_data/service.alarmclock/settings.xml`. Other add-ons can read it and, on
+  LibreELEC, so can anyone who can reach the Userdata Samba share. Use a password that you use nowhere else (the add-on warns about
+  one shorter than 8 characters).
+- **Rate limits.** Failed login and Bearer attempts are limited per client address (5 failures per minute) and for all clients together
+  (30 per minute); then the answer is 429 until the minute is over. A valid session keeps working.
+- **Host header.** Requests are refused (HTTP 421) unless the Host header is an IP address, `localhost`, the box's own hostname (with
+  or without `.local`) or a name you listed in the `web_ui_allowed_hosts` setting.
+- **Request types and limits.** JSON API bodies must be sent as `application/json` (415 otherwise). Uploads are limited per file
+  (images 5 MB, sounds 20 MB) and in total (images 50 MB, sounds 100 MB, 413 `quota_exceeded`); when the device's storage is full the
+  answer is 507 `storage_full`.
+- **Labels on the TV.** `[` and `]` in alarm labels and custom texts are shown as `(` and `)`, so a text cannot inject Kodi label markup.
+
+## Crash and suspend behaviour
+
+- If Kodi crashes or the service stops while an alarm rings, the service restores the volume and mute state from before the alarm at the
+  next start and stops a leftover alarm sound; a snooze that was running and is still inside the grace window is re-armed.
+- Snooze and auto-stop timers fire on whichever of the wall clock or the monotonic clock is due first, so a suspend of the box does not
+  delay them.
 
 ## Alarms need Kodi awake
 
@@ -67,12 +99,12 @@ screen is woken automatically when an alarm rings; with `cec_wake` on it also as
 
 - **Open it:** Programs > Add-ons > Alarm Clock and Always-On Display (it runs the add-on script, which opens the clock), or bind a key to `RunScript(service.alarmclock)`.
 - **Screensaver:** choose the add-on under Settings > Interface > Screensaver > Screensaver mode. Any key press leaves it.
-- **Idle auto-open:** set "Open the clock after this many idle minutes" (0 = never). It opens only when nothing is playing and nobody
+- **Idle auto-open:** set "Open the clock after this many idle minutes" (0 = never). It opens only when nothing is playing (with the music mode on, audio does not count) and nobody
   has used the device for that long. With the add-on chosen as the screensaver you can leave it at 0.
 - **While an alarm rings:** OK snoozes and Back or Stop dismisses (both can be swapped in the settings).
 - **Music mode:** by default the clock does not open during music. Turn on "Keep the clock on screen while music plays" to let it
   open and stay while audio plays (it still closes when a video starts); it shows the song title, artist and optionally the cover
-  art, and only reads what is playing.
+  art, and only reads what is playing. While the clock is open during audio it also holds the screensaver off.
 - **Display modes** (digital, analog, calendar, custom with templates and layers), alarms, sounds and images are edited in the web UI.
 
 ## Settings
@@ -83,7 +115,7 @@ Settings > Add-ons > My add-ons > Services > Alarm Clock and Always-On Display >
 |---|---|---|
 | Web UI | Enable the web UI (`web_ui_enabled`) | Serves the editor and API to the LAN. |
 | Web UI | Web UI port (`web_ui_port`) | Listening port, 1024 to 65535, default 8099. |
-| Web UI | Web UI password (`web_ui_password`) | Generated on first start; replace it or clear it to generate a new one. |
+| Web UI | Web UI password (`web_ui_password`) | Generated on first start; replace it or clear it to generate a new one. Stored as plain text (see Security notes). |
 | Web UI | Extra host names for the web UI (`web_ui_allowed_hosts`) | Extra names allowed in the Host check. |
 | Alarm screen | While an alarm rings, the OK button (`ringing_ok_action`) | Snooze or dismiss. |
 | Alarm screen | While an alarm rings, the Back and Stop buttons (`ringing_back_action`) | Snooze or dismiss. |
@@ -99,11 +131,11 @@ Settings > Add-ons > My add-ons > Services > Alarm Clock and Always-On Display >
 Look at `kodi.log` (on LibreELEC: `/storage/.kodi/temp/kodi.log`); the add-on's lines start with `[service.alarmclock]`:
 
 ```
-grep "service.alarmclock" /storage/.kodi/temp/kodi.log | grep -E "service started|web server listening|alarm ringing|restore verify"
+grep "service.alarmclock" /storage/.kodi/temp/kodi.log | grep -E "service started|web UI listening|alarm ringing|restore verify"
 ```
 
 - `service started with N alarms`: the service is up and loaded N alarms.
-- `web server listening on <host>:<port>`: the web UI is reachable at that address.
+- `web UI listening: http://<ip>:<port>/` (or `web UI listening on port N` when the box's address is unknown): the web UI is reachable at that address.
 - `alarm ringing: <label> (<id>)`: an alarm fired.
 - `restore verify`: the volume and mute check after an alarm; it should show the values you wanted.
 - Turn on "Write debug lines to the Kodi log" for more detail; turn it off again afterwards.
@@ -140,10 +172,11 @@ cd service.alarmclock && ../.venv/bin/python tools/dev_server.py --seed
 Layout:
 
 - `service.alarmclock/` is the add-on: `addon.xml`, `service.py`, `default.py`, `screensaver.py`, `resources/` (lib, web, media, skins,
-  sounds, language, `settings.xml`), `changelog.txt`, `icon.png`, `fanart.jpg`.
+  sounds, language, `settings.xml`), `changelog.txt`, `LICENSE.txt`, `icon.png`, `fanart.jpg`.
 - `service.alarmclock/tests/` (pytest) and `web-tests/` (node) are not shipped; neither is `tools/`, which holds the asset generators
-  (`generate_default_alarm.py`, `generate_digits.py`, `generate_faces.py`, `generate_store_assets.py`), the dev server and
-  `build_zip.py`.
+  (`generate_digits.py`, `generate_faces.py`, `generate_solids.py`, `generate_calendar_xml.py`, `generate_default_alarm.py`,
+  `generate_store_assets.py`), `build_zip.py`, the dev server (`dev_server.py`) and `spikes/` (the on-device spike scripts and
+  analysis helpers used while planning).
 - `docs/` holds the spec (`SPEC.md`), the device notes (`spikes.md`) and the on-device test matrix (`device-matrix.md`).
 - `dist/` is git-ignored build output.
 
@@ -152,7 +185,10 @@ then run `python service.alarmclock/tools/build_zip.py`. The build refuses to ru
 
 ## Licensing
 
-- Add-on code: GPL-2.0-or-later.
+- Add-on code: GPL-2.0-or-later. `service.alarmclock/LICENSE.txt` contains the GPL-2.0 text; the "or any later version" grant is its
+  section 9.
 - Default alarm sound `default_alarm.wav`: CC0, original synthesis, reproducible with `tools/generate_default_alarm.py`.
-- Dial faces, hands, digit sprites, icon and fanart: original artwork generated by this repository's scripts, under the add-on's license.
+- Dial faces, hands, digit sprites, the solid textures `resources/media/black.png` and `white.png` (generated by
+  `tools/generate_solids.py`), icon and fanart: original artwork generated by this repository's scripts; it is part of the add-on and
+  licensed under GPL-2.0-or-later like the rest.
 - No third-party fonts or images are bundled. The full list is in `service.alarmclock/changelog.txt`.

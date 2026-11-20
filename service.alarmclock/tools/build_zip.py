@@ -33,6 +33,7 @@ EXCLUDED_SUFFIXES = (".pyc", ".pyo", ".orig", ".rej", ".swp", ".swo", "~")
 REQUIRED_FILES = (
     "addon.xml",
     "changelog.txt",
+    "LICENSE.txt",
     "icon.png",
     "fanart.jpg",
     "resources/settings.xml",

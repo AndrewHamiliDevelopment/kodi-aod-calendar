@@ -2,8 +2,8 @@
 """Generate the AOD analog clock faces: dial, hour, minute and second hands and the centre cap.
 
 Original artwork drawn from geometric shapes (rotated bars, tapered strokes, discs) and, for the numerals of
-the classic dial, the stroke digits of generate_digits.py; no fonts and no third-party artwork. Released CC0 /
-public domain.
+the classic dial, the stroke digits of generate_digits.py; no fonts and no third-party artwork. The generated
+artwork is part of the add-on and licensed under GPL-2.0-or-later like the rest.
 
 Output: resources/media/analog/<face>/<layer>.png for face in classic|minimal|bold and layer in
 dial|hour|minute|second|cap. Every image is RGBA, exactly 1080 x 1080, pure white with the shape in the alpha

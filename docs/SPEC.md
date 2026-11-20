@@ -271,7 +271,7 @@ All coordinates live in **1920x1080 space**, which also drives the web preview s
 
 ## 8. REST API
 
-All routes require auth (token or password). The server binds to the LAN only and refuses to start without a password set; on first run it generates a random one and shows it in the add-on settings.
+All routes require auth (token or password) **(corrected in the Deviations section)**. The server binds to the LAN only **(corrected in the Deviations section)** and refuses to start without a password set; on first run it generates a random one and shows it in the add-on settings.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -417,3 +417,21 @@ Small SPA built to static files committed under `resources/web/` (vanilla JS or 
 - Add-on code: `GPL-2.0-or-later` (declared in `addon.xml`)
 - `default_alarm.wav`: CC0, original synthesis (reproducible with the bundled generator)
 - Any bundled dial faces, hands, or digit sprites: create your own or use assets with a clear permissive license, and list them in `changelog.txt`
+
+---
+
+## Deviations and corrections (as built, v1.0.0)
+
+The text above is the original plan and is kept as written. Where the shipped add-on differs, this section is the authority.
+
+- **`digital.show_seconds` defaults to true** (section 4 said false): the as-built default config (`config.py`) shows the seconds.
+- **Digital and custom modes are drawn by the layer renderer, not static XML** (`LayerRenderer` adds its controls with `addControl`); only analog and calendar are XML groups in `aod.xml`: a free-form layer list cannot be expressed as static skin XML.
+- **Rules 4 and 5 are relaxed only behind the opt-in music mode and the screensaver entry.** With the setting `aod_during_music` on, audio (never video) does not make the AOD yield and the open window holds the screensaver off, or Kodi's screensaver would cover the clock mid-song; when the add-on itself is the screensaver it never holds the screensaver off: ResetScreensaver from inside the screensaver would end its own window.
+- **`deactivatescreensaver` does not exist in Kodi.** Waking the screen uses the `WakeUp` builtin (plus `CECActivateSource` when the `cec_wake` setting is on), and `ResetScreensaver` is used for the screensaver hold: these are the builtins Kodi actually provides.
+- **The server binds 0.0.0.0 and filters by source address**, not LAN-only binding: non-private clients are dropped at accept time without a reply (the 403 for them is only a second line of defence). A Host-header check (HTTP 421, setting `web_ui_allowed_hosts`) was added against DNS rebinding.
+- **Auth scope:** all API routes require auth except `POST /api/login`; the static page shell and `GET /builtin/*.png` are public, because the login page itself must load without credentials and they hold no user data.
+- **Storage caps:** images are 5 MB each and 50 MB in total (the plan's figure for the total was 100 MB); sounds are 20 MB each and 100 MB in total (`media.py`, `sounds.py`). A full device disk or OS quota answers 507 `storage_full`.
+- **Extra routes beyond section 8** (from `register_routes` in `api.py`, `register_upload_routes` in `api_uploads.py` and `ApiServer`): `POST /api/login`, `POST /api/logout`, `GET /api/ping`, `POST /api/aod/expand`, `POST /api/aod/controls`, `GET /api/aod/templates`, `GET, PUT /api/playback`, `GET, PUT /api/music`, `PATCH /api/sounds/{id}` (rename), `GET /api/media` (list), `GET /api/media/{id}` and the public `GET /builtin/*.png`; `POST /api/alarms/{id}/test` is rate-limited to one per 5 s per alarm. They back the web UI (sign-in, the custom-mode editor and its preview, the playback and music options).
+- **Phases 5c and 5d (drag-and-drop, resize handles, layer ordering) are deferred**: they were optional and are not built; the template-first editor ships instead.
+- **Extra add-on settings:** `cec_wake` (also ask the TV to switch input), `debug_logging`, `web_ui_allowed_hosts`, and the music options (`aod_during_music`, `music_show_now_playing`, `music_show_cover_art`); they were not in the original settings list.
+- **Playback reason "recovery":** rule 3's reason set `{"scheduled", "test"}` gained a third reason, `recovery`, accepted for restore and stop only (never for starting a sound or raising the volume): after a Kodi crash or service stop during an alarm, the service puts back the volume and mute state at the next start and stops a leftover alarm sound.

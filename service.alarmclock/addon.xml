@@ -23,6 +23,9 @@
 - Music band with the playing song's title, artist and cover art (read-only: playback is never changed)
 - Screensaver mode and an optional idle auto-open
 - Web UI and REST API on your home network, protected by a password and a LAN-only rule
-- Safety rules: playback is only touched by alarms, a Host check, upload limits, and a restore check after every alarm</news>
+- Safety rules: playback is only touched by alarms, a Host check, upload limits, and a restore check after every alarm
+- Crash and stop recovery: after a Kodi crash or service stop during an alarm the volume is restored at the next start and a snooze still within the grace window is re-armed
+- Hardened web server: a Host check (extra names in the "Extra host names" setting), per-route request limits, login rate limits per address and overall, JSON bodies must be application/json
+- Snooze and auto-stop timers fire on whichever of the wall clock or the monotonic clock is due first, so a suspend does not delay them</news>
   </extension>
 </addon>

@@ -4,6 +4,9 @@
 Both are 4x4 and fully opaque. The window shows the background and the dim overlay by pointing an
 image control at one of them and setting its diffuse color.
 
+Original, plain generated textures (no third-party material). The output is part of the add-on and licensed under
+GPL-2.0-or-later like the rest.
+
 Usage:
     python generate_solids.py [output_dir]    (default: ../resources/media)
 """

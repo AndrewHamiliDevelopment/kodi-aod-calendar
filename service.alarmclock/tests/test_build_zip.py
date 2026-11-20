@@ -21,7 +21,7 @@ _spec.loader.exec_module(build_zip_module)
 build_zip = build_zip_module.build_zip
 
 NEEDED = [
-    "addon.xml", "service.py", "default.py", "screensaver.py", "changelog.txt", "icon.png", "fanart.jpg",
+    "addon.xml", "service.py", "default.py", "screensaver.py", "changelog.txt", "LICENSE.txt", "icon.png", "fanart.jpg",
     "resources/settings.xml", "resources/sounds/default_alarm.wav", "resources/web/index.html",
     "resources/skins/Default/1080i/aod.xml", "resources/language/resource.language.en_gb/strings.po",
     "resources/lib/server.py", "resources/media/digits/thin/0.png", "resources/media/analog/classic/dial.png",
@@ -160,8 +160,17 @@ def test_changelog_lists_the_bundled_assets_and_licenses():
     text = (Path(ADDON_DIR) / "changelog.txt").read_text(encoding="utf-8")
     bundled = text.split("Bundled assets and licenses", 1)[1]
     for needle in ("default_alarm", "CC0", "generate_default_alarm.py", "generate_faces.py", "generate_digits.py",
-                   "generate_store_assets.py", "GPL-2.0-or-later", "No third-party"):
+                   "generate_store_assets.py", "generate_solids.py", "black.png", "white.png", "LICENSE.txt",
+                   "GPL-2.0-or-later", "No third-party"):
         assert needle in bundled, needle
+
+
+def test_license_file_is_the_gpl_2_text_and_ships():
+    text = (Path(ADDON_DIR) / "LICENSE.txt").read_text(encoding="utf-8")
+    assert text.lstrip().startswith("GNU GENERAL PUBLIC LICENSE")
+    assert "Version 2, June 1991" in text[:200]
+    assert "END OF TERMS AND CONDITIONS" in text and "any later version" in text
+    assert len(text.splitlines()) >= 330
 
 
 def test_addon_xml_declares_the_store_assets_and_license():
@@ -195,7 +204,7 @@ def test_refuses_when_the_version_is_only_further_down_the_changelog(addon_copy,
         build_zip(str(addon_copy), str(tmp_path / "out"))
 
 
-@pytest.mark.parametrize("rel", ["icon.png", "fanart.jpg", "resources/sounds/default_alarm.wav", "resources/web/index.html",
+@pytest.mark.parametrize("rel", ["icon.png", "fanart.jpg", "LICENSE.txt", "resources/sounds/default_alarm.wav", "resources/web/index.html",
                                  "resources/skins/Default/1080i/aod.xml", "service.py"])
 def test_refuses_when_a_required_file_is_missing(addon_copy, tmp_path, rel):
     (addon_copy / rel).unlink()
@@ -223,7 +232,7 @@ def test_readme_covers_the_zip_name_build_command_and_log_lines():
     text = README.read_text(encoding="utf-8")
     assert "service.alarmclock-<version>.zip" in text
     assert "python service.alarmclock/tools/build_zip.py" in text
-    for needle in ["service started", "web server listening", "alarm ringing", "restore verify", "8099", "addon_data",
+    for needle in ["service started", "web UI listening", "alarm ringing", "restore verify", "8099", "addon_data",
                    "debug_logging", "cec_wake", "node --test web-tests/", "dev_server.py --seed"]:
         assert needle in text, needle
 
@@ -233,3 +242,23 @@ def test_readme_mentions_every_setting():
     settings = ET.parse(str(Path(ADDON_DIR) / "resources" / "settings.xml")).getroot()
     ids = [s.get("id") for s in settings.iter("setting")]
     assert ids and [i for i in ids if "`%s`" % i not in text] == []
+
+
+def test_readme_names_every_tool_and_the_license_file():
+    text = README.read_text(encoding="utf-8")
+    tools = sorted(p.name for p in (Path(ADDON_DIR) / "tools").glob("*.py"))
+    assert tools and [t for t in tools if t not in text] == []
+    assert (Path(ADDON_DIR) / "tools" / "spikes").is_dir() and "spikes/" in text
+    assert "LICENSE.txt" in text and "GPL-2.0-or-later" in text
+
+
+def test_readme_log_line_name_matches_the_code():
+    assert "web UI listening" in (Path(ADDON_DIR) / "service.py").read_text(encoding="utf-8")
+    assert "web server listening" not in README.read_text(encoding="utf-8")
+
+
+def test_readme_documents_the_security_notes():
+    text = README.read_text(encoding="utf-8")
+    for needle in ["alarmclock_session", "HttpOnly", "SameSite=Strict", "Secure", "plain text", "settings.xml",
+                   "web_ui_allowed_hosts", "421", "415", "507", "storage_full", "application/json"]:
+        assert needle in text, needle
