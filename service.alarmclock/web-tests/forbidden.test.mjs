@@ -106,7 +106,9 @@ test('index.html loads only same-origin files that exist', () => {
   const html = readFileSync(join(ROOT, 'index.html'), 'utf8');
   const refs = [...html.matchAll(/(?:src|href)\s*=\s*"([^"#]+)"/g)].map((m) => m[1]);
   assert.ok(refs.includes('js/app.js') && refs.includes('css/app.css'));
-  for (const ref of refs) {
+  // the one data: reference allowed is the empty favicon (it stops the browser asking for /favicon.ico); the CSP img-src allows data:
+  assert.ok(html.includes('<link rel="icon" href="data:,">'));
+  for (const ref of refs.filter((r) => r !== 'data:,')) {
     assert.ok(!ref.startsWith('/') && !ref.includes(':'), ref);
     assert.ok(statSync(join(ROOT, ref)).isFile(), ref);
   }

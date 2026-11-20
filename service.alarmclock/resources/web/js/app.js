@@ -1,7 +1,8 @@
 // The shell: login screen, status header, tabs, toasts and the confirm dialog.
 import { h, clear } from './dom.js';
 import { login, logout, getJson, setUnauthorizedHandler } from './api.js';
-import { describeError, describeLoginError, isOffline, isUnauthorized } from './errors.js';
+import { describeError, describeLoginError, isOffline, isUnauthorized, unauthorizedNotice } from './errors.js';
+import { trackClearance } from './scroll_clear.js';
 import { signOut } from './signout.js';
 import { createConfirm } from './confirm.js';
 import { createStatus } from './status.js';
@@ -12,6 +13,7 @@ const $ = (id) => document.getElementById(id);
 const app = {
   status: null,
   tab: null,            // {id, module}
+  clearance: null,      // scroll_clear.js tracker of the mounted tab (a stop() function)
   switching: false,
   signedIn: false,
 };
@@ -51,7 +53,13 @@ function showLogin(message = '') {
   $('password').focus();
 }
 
+function stopClearance() {
+  if (app.clearance) app.clearance();
+  app.clearance = null;
+}
+
 function teardownMain() {
+  stopClearance();
   if (app.tab && app.tab.module && typeof app.tab.module.unmount === 'function') {
     try {
       app.tab.module.unmount();
@@ -130,6 +138,7 @@ async function selectTab(id, first = false) {
   try {
     const previous = app.tab && app.tab.module;
     if (previous && typeof previous.canLeave === 'function' && !(await previous.canLeave())) return;
+    stopClearance();
     if (previous && typeof previous.unmount === 'function') previous.unmount();
     app.tab = { id, module: null };
     markSelected(id);
@@ -152,6 +161,7 @@ async function selectTab(id, first = false) {
     app.tab.module = module;
     clear(panel);
     await module.mount(panel, ctx);
+    if (app.tab && app.tab.id === id && app.signedIn) app.clearance = trackClearance(panel);
   } catch (err) {
     if (!isUnauthorized(err)) toast(describeError(err), 'error');
   } finally {
@@ -184,7 +194,7 @@ async function onLoginSubmit(event) {
 
 export async function start() {
   setUnauthorizedHandler(() => {
-    if (app.signedIn || $('login-screen').hidden) showLogin('Please sign in.');
+    if (app.signedIn || $('login-screen').hidden) showLogin(unauthorizedNotice(app.signedIn));
   });
   $('login-form').addEventListener('submit', onLoginSubmit);
   try {

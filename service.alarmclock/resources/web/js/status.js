@@ -77,6 +77,25 @@ export function actionButtons(mode) {
   return { snooze: ringing, dismiss: ringing, cancel: mode === 'snoozed' };
 }
 
+/** Assigns `text` only when it differs: the header sits in an aria-live region, so a rewrite with the same text would be announced again. */
+export function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+const ACTION_ORDER = ['snooze', 'dismiss', 'cancel'];
+
+/**
+ * Where keyboard focus belongs after the header re-rendered. `previous` is the action button that had focus ('snooze',
+ * 'dismiss' or 'cancel', else null), `buttons` the actionButtons() result now. Returns null (nothing was focused), the
+ * same key while that button is still offered, the first button still offered, or 'text' (the status text, which takes
+ * focus when no button is left, so a keyboard user is not dropped on the page body).
+ */
+export function focusTarget(previous, buttons) {
+  if (!ACTION_ORDER.includes(previous)) return null;
+  if (buttons[previous]) return previous;
+  return ACTION_ORDER.find((key) => buttons[key]) || 'text';
+}
+
 /**
  * Mounts the header into `container` and polls GET /api/state every 5 s (paused while the page is hidden).
  * `ctx.toast(text, kind)` shows action errors. Returns {start, stop, refresh, getState, onState}.
@@ -89,7 +108,7 @@ export function createStatus(container, ctx) {
   const listeners = new Set();
 
   const conn = h('span', { class: 'conn conn-online', role: 'status' }, 'Online');
-  const nextEl = h('p', { class: 'status-next' }, 'Loading...');
+  const nextEl = h('p', { class: 'status-next', tabindex: '-1' }, 'Loading...');
   const ringEl = h('span', { class: 'status-ring-text' });
   const snoozeBtn = h('button', { type: 'button', class: 'btn', onClick: () => act('snooze') }, 'Snooze');
   const dismissBtn = h('button', { type: 'button', class: 'btn btn-primary', onClick: () => act('dismiss') }, 'Dismiss');
@@ -99,23 +118,43 @@ export function createStatus(container, ctx) {
   const banner = h('p', { class: 'banner', role: 'alert', hidden: true });
   clear(container).append(h('div', { class: 'status-row' }, h('strong', { class: 'status-title' }, 'Alarm Clock'), conn), nextEl, ringBox, banner);
 
+  const byKey = { snooze: snoozeBtn, dismiss: dismissBtn, cancel: cancelBtn };
+  let buttonsNow = actionButtons('idle');
+
+  function focusedKey() {
+    const active = document.activeElement;
+    return ACTION_ORDER.find((key) => byKey[key] === active) || null;
+  }
+
+  /** Puts focus where focusTarget() says, unless it is there already or the user has moved on to something else. */
+  function settleFocus(previous) {
+    const target = focusTarget(previous, buttonsNow);
+    const el = target === 'text' ? nextEl : target ? byKey[target] : null;
+    const active = document.activeElement;
+    const lost = !active || active === document.body || ACTION_ORDER.some((key) => byKey[key] === active);
+    if (el && lost && active !== el) el.focus();
+  }
+
   function render() {
+    const focused = focusedKey();
     const view = summarize(state, new Date());
-    nextEl.textContent = state ? view.nextText : 'Loading...';
+    setText(nextEl, state ? view.nextText : 'Loading...');
     const showRing = view.mode !== 'idle';
     ringBox.hidden = !showRing;
     ringBox.classList.toggle('is-ringing', view.mode === 'ringing');
-    ringEl.textContent = view.ringingText;
+    setText(ringEl, view.ringingText);
     const buttons = actionButtons(view.mode);
+    buttonsNow = buttons;
     snoozeBtn.hidden = !buttons.snooze;
     dismissBtn.hidden = !buttons.dismiss;
     cancelBtn.hidden = !buttons.cancel;
     actions.hidden = !(buttons.snooze || buttons.dismiss || buttons.cancel);
     banner.hidden = !view.banner;
-    banner.textContent = view.banner || '';
-    conn.textContent = online ? 'Online' : 'Offline';
+    setText(banner, view.banner || '');
+    setText(conn, online ? 'Online' : 'Offline');
     conn.classList.toggle('conn-online', online);
     conn.classList.toggle('conn-offline', !online);
+    settleFocus(focused);
   }
 
   /** Reads GET /api/state once (a call while one is running shares it); resolves to the new state, or null when it failed. */
@@ -151,6 +190,7 @@ export function createStatus(container, ctx) {
   }
 
   async function act(which) {
+    const focused = focusedKey();            // a disabled button may lose focus in some browsers: restore it after the poll
     snoozeBtn.disabled = dismissBtn.disabled = cancelBtn.disabled = true;
     try {
       await sendJson('POST', `/api/alarm/${which}`, {});
@@ -160,6 +200,7 @@ export function createStatus(container, ctx) {
       snoozeBtn.disabled = dismissBtn.disabled = cancelBtn.disabled = false;
     }
     await poll();
+    settleFocus(focused);
   }
 
   const onVisibility = () => {

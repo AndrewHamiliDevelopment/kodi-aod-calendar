@@ -8,6 +8,7 @@
   --text: #1a1f24;
   --muted: #55606b;
   --border: #c5ced7;
+  --border-input: #707b87;   /* form field edges: at least 3:1 against --surface and --bg (WCAG 1.4.11) */
   --accent: #0b57d0;
   --accent-text: #ffffff;
   --accent-soft: #dce8fb;
@@ -31,6 +32,7 @@
     --text: #e8ecf1;
     --muted: #a3afbb;
     --border: #3b444f;
+    --border-input: #7f8b97;
     --accent: #8ab4f8;
     --accent-text: #0a1220;
     --accent-soft: #1f3354;
@@ -46,7 +48,13 @@
 
 * { box-sizing: border-box; }
 
-html { -webkit-text-size-adjust: 100%; }
+html {
+  -webkit-text-size-adjust: 100%;
+  /* the sticky preview and the fixed action bar cover the page edges: focused fields scroll clear of them (scroll_clear.js
+     sets the two custom properties while a tab with such bars is mounted) */
+  scroll-padding-top: var(--scroll-pad-top, 0px);
+  scroll-padding-bottom: var(--scroll-pad-bottom, 0px);
+}
 
 body {
   margin: 0;
@@ -67,7 +75,21 @@ p { margin: 0 0 12px; }
 
 .wrap { width: 100%; max-width: 980px; margin: 0 auto; padding-left: var(--gutter); padding-right: var(--gutter); }
 
-.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); border: 0; opacity: 0; }
+.visually-hidden,
+input.visually-hidden[type="text"] {
+  /* !important: `input[type="text"]` (width 100%, padding, min-height) is more specific than a lone class and would
+     otherwise make the hidden username field of the login form as wide as the form plus its padding (sideways scroll) */
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  min-height: 0 !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  opacity: 0;
+}
 
 /* --- buttons and form controls ------------------------------------------------------------------------------ */
 
@@ -98,7 +120,7 @@ input[type="text"], input[type="password"], input[type="number"], input[type="ti
   width: 100%;
   min-height: var(--target);
   padding: 8px 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
@@ -109,7 +131,7 @@ input[type="color"] {
   width: 64px;
   min-height: var(--target);
   padding: 2px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius);
   background: var(--surface);
   cursor: pointer;
@@ -162,6 +184,8 @@ fieldset.panel > legend { padding: 0 6px; font-weight: 700; }
 .conn-online { color: var(--ok); background: var(--surface-2); }
 .conn-offline { color: var(--danger); background: var(--danger-soft); }
 .status-next { margin: 0 0 4px; color: var(--muted); }
+.status-next:focus { outline: none; }
+.status-next:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .status-ring { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; padding: 8px 12px; border-radius: var(--radius); background: var(--accent-soft); font-weight: 600; }
 .status-ring.is-ringing { background: var(--danger-soft); color: var(--danger); }
 .status-actions { display: flex; gap: 8px; }
@@ -230,7 +254,7 @@ fieldset.panel > legend { padding: 0 6px; font-weight: 700; }
   border-radius: var(--radius);
   background: #000;
 }
-.preview-stage { position: absolute; inset: 0; }
+.preview-bg, .preview-stage { position: absolute; inset: 0; }
 .preview-dim { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; }
 .pc { margin: 0; padding: 0; pointer-events: none; user-select: none; }
 .pc-label { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
@@ -426,7 +450,7 @@ fieldset.panel:has(.chips) { padding-left: 8px; padding-right: 8px; }
   width: 100%;
   min-height: 9em;
   padding: 8px 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);

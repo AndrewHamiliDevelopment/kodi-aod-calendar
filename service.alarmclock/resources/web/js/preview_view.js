@@ -2,10 +2,12 @@
 //  - digital and custom: the controls planned by the server (POST /api/aod/controls), re-fetched every second, so
 //    layout and digit metrics live only in Python;
 //  - analog and calendar: drawn here from handAngles / monthGrid (preview.js), the way the device draws them.
-// Background and dim are drawn like on the device: the background fills the stage, the black dim overlay goes on top.
+// Background and dim are drawn like on the device: the background fills the box under everything, the black dim overlay
+// goes on top. The sample music band sits above the stage, except in Custom mode when a picture covers its corner: the TV
+// draws the band in XML under the layer controls, so there it goes between the background and the stage (bandPlacement).
 import { h, applyStyle } from './dom.js';
 import { createMusicSample } from './music_sample.js';
-import { SAMPLE_CAPTION } from './music_preview.js';
+import { SAMPLE_CAPTION, bandPlacement } from './music_preview.js';
 import {
   scaleFor, controlToCss, cssUrl, mediaUrl, normColor, localNaiveIso, nowParts, analogControls, calendarControls,
 } from './preview.js';
@@ -17,12 +19,14 @@ export const SMOOTH_TICK_MS = 100;
 // zone shows); the server is sent the same naive local time so digital/custom previews agree with analog/calendar.
 export function createPreviewView({ fetchControls, getAlarms = () => [], getNextAlarm = () => null, getSnoozeUntil = () => null,
   onProblem = () => {}, clock = () => new Date() }) {
+  const bg = h('div', { class: 'preview-bg' });          // the background colour or picture, under the band and the stage
   const stage = h('div', { class: 'preview-stage' });
   const dim = h('div', { class: 'preview-dim' });
-  const band = createMusicSample();          // the sample music band: above the clock, below the dim overlay
-  const box = h('div', { class: 'preview-box', role: 'img', 'aria-label': 'Preview of the display' }, stage, band.el, dim);
+  const band = createMusicSample();          // the sample music band: above the clock (or under a covering picture), below the dim
+  const box = h('div', { class: 'preview-box', role: 'img', 'aria-label': 'Preview of the display' }, bg, stage, band.el, dim);
   const caption = h('p', { class: 'hint music-caption', hidden: true }, SAMPLE_CAPTION);   // under the box, never over it
-  const el = h('div', { class: 'preview-wrap' }, box, caption);
+  const coveredCaption = h('p', { class: 'hint music-caption', hidden: true });
+  const el = h('div', { class: 'preview-wrap' }, box, caption, coveredCaption);
 
   let draft = null;
   let controls = [];
@@ -48,9 +52,18 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
     } else {
       props.backgroundColor = normColor(bg.value) || '#000000';
     }
-    applyStyle(stage, props);
+    applyStyle(bg, props);
     const level = typeof common.dim_level === 'number' && Number.isFinite(common.dim_level) ? Math.min(1, Math.max(0, common.dim_level)) : 0;
     applyStyle(dim, { opacity: level });
+  }
+
+  /** Puts the sample band above or under the stage and shows the "a picture covers it" caption when it is under. */
+  function placeBand() {
+    const { under, caption: text } = bandPlacement(mode(), controls, { visible: !band.el.hidden });
+    const wanted = under ? stage : dim;
+    if (band.el.nextSibling !== wanted) box.insertBefore(band.el, wanted);
+    coveredCaption.hidden = !text;
+    if (coveredCaption.textContent !== text) coveredCaption.textContent = text;
   }
 
   function render() {
@@ -69,6 +82,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       if (node.textContent !== text) node.textContent = text;
     });
     while (nodes.length > controls.length) nodes.pop().remove();
+    placeBand();
   }
 
   async function refetch() {
@@ -141,6 +155,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
     setMusic(options) {
       band.set(options, scaleFor(box.clientWidth));
       caption.hidden = band.el.hidden;
+      placeBand();
       box.setAttribute('aria-label', band.el.hidden ? 'Preview of the display' : 'Preview of the display, with a sample of the music band');
     },
     /** A new draft (a private copy): redraws at once, and refetches the planned controls for digital and custom. */
@@ -154,6 +169,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
         if (inFlight) again = true;
       }
       tick();
+      placeBand();
       schedule();
     },
     start() {

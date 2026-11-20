@@ -18,6 +18,19 @@ export const TEXT_CHARS = 24;          // longest text line the device hands to 
 export const SEPARATOR = ' - ';        // between artist and album on the second line
 // Shown under the preview box (never over it) while the sample band is drawn: the browser cannot know what is playing.
 export const SAMPLE_CAPTION = 'The music band in the preview is a sample: the TV shows the real track.';
+// On the TV the band is drawn by the skin XML, UNDER the layer renderer's controls (digital and custom mode add their
+// controls on top of the XML). So in Custom mode a picture over the bottom-left corner hides the band there. In the other
+// modes the XML groups (analog, calendar) are drawn together with the band in XML order, band above, as the preview does.
+export const COVERED_CAPTION = 'In this layout a picture covers the music band on the TV.';
+export const COVER_MIN_OPACITY = 0.05;                 // a picture fainter than this is taken as not covering anything
+// cover + text area of group 9400, in stage pixels: x 96..656, y 930..1018
+export const BAND_RECT = Object.freeze({
+  x: BAND.textLeft,
+  y: BAND.titleTop,
+  w: BAND.textLeftWithCover + BAND.textWidth - BAND.textLeft,
+  h: BAND.lineTop + BAND.lineHeight - BAND.titleTop,
+});
+
 export const SAMPLE = Object.freeze({ title: 'Song title', artist: 'Artist', album: 'Album' });
 
 const COVER_COLOR = '#5A6573';
@@ -81,4 +94,32 @@ export function bandCss(plan, scale) {
     if (control.role === 'title') css.fontWeight = '700';
     return { role: control.role, text: control.text || '', css };
   });
+}
+
+/**
+ * True when a planned `image` control (a picture, an ASCII art image, a digit sprite) overlaps the band area with an
+ * opacity above COVER_MIN_OPACITY. Labels are text and never counted; rectangles that only touch the band's edge do not
+ * overlap it. `controls` are the stage-pixel controls of POST /api/aod/controls.
+ */
+export function bandCovered(controls) {
+  if (!Array.isArray(controls)) return false;
+  const finite = (value) => typeof value === 'number' && Number.isFinite(value);
+  return controls.some((c) => {
+    if (!c || typeof c !== 'object' || c.kind !== 'image') return false;
+    if (!(finite(c.x) && finite(c.y) && finite(c.w) && finite(c.h)) || c.w <= 0 || c.h <= 0) return false;
+    const opacity = finite(c.opacity) ? c.opacity : 1;
+    if (!(opacity > COVER_MIN_OPACITY)) return false;
+    return c.x < BAND_RECT.x + BAND_RECT.w && c.x + c.w > BAND_RECT.x
+      && c.y < BAND_RECT.y + BAND_RECT.h && c.y + c.h > BAND_RECT.y;
+  });
+}
+
+/**
+ * Where the sample band goes in the preview and what to say: {under, caption}. `under` (the band below the stage's
+ * controls, as the TV draws a covering picture over it) only in Custom mode with a covering picture and a visible band;
+ * `caption` is then COVERED_CAPTION, else ''.
+ */
+export function bandPlacement(mode, controls, plan) {
+  const under = mode === 'custom' && Boolean(plan && plan.visible) && bandCovered(controls);
+  return { under, caption: under ? COVERED_CAPTION : '' };
 }

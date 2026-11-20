@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError, ERROR_TEXT, describeError, isOffline, isUnauthorized } from '../resources/web/js/errors.js';
+import { ApiError, ERROR_TEXT, describeError, describeLoginError, isOffline, isUnauthorized, unauthorizedNotice } from '../resources/web/js/errors.js';
 
 const REQUIRED = ['unauthorized', 'forbidden', 'bad_origin', 'rate_limited', 'payload_too_large', 'invalid', 'not_found', 'already_ringing', 'not_ringing', 'busy', 'offline', 'unavailable'];
 
@@ -89,4 +89,37 @@ test('upload error texts say what to do', () => {
 
 test('a 422 with a generic invalid code shows the server message', () => {
   assert.match(describeError(new ApiError(422, 'invalid', 'snooze_minutes: must be between 1 and 180')), /snooze_minutes: must be between 1 and 180/);
+});
+
+// --- server-side codes of the network and upload layers (R3-M6) --------------------------------------------------------
+
+test('503, 400, 405, 415, 507, 421 and 502 have friendly texts', () => {
+  assert.equal(describeError(new ApiError(503, 'service_unavailable', 'x')), 'The alarm clock is busy. Try again in a moment.');
+  assert.match(describeError(new ApiError(400, 'bad_request', 'Invalid Host header')), /could not understand|reload/i);
+  assert.match(describeError(new ApiError(405, 'method_not_allowed', 'x')), /does not support|reload/i);
+  assert.match(describeError(new ApiError(415, 'unsupported_media_type', 'x')), /not supported/i);
+  assert.equal(describeError(new ApiError(507, 'storage_full', 'The storage of this device is full')),
+    'The storage for pictures and sounds is full. Delete something and try again.');
+  assert.equal(describeError(new ApiError(421, 'bad_host', 'x')),
+    'This address is not allowed. Add the name you use under the add-on setting "Extra host names".');
+  assert.match(describeError(new ApiError(502, 'port_failed', 'x')), /display/i);
+});
+
+test('a 408 reads as a slow connection', () => {
+  assert.match(describeError(new ApiError(408, 'request_timeout', 'x')), /too long|connection/i);
+});
+
+test('none of the new texts leaks the server message or says undefined', () => {
+  for (const code of ['service_unavailable', 'bad_request', 'method_not_allowed', 'unsupported_media_type', 'storage_full', 'bad_host', 'port_failed']) {
+    const text = describeError(new ApiError(500, code, 'SECRET server words'));
+    assert.ok(text.length > 20, code);
+    assert.ok(!/SECRET|undefined|null|\[object/.test(text), `${code}: ${text}`);
+  }
+});
+
+test('the login screen says "Please sign in." only after a session that was signed in ended', () => {
+  assert.equal(unauthorizedNotice(true), 'Please sign in.');
+  assert.equal(unauthorizedNotice(false), '');
+  assert.equal(unauthorizedNotice(undefined), '');
+  assert.equal(describeLoginError(new ApiError(401, 'unauthorized', 'x')), 'Wrong password. Try again.');
 });

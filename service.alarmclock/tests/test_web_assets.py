@@ -108,7 +108,9 @@ def test_index_html_references_exist_and_are_same_origin():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     refs = re.findall(r'(?:src|href)\s*=\s*"([^"#]+)"', html)
     assert "js/app.js" in refs and "css/app.css" in refs
-    for ref in refs:
+    # the one data: reference allowed is the empty favicon (it stops the browser asking for /favicon.ico); the CSP img-src allows data:
+    assert '<link rel="icon" href="data:,">' in html
+    for ref in [r for r in refs if r != "data:,"]:
         assert not ref.startswith("/") and ":" not in ref, ref
         assert (WEB / ref).is_file(), ref
     assert 'name="viewport"' in html and 'type="module"' in html
@@ -335,6 +337,78 @@ def test_the_sample_is_marked_outside_the_preview_box():
     view = (WEB / "js" / "preview_view.js").read_text(encoding="utf-8")
     assert "stage, band.el, dim)" in view
     assert "SAMPLE_CAPTION" in view and "music-caption" in view
+
+
+# ---------------------------------------------------------------- login width, error texts, input contrast (final wave)
+
+def _css_rule_blocks(css: str, selector_part: str):
+    """The declaration blocks of every rule whose selector list contains `selector_part`."""
+    return [m.group(2) for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css) if selector_part in m.group(1)]
+
+
+def test_visually_hidden_wins_over_the_text_input_rule():
+    """The login form's hidden username input is `input.visually-hidden[type=text]`; `input[type="text"]` (width 100%,
+    padding, min-height) is more specific than a lone class, so the hidden-input rule must carry !important
+    declarations or the login page scrolls sideways at every width."""
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    blocks = _css_rule_blocks(css, ".visually-hidden")
+    assert blocks, "no .visually-hidden rule"
+    body = " ".join(blocks)
+    for prop in ("width", "height", "min-height", "margin", "padding", "border", "clip", "position"):
+        assert re.search(r"(?<![\w-])%s\s*:[^;]*!important" % re.escape(prop), body), prop
+    assert 'input.visually-hidden[type="text"]' in css                 # at least the specificity of `input[type="text"]`
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert re.search(r'<input class="visually-hidden" type="text"', html)
+
+
+def _docstring_codes(path: Path):
+    """Error codes named in a module docstring: `code` after a status number, `code` (NNN, and the lists of the
+    `errors:` paragraph of api_uploads and the `Codes:` paragraph of server."""
+    import ast
+    doc = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or ""
+    code = r"`([a-z]+(?:_[a-z]+)*)`"
+    found = set(re.findall(r"\b\d{3}\s+" + code, doc))
+    found |= set(re.findall(code + r"\s*\(\d{3}", doc))
+    for start, end in (("Codes:", "Route existence"), ("errors:", "Serving:")):
+        if start in doc and end in doc:
+            found |= set(re.findall(code, doc.split(start, 1)[1].split(end, 1)[0]))
+    return found
+
+
+# codes a browser never triggers through the web UI, or that the generic status text already explains
+UNMAPPED_ON_PURPOSE = frozenset({"range_not_satisfiable", "uri_too_long", "headers_too_large", "not_implemented", "internal"})
+
+
+def test_every_server_error_code_in_the_docstrings_has_a_friendly_text():
+    errors_js = (WEB / "js" / "errors.js").read_text(encoding="utf-8")
+    table = errors_js.split("export const ERROR_TEXT = {", 1)[1].split("\n};", 1)[0]
+    mapped = set(re.findall(r"^  ([a-z_]+):", table, re.M))
+    assert {"unauthorized", "bad_host", "storage_full", "service_unavailable"} <= mapped
+    named = set()
+    for name in ("server.py", "api.py", "api_uploads.py"):
+        codes = _docstring_codes(ADDON / "resources" / "lib" / name)
+        assert codes, name
+        named |= codes
+    assert {"bad_host", "storage_full", "unsupported_media_type", "method_not_allowed", "port_failed"} <= named
+    assert sorted((named - mapped) - UNMAPPED_ON_PURPOSE) == []
+    assert UNMAPPED_ON_PURPOSE <= named                                   # the allow-list holds no stale entries
+
+
+def test_the_status_codes_the_server_maps_have_a_code_in_the_table_or_the_allow_list():
+    """server.py's status -> code table (the code of an error that names none) is covered the same way."""
+    from resources.lib import server
+    errors_js = (WEB / "js" / "errors.js").read_text(encoding="utf-8")
+    table = errors_js.split("export const ERROR_TEXT = {", 1)[1].split("\n};", 1)[0]
+    mapped = set(re.findall(r"^  ([a-z_]+):", table, re.M))
+    assert sorted(set(server._STATUS_CODES.values()) - mapped - UNMAPPED_ON_PURPOSE) == []
+
+
+def test_scroll_clearance_and_the_favicon_are_wired_into_the_shell():
+    app = (WEB / "js" / "app.js").read_text(encoding="utf-8")
+    assert "trackClearance" in app and "unauthorizedNotice" in app
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    assert "scroll-padding-top: var(--scroll-pad-top" in css and "scroll-padding-bottom: var(--scroll-pad-bottom" in css
+    assert "--border-input" in css
 
 
 # ---------------------------------------------------------------- served by the real server

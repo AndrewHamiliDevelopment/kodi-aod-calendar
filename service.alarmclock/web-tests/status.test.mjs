@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { actionButtons, formatFireAt, summarize } from '../resources/web/js/status.js';
+import { actionButtons, focusTarget, formatFireAt, setText, summarize } from '../resources/web/js/status.js';
 
 const NOW = new Date(2026, 10, 16, 5, 0, 0);   // Monday 16 November 2026, 05:00 local
 
@@ -71,4 +71,53 @@ test('an idle or unknown state offers no buttons', () => {
     const b = actionButtons(summarize(state, NOW).mode);
     assert.deepEqual(b, { snooze: false, dismiss: false, cancel: false });
   }
+});
+
+// --- keyboard focus after the header re-renders (R3-M1) and aria-live rewrites (R3-M10) -----------------------------
+
+const MODES = ['idle', 'ringing', 'snoozed'];
+
+test('focusTarget: nothing focused in the header means nothing to do', () => {
+  for (const mode of MODES) {
+    assert.equal(focusTarget(null, actionButtons(mode)), null);
+    assert.equal(focusTarget(undefined, actionButtons(mode)), null);
+    assert.equal(focusTarget('somewhere-else', actionButtons(mode)), null);
+  }
+});
+
+test('focusTarget: a button that is still offered keeps focus', () => {
+  assert.equal(focusTarget('snooze', actionButtons('ringing')), 'snooze');
+  assert.equal(focusTarget('dismiss', actionButtons('ringing')), 'dismiss');
+  assert.equal(focusTarget('cancel', actionButtons('snoozed')), 'cancel');
+});
+
+test('focusTarget: Snooze pressed by keyboard leaves Cancel alarm as the remaining action', () => {
+  assert.equal(focusTarget('snooze', actionButtons('snoozed')), 'cancel');
+  assert.equal(focusTarget('dismiss', actionButtons('snoozed')), 'cancel');
+});
+
+test('focusTarget: Dismiss or Cancel with no action left moves focus to the status text', () => {
+  assert.equal(focusTarget('dismiss', actionButtons('idle')), 'text');
+  assert.equal(focusTarget('cancel', actionButtons('idle')), 'text');
+  assert.equal(focusTarget('snooze', actionButtons('idle')), 'text');
+});
+
+test('focusTarget: an alarm that starts ringing while Cancel alarm is focused offers Snooze first', () => {
+  assert.equal(focusTarget('cancel', actionButtons('ringing')), 'snooze');
+});
+
+test('setText writes only when the text changes (an aria-live region is announced on every write)', () => {
+  let writes = 0;
+  let value = 'Next: Wake, today 06:30';
+  const el = { get textContent() { return value; }, set textContent(v) { writes += 1; value = v; } };
+  setText(el, 'Next: Wake, today 06:30');
+  setText(el, 'Next: Wake, today 06:30');
+  assert.equal(writes, 0);
+  setText(el, 'No upcoming alarm');
+  assert.equal(writes, 1);
+  assert.equal(value, 'No upcoming alarm');
+  setText(el, '');
+  assert.equal(writes, 2);
+  setText(el, '');
+  assert.equal(writes, 2);
 });

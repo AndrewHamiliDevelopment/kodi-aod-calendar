@@ -10,6 +10,7 @@ import { isUnauthorized } from './errors.js';
 import { OPTIONS, MUSIC_KEYS, fromServer, isDirty, toBody, isUnavailable, describeMusicError, saveFailureText, focusAfterSave } from './music_model.js';
 
 const SUB_KEYS = ['music_show_now_playing', 'music_show_cover_art'];
+const BAND_HELP = 'In Custom mode a picture that covers the bottom-left corner hides the band.';
 const SUB_NOTE = 'These two options only apply while the clock is shown during music. Turn on “Show the clock while music is playing” to change them. Your choices are kept.';
 
 export function createMusicPanel({ onChange = () => {} } = {}) {
@@ -46,6 +47,7 @@ export function createMusicPanel({ onChange = () => {} } = {}) {
   const formErrorEl = h('p', { class: 'notice notice-error', role: 'alert', tabindex: '-1', hidden: true });
   const partialEl = h('p', { class: 'hint', hidden: true }, 'Some values could not be read and show their defaults.');
   const subNote = h('p', { class: 'hint music-sub-note', id: 'music-sub-note' }, SUB_NOTE);
+  const bandHelp = h('p', { class: 'hint music-band-help' }, BAND_HELP);
   const stateText = h('span', { class: 'bar-state', role: 'status', tabindex: '-1' });
   const discardBtn = h('button', { type: 'button', class: 'btn', onClick: () => discard() }, 'Discard');
   const saveBtn = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save');
@@ -87,7 +89,7 @@ export function createMusicPanel({ onChange = () => {} } = {}) {
   function showReady() {
     mode = 'ready';
     refreshers.length = 0;
-    clear(lock).append(...OPTIONS.map(toggle), subNote);
+    clear(lock).append(...OPTIONS.map(toggle), subNote, bandHelp);
     // the error sits right above the buttons the user just pressed, so it is in view when a Save fails
     clear(body).append(partialEl,
       h('form', { id: 'music-form', novalidate: true, onSubmit: (event) => { event.preventDefault(); save(); } }, lock, formErrorEl, actions));

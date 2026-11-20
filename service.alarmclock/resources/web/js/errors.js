@@ -44,12 +44,23 @@ export const ERROR_TEXT = {
   already_ringing: 'An alarm is already ringing.',
   not_ringing: 'No alarm is ringing or snoozed right now.',
   busy: 'The alarm clock is busy. Try again shortly.',
-  unsupported_media_type: 'That kind of file is not supported.',
+  unsupported_media_type: 'That kind of file or request is not supported.',
   bad_json: 'The alarm clock could not read the request.',
+  bad_request: 'The alarm clock could not understand the request. Reload the page and try again.',
+  method_not_allowed: 'The alarm clock does not support that action. Reload the page and try again.',
+  request_timeout: 'The request took too long to arrive. Check the connection and try again.',
+  service_unavailable: 'The alarm clock is busy. Try again in a moment.',
+  storage_full: 'The storage for pictures and sounds is full. Delete something and try again.',
+  bad_host: 'This address is not allowed. Add the name you use under the add-on setting "Extra host names".',
   unavailable: 'Music options are not available on this device',
   port_failed: 'The alarm clock could not reach the display on the TV.',
   offline: 'Cannot reach the alarm clock. Check that Kodi is running and that you are on the same network.',
 };
+
+/** The note on the login screen after a 401: only a session that was signed in and ended says so; the first visit stays quiet. */
+export function unauthorizedNotice(wasSignedIn) {
+  return wasSignedIn ? 'Please sign in.' : '';
+}
 
 /** The text for a failed sign-in: a 401 there means a wrong password, not an ended session. */
 export function describeLoginError(err) {
