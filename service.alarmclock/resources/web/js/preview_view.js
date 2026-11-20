@@ -44,13 +44,13 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
 
   function paintBackground() {
     const common = section('common');
-    const bg = common.background && typeof common.background === 'object' ? common.background : {};
+    const back = common.background && typeof common.background === 'object' ? common.background : {};
     const props = { backgroundColor: '#000000', backgroundImage: 'none' };
-    if (bg.type === 'image') {
-      const url = cssUrl(mediaUrl(bg.value));
+    if (back.type === 'image') {
+      const url = cssUrl(mediaUrl(back.value));
       if (url) Object.assign(props, { backgroundImage: url, backgroundSize: 'cover', backgroundPosition: 'center', backgroundRepeat: 'no-repeat' });
     } else {
-      props.backgroundColor = normColor(bg.value) || '#000000';
+      props.backgroundColor = normColor(back.value) || '#000000';
     }
     applyStyle(bg, props);
     const level = typeof common.dim_level === 'number' && Number.isFinite(common.dim_level) ? Math.min(1, Math.max(0, common.dim_level)) : 0;
