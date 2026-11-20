@@ -173,28 +173,46 @@ def test_a_snooze_across_a_dst_fall_back_keeps_its_length():
     assert r.state == "ringing"
 
 
-def test_a_forward_clock_step_does_not_shorten_a_snooze():
+def test_a_wall_clock_step_back_of_an_hour_during_a_snooze_still_rings_on_time():
+    r2, steady2 = steady_rig(alarms=[make_alarm(time="03:00", days=EVERY_DAY)], start=T(2026, 11, 1, 2, 55, 0))
+    at(r2, T(2026, 11, 1, 3, 0, 0))
+    assert r2.state == "ringing" and r2.engine.snooze()
+    steady2.value += 120
+    at(r2, T(2026, 11, 1, 2, 2, 0))                        # an NTP correction: an hour back
+    assert r2.state == "snoozed"
+    steady2.value = 1000 + 540 - 1
+    at(r2, T(2026, 11, 1, 2, 10, 59))
+    assert r2.state == "snoozed"
+    steady2.value = 1000 + 540
+    at(r2, T(2026, 11, 1, 2, 11, 0))                       # the wall deadline (03:09) is far away: the steady one fires
+    assert r2.state == "ringing"
+
+
+def test_a_forward_wall_step_or_a_suspend_rings_a_snooze_at_once():
     r, steady = steady_rig()
     at(r, T(2026, 11, 1, 1, 55, 0))
-    assert r.engine.snooze()
+    assert r.engine.snooze()                               # wall deadline 02:04, steady deadline 1540
     steady.value += 30
-    at(r, T(2026, 11, 1, 3, 0, 0))                         # an NTP step: the wall clock is past the shown time
+    at(r, T(2026, 11, 1, 1, 59, 0))
     assert r.state == "snoozed"
-    steady.value = 1539
-    at(r, T(2026, 11, 1, 3, 0, 5))
-    assert r.state == "snoozed"
-    steady.value = 1540
-    at(r, T(2026, 11, 1, 3, 0, 6))
+    at(r, T(2026, 11, 1, 3, 0, 0))                         # the box slept: the steady clock stood at 1030
     assert r.state == "ringing"
 
 
-def test_auto_stop_follows_the_steady_clock_too():
+def test_auto_stop_fires_on_whichever_clock_is_due_first():
     r, steady = steady_rig()
     at(r, T(2026, 11, 1, 1, 55, 0))
-    assert r.state == "ringing"                            # auto-stop after 30 minutes: mono 2800
+    assert r.state == "ringing"                            # auto-stop after 30 minutes: wall 02:25, steady 2800
     steady.value += 100
-    at(r, T(2026, 11, 1, 9, 0, 0))                         # the wall clock leapt ahead
+    at(r, T(2026, 11, 1, 2, 24, 59))
     assert r.state == "ringing"
+    at(r, T(2026, 11, 1, 2, 25, 0))                        # wall deadline first (the steady clock was frozen)
+    assert r.state == "idle"
+
+
+def test_auto_stop_follows_the_steady_clock_when_the_wall_clock_steps_back():
+    r, steady = steady_rig()
+    at(r, T(2026, 11, 1, 1, 55, 0))
     steady.value = 2799
     at(r, T(2026, 11, 1, 0, 30, 0))                        # and back
     assert r.state == "ringing"

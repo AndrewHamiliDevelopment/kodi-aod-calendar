@@ -60,6 +60,12 @@ class LastTickStore(Protocol):
 
 
 class AlarmEngine:
+    """The alarm lifecycle. Snooze and auto-stop deadlines are kept on two clocks: the wall clock (what the user sees)
+    and a steady clock (`mono`). A deadline is due when EITHER says so: a wall clock stepped back (DST fall-back,
+    an NTP correction) cannot stretch it, because the steady clock still fires on time; a steady clock that stood still
+    (the device was suspended: `time.monotonic` does not count that time on Linux) or a wall clock stepped forward
+    cannot make it late, because the wall deadline fires at once."""
+
     def __init__(self, get_config: Callable[[], dict], playback: Playback, ui: UiPort,
                  resolve_sound: Callable[[dict], str], default_sound_path: str,
                  last_tick_store: LastTickStore, on_one_shot_done: Callable[[str], None],
@@ -93,6 +99,7 @@ class AlarmEngine:
         self._snap: Optional[Snapshot] = None
         self._volume_known = True  # False when the pre-alarm volume/mute could not be read
         self._snoozes_used = 0
+        self._ring_started: Optional[datetime] = None  # wall time the sound took over
         self._ring_started_mono: Optional[float] = None
         self._snooze_until: Optional[datetime] = None  # wall time, as shown to the user
         self._snooze_due_mono: Optional[float] = None  # the same moment on the steady clock: what actually decides
@@ -333,13 +340,14 @@ class AlarmEngine:
         if gone:
             self._end_ring(cfg, alarm)
         elif self._state == SNOOZED:
-            # the steady clock decides: a DST fall-back or an NTP step must not stretch or shrink the snooze
-            if self._mono_now() >= self._snooze_due_mono:
+            # due when EITHER clock says so (see the class docstring)
+            if now >= self._snooze_until or self._mono_now() >= self._snooze_due_mono:
                 self._re_ring(cfg, alarm)
         else:
             try:
-                limit = timedelta(minutes=alarm["auto_stop_minutes"]).total_seconds()
-                expired = self._mono_now() - self._ring_started_mono >= limit
+                span = timedelta(minutes=alarm["auto_stop_minutes"])
+                expired = (now >= self._ring_started + span
+                           or self._mono_now() - self._ring_started_mono >= span.total_seconds())
             except (OverflowError, TypeError, ValueError):
                 log.error("auto-stop time of %s is unusable (%r), ending the alarm", alarm["id"], alarm["auto_stop_minutes"])
                 expired = True
@@ -451,6 +459,7 @@ class AlarmEngine:
         self._start_sound(cfg, alarm)
 
     def _start_sound(self, cfg: dict, alarm: dict) -> None:
+        self._ring_started = self._now()
         self._ring_started_mono = self._mono_now()
         self._flags = _capture_flags(cfg)  # what restore will use, whatever the settings say by then
         self._ui_call("show_ringing", alarm["label"], alarm["id"])
