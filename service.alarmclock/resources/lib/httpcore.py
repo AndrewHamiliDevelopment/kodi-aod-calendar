@@ -93,7 +93,14 @@ class Request:
         return self._body
 
     def json(self) -> Union[dict, list]:
-        """The body parsed as a UTF-8 JSON object or array; anything else is `HttpError(400, "bad_json")`."""
+        """The body parsed as a UTF-8 JSON object or array; anything else is `HttpError(400, "bad_json")`.
+
+        The request must declare `Content-Type: application/json` (parameters such as `charset=utf-8` are fine, the case
+        is not significant), else `HttpError(415, "unsupported_media_type")` before a body byte is read: a cross-site
+        HTML form can only send form and text types, so this keeps it from posting to a JSON route."""
+        declared = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if declared != "application/json":
+            raise HttpError(415, "unsupported_media_type", "Content-Type must be application/json")
         raw = self.body()
         if not raw:
             raise HttpError(400, "bad_json", "Request body is empty")

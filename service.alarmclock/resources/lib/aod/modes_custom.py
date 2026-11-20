@@ -255,7 +255,8 @@ def make_control(spec: ControlSpec, dx: int, dy: int):
     if spec.kind == "image":
         return xbmcgui.ControlImage(spec.x + dx, spec.y + dy, spec.w, spec.h, spec.texture or "",
                                     aspectRatio=_ASPECT.get(spec.align or "", 0), colorDiffuse=argb)
-    return xbmcgui.ControlLabel(spec.x + dx, spec.y + dy, spec.w, spec.h, spec.text or "", font=spec.font,
+    return xbmcgui.ControlLabel(spec.x + dx, spec.y + dy, spec.w, spec.h, formats.neutralise_label(spec.text or ""),
+                                font=spec.font,
                                 textColor=argb, alignment=_LABEL_ALIGN.get(spec.align or "left", 4))
 
 
@@ -464,5 +465,5 @@ class LayerRenderer:
                         item.tint = (spec.color, spec.opacity)
             elif (spec.text, spec.color, spec.opacity) != item.label:
                 if self._guard("label %d" % index, lambda c=control, s=spec: c.setLabel(
-                        s.text or "", font=s.font, textColor=_argb(s.color, s.opacity))):
+                        formats.neutralise_label(s.text or ""), font=s.font, textColor=_argb(s.color, s.opacity))):
                     item.label = (spec.text, spec.color, spec.opacity)

@@ -20,7 +20,8 @@ Upload rules:
  * at most 2 uploads run at once across both routes; a third gets 429 `busy` with `Retry-After: 2`;
  * errors: 413 `too_large` / `quota_exceeded`, 422 (`bad_extension`, `bad_magic`, `bad_length`, `too_small`, `bad_image`,
    `too_many_pixels`, `bad_audio`, `bad_name`, `invalid`),
-   400 `incomplete` (the body ended early or was too slow). Messages never echo the client's file name or a path.
+   400 `incomplete` (the body ended early or was too slow), 507 `storage_full` (the disk or quota of the device is full:
+   ENOSPC or EDQUOT while writing). Messages never echo the client's file name or a path.
 
 Serving: the Content-Type comes from the stored extension, `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
 default-src 'none'; sandbox` and `Content-Disposition: inline`; `Range` is handled by the server core's file response.
@@ -36,6 +37,7 @@ slow Wi-Fi link can take longer.
 """
 from __future__ import annotations
 
+import errno
 import os
 import threading
 from typing import Any, Callable, Dict, Optional
@@ -72,6 +74,17 @@ _MESSAGES = {
 
 
 _VALIDATOR_CODES = ("bad_image", "bad_audio", "too_many_pixels")
+_FULL_ERRNOS = frozenset(code for code in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if code is not None)
+STORAGE_FULL_MESSAGE = "The storage of this device is full"
+
+
+def _storage_error(exc: OSError) -> OSError:
+    """A full disk (or exhausted quota) is 507 `storage_full` with a fixed message; any other OSError is the server's
+    generic 500, so it is returned to be re-raised."""
+    if exc.errno in _FULL_ERRNOS:
+        log.warning("api: the upload store is full (errno %s)", exc.errno)
+        return HttpError(507, "storage_full", STORAGE_FULL_MESSAGE)  # type: ignore[return-value]
+    return exc
 
 
 def _invalid(message: str) -> HttpError:
@@ -149,6 +162,8 @@ def register_upload_routes(router: Router, sounds: Sounds, media: Media) -> None
             return save(name + ext, req.stream, req.content_length, name)
         except ValueError as exc:
             raise _blob_error(exc) from None
+        except OSError as exc:
+            raise _storage_error(exc) from None
         finally:
             slots.release()
 
@@ -199,6 +214,8 @@ def register_upload_routes(router: Router, sounds: Sounds, media: Media) -> None
             return Response(body=_sound_entry(sounds.rename(sound_id, cleaned)))
         except ValueError as exc:
             raise _blob_error(exc) from None
+        except OSError as exc:
+            raise _storage_error(exc) from None
 
     def delete_sound(req: Request) -> Response:
         sound_id = valid_id(req.params["id"])
@@ -210,6 +227,8 @@ def register_upload_routes(router: Router, sounds: Sounds, media: Media) -> None
             sounds.delete(sound_id)
         except ValueError as exc:
             raise _blob_error(exc) from None
+        except OSError as exc:
+            raise _storage_error(exc) from None
         return Response(204)
 
     # media ----------------------------------------------------------------------------------------------

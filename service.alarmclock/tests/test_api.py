@@ -149,6 +149,8 @@ class Rig:
         if body is not None:
             data = json.dumps(body).encode()
             hdrs["Content-Type"] = "application/json"
+        if raw is not None:
+            hdrs.setdefault("Content-Type", "application/json")  # a raw body is a (bad) JSON one unless told otherwise
         if data is None and method in ("POST", "PUT"):
             data = b""
         if auth:
@@ -1127,3 +1129,108 @@ def test_a_rollback_never_overwrites_another_requests_successful_write(tmp_path)
         assert r.get("/api/music").json() == other             # the later, successful PUT stands
     finally:
         r.server.stop()
+
+
+# ---------------------------------------------------------------- final security review (R2)
+
+def test_preview_reports_a_failing_port_as_502_and_recovers(rig):
+    rig.aod.fail.add("preview")
+    r = rig.post("/api/aod/preview", {"aod": aod_cfg("analog")})
+    assert r.status == 502 and r.code() == "port_failed"
+    r = rig.post("/api/aod/preview", {"aod": None})                 # clearing the preview is a port call too
+    assert r.status == 502 and r.code() == "port_failed"
+    rig.aod.fail.clear()
+    assert rig.post("/api/aod/preview", {"aod": aod_cfg("analog")}).status == 200
+    assert rig.post("/api/aod/preview", {"aod": None}).status == 200
+
+
+def test_a_preview_that_fails_validation_never_reaches_the_port(rig):
+    rig.aod.fail.add("preview")
+    r = rig.post("/api/aod/preview", {"aod": {"mode": "sideways"}})
+    assert r.status == 422 and rig.aod.calls == []
+
+
+@pytest.mark.parametrize("stored, shown", [
+    ("[Errno 13] Permission denied: '/storage/.kodi/userdata/addon_data/service.alarmclock/config.json'",
+     "[Errno 13] Permission denied: 'config.json'"),
+    ("[Errno 2] No such file or directory: 'C:\\Users\\me\\addon_data\\config.json'",
+     "[Errno 2] No such file or directory: 'config.json'"),
+    ("alarms[0].time: must be HH:MM (00:00-23:59)", "alarms[0].time: must be HH:MM (00:00-23:59)"),
+    ("Expecting value: line 1 column 1 (char 0)", "Expecting value: line 1 column 1 (char 0)"),
+    ("aod.custom.params.size: must be 24h/12h", "aod.custom.params.size: must be 24h/12h"),
+])
+def test_state_config_error_never_echoes_a_directory(rig, stored, shown):
+    rig.store._last_error = stored
+    s = rig.get("/api/state").json()
+    assert s["config_error"] == shown
+
+
+def test_state_config_error_of_a_corrupt_file_has_no_path(tmp_path):
+    (tmp_path / "config.json").write_text("{not json")
+    r = Rig(tmp_path, alarms=False)
+    try:
+        error = r.get("/api/state").json()["config_error"]
+        assert error and str(tmp_path) not in error and "/" not in error
+    finally:
+        r.server.stop()
+
+
+def test_state_config_error_is_null_without_a_problem(rig):
+    assert rig.get("/api/state").json()["config_error"] is None
+
+
+def deep(depth):
+    root = {}
+    cursor = root
+    for _ in range(depth):
+        cursor["a"] = {}
+        cursor = cursor["a"]
+    return root
+
+
+def test_put_aod_refuses_450_levels_of_nested_params_with_a_422(rig):
+    custom = aod_cfg("custom")
+    custom["custom"].update(template="freeform", params=deep(450))
+    before = rig.store.get()
+    r = rig.put("/api/aod", custom)
+    assert r.status == 422 and r.message().startswith("aod.custom.params.a: ")
+    assert rig.store.get() == before
+    for path in ("/api/aod/preview", "/api/aod/controls"):
+        r = rig.post(path, {"aod": custom})
+        assert r.status == 422 and "params" in r.message(), path
+    assert rig.get("/api/state").status == 200
+
+
+@pytest.mark.parametrize("params, fragment", [
+    ({"k%d" % n: n for n in range(33)}, "at most 32"),
+    ({"text": "x" * 201}, "at most 200 characters"),
+    ({"x": [1]}, "nested values are not allowed"),
+    ({"x": None}, "must be a string"),
+])
+def test_put_aod_refuses_oversized_or_non_flat_params(rig, params, fragment):
+    custom = aod_cfg("custom")
+    custom["custom"].update(template="freeform", params=params)
+    r = rig.put("/api/aod", custom)
+    assert r.status == 422 and fragment in r.message()
+
+
+def test_put_aod_accepts_flat_scalar_params_for_the_freeform_template(rig):
+    custom = aod_cfg("custom")
+    custom["custom"].update(template="freeform", params={"s": "x" * 200, "n": 1, "f": 0.5, "b": False})
+    assert rig.put("/api/aod", custom).status == 200
+
+
+def test_json_routes_answer_415_for_other_content_types(rig):
+    for method, path in (("POST", "/api/alarms"), ("PUT", "/api/aod"), ("PUT", "/api/playback"),
+                         ("POST", "/api/aod/preview"), ("POST", "/api/aod/expand"), ("POST", "/api/aod/controls"),
+                         ("PUT", "/api/music")):
+        for content_type in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"):
+            r = rig.request(method, path, raw=b'{"a": 1}', headers={"Content-Type": content_type})
+            assert r.status == 415 and r.code() == "unsupported_media_type", (method, path, content_type, r.status)
+    assert len(rig.alarms()) == 1
+
+
+def test_json_routes_accept_a_charset_parameter(rig):
+    body = json.dumps(make_cfg()["playback"]).encode()
+    r = rig.request("PUT", "/api/playback", raw=body, headers={"Content-Type": "application/json; charset=utf-8"})
+    assert r.status == 200

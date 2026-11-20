@@ -1919,3 +1919,12 @@ def test_ringing_in_the_screensaver_window_uses_the_ringing_actions_and_does_not
     win.onAction(FakeAction(1))      # a stray key while ringing maps to nothing
     assert sent == ["snooze", "dismiss"]
     assert win._native_close == [] and published == []
+
+
+def test_the_ringing_banner_label_cannot_carry_label_markup(ringer):
+    win = ringer.win
+    win.onInit()
+    ringer.info = {"label": "[B]Wake[/B] [COLOR red]up[/COLOR] $INFO[System.Time]", "alarm_id": "a1"}
+    win._apply(TickResult(close=False, offset=None, reset_screensaver=False, ringing=True))
+    assert win.props["ringing_label"] == "(B)Wake(/B) (COLOR red)up(/COLOR) $INFO(System.Time)"
+    assert "[" not in win.props["ringing_label"] and "]" not in win.props["ringing_label"]

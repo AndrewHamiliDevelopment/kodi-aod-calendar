@@ -117,3 +117,17 @@ def test_font_for_px_thresholds():
         ["font37", "font37", "font45", "font52_title", "font60", "font_clock", "font_clock"]
     assert [formats.font_for_px(p) for p in (0, 38, 46, 53, 61)] == \
         ["font37", "font45", "font52_title", "font60", "font_clock"]
+
+
+# --- neutralise_label (final review R2: label markup) --------------------------------------------------------
+
+def test_neutralise_label_turns_brackets_into_parentheses():
+    assert formats.neutralise_label("[COLOR red]hi[/COLOR] $INFO[Player.Title] [B]x[/B]") == \
+        "(COLOR red)hi(/COLOR) $INFO(Player.Title) (B)x(/B)"
+    assert formats.neutralise_label("plain text, 12:30 - dates") == "plain text, 12:30 - dates"
+    assert formats.neutralise_label("") == ""
+
+
+@pytest.mark.parametrize("value", [None, 5, b"[x]", ["[x]"], {"a": 1}])
+def test_neutralise_label_gives_empty_text_for_non_strings(value):
+    assert formats.neutralise_label(value) == ""

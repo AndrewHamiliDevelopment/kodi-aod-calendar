@@ -173,7 +173,7 @@ class AnalogMode:
         text = date_text(now, self._names)
         if text != self._last_date:
             def label():
-                self._window.getControl(ID_DATE).setLabel(text)
+                self._window.getControl(ID_DATE).setLabel(formats.neutralise_label(text))
 
             if self._guard("date label", label):
                 self._last_date = text

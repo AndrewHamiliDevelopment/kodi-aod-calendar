@@ -19,7 +19,10 @@ Conventions:
    requested); it does not mean the sound has started playing (a failed start is reported by the engine's own
    notification and log). 409 `already_ringing` when another alarm is active, 429 within 5 s for the same alarm;
  * the AOD port is best effort: `PUT /api/aod` has already saved the config when it calls the port, so a port that
-   raises is logged and the answer stays 200; `POST /api/aod/open|close` answer 502 `port_failed` when the port raises;
+   raises is logged and the answer stays 200; `POST /api/aod/open|close|preview` answer 502 `port_failed` when the port
+   raises;
+ * every JSON body needs `Content-Type: application/json` (else 415 `unsupported_media_type`, from `Request.json`);
+ * `/api/state` `config_error` is the config problem without any directory (only file names and field messages);
  * `GET/PUT /api/music` are the three music options (`aod_during_music`, `music_show_now_playing`,
    `music_show_cover_art`) of the ADD-ON SETTINGS, read and written through `ApiDeps.settings` (the service's
    `SettingsPort`, a fresh Addon per call), under the same key names, so Kodi's settings dialog and the web UI edit
@@ -96,6 +99,15 @@ class ApiDeps:
 
 
 # --- small helpers ---------------------------------------------------------------------------------------
+
+_PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?[\\/](?:[^\s'\"\\/:*?<>|]+[\\/])+")
+
+
+def _without_directories(text: Optional[str]) -> Optional[str]:
+    """`text` with every absolute path reduced to its file name: an error such as `[Errno 13] Permission denied:
+    '/storage/.kodi/userdata/.../config.json'` must not tell the browser where the data directory is."""
+    return None if text is None else _PATH.sub("", str(text))
+
 
 def _clip(text: Any) -> str:
     text = " ".join(str(text).split())
@@ -221,7 +233,7 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
             "next_alarm": {"id": upcoming[0], "fire_at": upcoming[1].isoformat()} if upcoming else None,
             "ringing": engine.status(),
             "playing": is_playing(),
-            "config_error": store.last_error,
+            "config_error": _without_directories(store.last_error),
             "using_last_good": store.using_last_good,
         })
 
@@ -340,11 +352,13 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
             raise _invalid("aod: is required (an object, or null to clear the preview)")
         draft = data["aod"]
         if draft is None:
-            aod.preview(None)
+            shown = port_call("preview(None)", aod.preview, None)
         elif isinstance(draft, dict):
-            aod.preview(_normalized_aod(draft))
+            shown = port_call("preview", aod.preview, _normalized_aod(draft))
         else:
             raise _invalid("aod: must be an object or null")
+        if not shown:
+            raise HttpError(502, "port_failed", "The display could not show the preview")
         return _ok()
 
     def expand(req: Request) -> Response:

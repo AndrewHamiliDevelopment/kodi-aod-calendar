@@ -836,3 +836,28 @@ def test_a_dead_renderer_ignores_suspension(win):
     r.set_suspended(False)
     r.tick(NOW, CTX)
     assert win.controls == []
+
+
+# --- label markup is neutralised on its way to Kodi (final review R2) ----------------------------------------------
+
+def test_a_label_update_replaces_brackets_so_markup_cannot_reach_kodi(win):
+    r = renderer(win)
+    r.apply([layer("text", "x", text="plain")])
+    r.tick(NOW, CTX)
+    r.apply([layer("text", "x", text="[COLOR red]hi[/COLOR] $INFO[System.Time]")])
+    r.tick(NOW, CTX)
+    assert win.controls[0].named("setLabel")[-1][1] == "(COLOR red)hi(/COLOR) $INFO(System.Time)"
+
+
+def test_the_control_factory_gets_neutralised_text_for_a_new_label(monkeypatch):
+    import xbmcgui
+    seen = []
+
+    class Recorder:
+        def __init__(self, x, y, w, h, label="", **kw):
+            seen.append(label)
+
+    monkeypatch.setattr(xbmcgui, "ControlLabel", Recorder)
+    spec = ControlSpec("label", 1, 2, 3, 4, None, "[B]bold[/B] and $LOCALIZE[31000]", "font37", "#FF0000", "center", 1.0)
+    modes_custom.make_control(spec, 0, 0)
+    assert seen == ["(B)bold(/B) and $LOCALIZE(31000)"]

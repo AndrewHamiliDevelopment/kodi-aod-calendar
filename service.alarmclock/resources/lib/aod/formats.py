@@ -65,6 +65,14 @@ class KodiNames:
         return xbmc.getLocalizedString(51 + i)
 
 
+def neutralise_label(text) -> str:
+    """Text for a Kodi label with `[` and `]` replaced by `(` and `)`: no value (a title, a custom text, an alarm name)
+    can then inject label markup such as [COLOR red], [B] or $INFO[...]. Anything that is not a string is ""."""
+    if not isinstance(text, str):
+        return ""
+    return text.replace("[", "(").replace("]", ")")
+
+
 def format_time(now: datetime, time_format: str, show_seconds: bool) -> Tuple[str, str]:
     """Return (digits, suffix): ("06:30", "") for 24h, ("6:05:09", "PM") for 12h."""
     if time_format == "24h":

@@ -1126,3 +1126,40 @@ def test_the_api_deps_carry_a_read_only_player_facade(tmp_path):
         assert not hasattr(deps.reader, name), name
     assert deps.reader.is_playing() is False           # the reads work, over the same port
     assert deps.engine is svc.engine and deps.store is svc.store
+
+
+# ---------------------------------------------------------------- a short password is announced once (final review R2)
+
+def test_a_short_password_gives_one_notification_without_the_password(logged):
+    s, notes = FakeSettings(web_ui_password="abc12"), Notes()
+    assert service.ensure_password(s, notes) == "abc12"
+    assert notes.messages == ["Web UI password is short: use 8+ characters"] == [service.SHORT_PASSWORD_NOTICE]
+    assert len(notes.messages[0]) <= 45
+    assert "abc12" not in all_text(logged, notes.messages)
+    assert [m for level, m in logged if level == xbmc.LOGWARNING]          # the log warning stays
+
+
+@pytest.mark.parametrize("password", ["12345678", "a-much-longer-password"])
+def test_a_password_of_eight_or_more_characters_gives_no_notification(password):
+    notes = Notes()
+    service.ensure_password(FakeSettings(web_ui_password=password), notes)
+    assert notes.messages == []
+
+
+def test_a_failing_notify_does_not_break_a_short_password():
+    def boom(message):
+        raise RuntimeError("no gui")
+
+    assert service.ensure_password(FakeSettings(web_ui_password="abc12"), boom) == "abc12"
+
+
+def test_the_short_password_notice_comes_once_at_web_start_and_not_at_every_restart(tmp_path, started):
+    svc, _ = make_svc(tmp_path)
+    s, notes = FakeSettings(web_ui_port=free_port(), web_ui_password="abc12"), Notes()
+    ctl = make_ctl(svc, s, notes, started)
+    ctl.start()
+    assert notes.messages == [service.SHORT_PASSWORD_NOTICE]
+    s.values["web_ui_port"] = free_port()                      # any settings change restarts the server
+    ctl.on_settings_changed()
+    assert ctl.wait_idle(5)
+    assert notes.messages == [service.SHORT_PASSWORD_NOTICE]

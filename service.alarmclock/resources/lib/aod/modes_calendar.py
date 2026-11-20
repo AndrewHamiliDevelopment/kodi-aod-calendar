@@ -168,7 +168,7 @@ class CalendarMode:
         return self._window.getControl(cid)
 
     def _label(self, cid: int, text: str) -> bool:
-        return self._do("label %d" % cid, lambda: self._control(cid).setLabel(text))
+        return self._do("label %d" % cid, lambda: self._control(cid).setLabel(formats.neutralise_label(text)))
 
     def _show(self, cid: int, flag: bool) -> bool:
         return self._do("visibility %d" % cid, lambda: self._control(cid).setVisible(bool(flag)))

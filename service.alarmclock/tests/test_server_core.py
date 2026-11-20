@@ -57,6 +57,7 @@ class Client:
         hdrs = dict(headers or {})
         if json_body is not None:
             body = json.dumps(json_body).encode()
+        if body is not None:  # JSON routes need it (415 otherwise); the routes that ignore the type do not mind
             hdrs.setdefault("Content-Type", "application/json")
         if auth is not None:
             hdrs["Authorization"] = auth
@@ -406,7 +407,7 @@ def test_bearer_and_cookie_auth(env):
     assert r.status == 200 and r.json() == {"ok": True}
     cookie = r.header("Set-Cookie")
     assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Path=/" in cookie and "Max-Age=43200" in cookie
-    assert cookie.startswith("session=") and len(cookie.split(";")[0]) > len("session=") + 30
+    assert cookie.startswith("alarmclock_session=") and len(cookie.split(";")[0]) > len("alarmclock_session=") + 30
     assert env.client.get("/api/ping", cookie=cookie).status == 200
     assert env.client.get("/api/ping", cookie="a=b; " + cookie.split(";")[0] + "; c=d").status == 200
 
@@ -416,8 +417,8 @@ def test_bad_credentials_rejected(env):
     assert env.client.get("/api/ping", auth="Bearer").status == 401
     assert env.client.get("/api/ping", auth="Basic cHc6").status == 401
     assert env.client.get("/api/ping", auth="pw").status == 401
-    assert env.client.get("/api/ping", cookie="session=forged").status == 401
-    assert env.client.get("/api/ping", cookie="session=").status == 401
+    assert env.client.get("/api/ping", cookie="alarmclock_session=forged").status == 401
+    assert env.client.get("/api/ping", cookie="alarmclock_session=").status == 401
     assert env.client.get("/api/ping", cookie="\x01;;==session").status == 401
     r = env.client.get("/api/ping")
     assert r.status == 401 and r.error_code() == "unauthorized"
@@ -447,7 +448,7 @@ def test_logout_clears_session_and_cookie(env):
     r = env.client.request("POST", "/api/logout", body=b"", cookie=cookie)
     assert r.status == 200 and r.json() == {"ok": True}
     sc = r.header("Set-Cookie")
-    assert sc.startswith("session=;") and "Max-Age=0" in sc and "HttpOnly" in sc
+    assert sc.startswith("alarmclock_session=;") and "Max-Age=0" in sc and "HttpOnly" in sc
     assert env.client.get("/api/ping", cookie=cookie).status == 401
     assert env.client.request("POST", "/api/logout", body=b"").status == 401
 
@@ -614,7 +615,8 @@ def test_expect_continue_not_granted_for_oversized_body(env):
     assert status_of(raw) == 413 and b"100 Continue" not in raw
     s = socket.create_connection(("127.0.0.1", env.port), timeout=3)
     try:
-        s.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n")
+        s.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Type: application/json\r\n"
+                  b"Expect: 100-continue\r\nContent-Length: 2\r\n\r\n")
         assert s.recv(100) == b"HTTP/1.1 100 Continue\r\n\r\n"
         s.sendall(b"{}")
         data = b""
@@ -674,7 +676,7 @@ def test_body_consumed_by_handler_keeps_connection_alive(env):
     conn = http.client.HTTPConnection("127.0.0.1", env.port, timeout=5)
     try:
         for _ in range(3):
-            conn.request("POST", "/api/echo", body=b'{"a": 1}', headers={"Authorization": "Bearer pw"})
+            conn.request("POST", "/api/echo", body=b'{"a": 1}', headers={"Authorization": "Bearer pw", "Content-Type": "application/json"})
             r = conn.getresponse()
             assert r.status == 200 and json.loads(r.read()) == {"got": {"a": 1}}
     finally:
@@ -723,7 +725,7 @@ def test_deeply_nested_json_is_400_not_500(env):
 
 def test_request_json_unit():
     def make(body: bytes, limit: int = 100, declared: Optional[int] = None) -> Request:
-        return Request("POST", "/x", {}, {"Content-Type": "x"}, len(body) if declared is None else declared, io.BytesIO(body), {}, "127.0.0.1", limit)
+        return Request("POST", "/x", {}, {"Content-Type": "application/json; charset=utf-8"}, len(body) if declared is None else declared, io.BytesIO(body), {}, "127.0.0.1", limit)
 
     assert make(b'{"a": 1}').json() == {"a": 1}
     assert make(b"[1]").json() == [1]
@@ -817,7 +819,8 @@ def test_security_headers_on_html_and_static(env):
     for r in (env.client.get("/"), env.client.get("/api/html", auth="Bearer pw")):
         assert r.header("Content-Type") == "text/html; charset=utf-8"
         assert r.header("Content-Security-Policy") == (
-            "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+            "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; "
+            "base-uri 'none'; form-action 'self'; object-src 'none'")
         assert r.header("X-Frame-Options") == "DENY"
         assert r.header("Referrer-Policy") == "no-referrer"
         assert r.header("X-Content-Type-Options") == "nosniff"
@@ -1639,10 +1642,10 @@ def test_ipv6_clients_share_the_budget_per_64(make_env, monkeypatch):
 
 def test_any_valid_session_cookie_authenticates(env):
     good = env.client.login()
-    header = "session=forged1; session=forged2; " + good + "; session=forged3"
+    header = "alarmclock_session=forged1; alarmclock_session=forged2; " + good + "; alarmclock_session=forged3"
     assert env.client.get("/api/ping", cookie=header).status == 200
-    assert env.client.get("/api/ping", cookie="session=forged1; session=forged2").status == 401
-    r = env.client.request("POST", "/api/logout", body=b"", cookie="session=forged1; " + good)
+    assert env.client.get("/api/ping", cookie="alarmclock_session=forged1; alarmclock_session=forged2").status == 401
+    r = env.client.request("POST", "/api/logout", body=b"", cookie="alarmclock_session=forged1; " + good)
     assert r.status == 200
     assert env.client.get("/api/ping", cookie=good).status == 401  # logout revoked every session cookie it carried
 
@@ -1925,3 +1928,163 @@ def test_http_1_0_may_omit_the_host_header_but_not_lie_about_it(env):
     assert status_of(old(b"Host: 127.0.0.1\r\n")) == 200
     assert status_of(old(b"Host: evil.com\r\n")) == 421
     assert status_of(old(b"Host: a\x01b\r\n")) == 400
+
+
+
+# ---------------------------------------------------------------- final security review (R2)
+
+def make_bare_server(tmp_path, clock=None, password=PW, **kw):
+    """An ApiServer that is never started: for the checks that need no socket."""
+    return ApiServer(host="127.0.0.1", port=0, password=password, web_root=str(tmp_path), builtin_root=str(tmp_path),
+                     router=Router(), clock=clock or Clock(), **kw)
+
+
+def test_body_deadline_scales_with_the_routes_max_body(tmp_path):
+    srv = make_bare_server(tmp_path, body_deadline=300)
+    assert srv.body_deadline_for(server_module.LOGIN_MAX_BODY) == pytest.approx(10 + 4096 / 50_000)
+    assert srv.body_deadline_for(64 * 1024) == pytest.approx(10 + 65536 / 50_000)
+    assert srv.body_deadline_for(5 * 1024 * 1024) == pytest.approx(10 + 5 * 1024 * 1024 / 50_000)   # an image upload
+    assert srv.body_deadline_for(20 * 1024 * 1024) == 300                                         # a sound keeps the ceiling
+    assert make_bare_server(tmp_path, body_deadline=5).body_deadline_for(20 * 1024 * 1024) == 5   # never above the ceiling
+
+
+def test_login_with_a_dripping_body_is_cut_long_before_the_upload_deadline(make_env):
+    e = make_env(timeout=5, body_deadline=300, body_deadline_base=0.4)    # login: 0.4 + 4096 / 50000 s
+    prefix = (b"POST /api/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+              b"Content-Length: 4000\r\n\r\n")
+    took = _drip(e.port, prefix, lambda i: b"z")
+    assert took is not None and 0.3 <= took < 3.5
+    assert e.client.get("/api/ping", auth="Bearer pw").status == 200
+    # a route that takes big bodies keeps its long deadline: the same drip is still being waited on after 3.5 s
+    big = (b"PUT /api/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Length: 4000000\r\n\r\n")
+    assert _drip(e.port, big, lambda i: b"z", limit=15) is None
+
+
+def raw_json_request(port, content_type, path="/api/echo", body=b"{}", token="pw"):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        headers = {"Authorization": "Bearer " + token}
+        if content_type is not None:
+            headers["Content-Type"] = content_type
+        conn.request("POST", path, body=body, headers=headers)
+        r = conn.getresponse()
+        return r.status, r.read()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("content_type", [None, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data",
+                                          "application/jsonx", "text/json", "application/octet-stream", ""])
+def test_json_routes_refuse_other_content_types_with_415(env, content_type):
+    status, body = raw_json_request(env.port, content_type)
+    assert status == 415 and json.loads(body)["error"]["code"] == "unsupported_media_type"
+    status, body = raw_json_request(env.port, content_type, path="/api/login", body=b'{"password": "pw"}', token="x")
+    assert status == 415 and json.loads(body)["error"]["code"] == "unsupported_media_type"
+    assert env.client.get("/api/ping", auth="Bearer pw").status == 200
+
+
+@pytest.mark.parametrize("content_type", ["application/json", "Application/JSON", "application/json; charset=utf-8",
+                                          "application/json;charset=UTF-8", " application/json ; x=y"])
+def test_json_routes_accept_json_with_parameters_in_any_case(env, content_type):
+    status, body = raw_json_request(env.port, content_type)
+    assert status == 200 and json.loads(body) == {"got": {}}
+
+
+def test_a_415_does_not_read_the_body_and_closes_the_connection(env):
+    s = socket.create_connection(("127.0.0.1", env.port), timeout=3)
+    try:
+        s.sendall(b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\nContent-Type: text/plain\r\n"
+                  b"Content-Length: 40\r\n\r\n{")
+        data = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        assert status_of(data) == 415 and b"Connection: close" in data
+    finally:
+        s.close()
+
+
+def test_the_session_cookie_is_named_alarmclock_session_and_the_old_name_is_not_accepted(env):
+    r = env.client.post_json("/api/login", {"password": PW})
+    cookie = r.header("Set-Cookie")
+    assert cookie.startswith("alarmclock_session=")
+    value = cookie.split(";")[0].split("=", 1)[1]
+    assert env.client.get("/api/ping", cookie="session=" + value).status == 401
+    assert env.client.get("/api/ping", cookie="alarmclock_session=" + value).status == 200
+
+
+def fail_from(srv, ip, token="wrong"):
+    with pytest.raises(HttpError) as caught:
+        srv.authenticate({"Authorization": "Bearer " + token}, ip)
+    return caught.value.status
+
+
+def test_a_global_failure_budget_blocks_password_attempts_from_every_address(tmp_path):
+    clock = Clock()
+    srv = make_bare_server(tmp_path, clock=clock)
+    cookie = srv.sessions.create()
+    for n in range(30):                                  # thirty different addresses, one failure each: no per-IP limit hit
+        assert fail_from(srv, "192.168.1.%d" % (n + 1)) == 401
+    assert fail_from(srv, "192.168.2.1") == 429          # a new address is refused now
+    assert fail_from(srv, "192.168.2.2", token=PW) == 429  # even the right password is not an oracle
+    with pytest.raises(HttpError) as caught:
+        srv.authenticate({}, "192.168.2.3")              # no credentials at all stays a plain 401
+    assert caught.value.status == 401
+    assert srv.authenticate({"Cookie": "alarmclock_session=" + cookie}, "192.168.2.4") == "cookie"
+    clock.advance(61)
+    assert srv.authenticate({"Authorization": "Bearer " + PW}, "192.168.2.5") == "bearer"
+
+
+def test_the_global_budget_also_stops_new_logins_but_not_sessions(make_env, monkeypatch):
+    clock = Clock()
+    e = make_env(clock=clock)
+    cookie = e.client.login()
+    counter = iter(range(1, 1000))
+    seen = {}
+
+    def per_connection(self, addr):
+        if addr[1] not in seen:
+            seen[addr[1]] = "192.168.7.%d" % next(counter)
+        return seen[addr[1]]
+
+    monkeypatch.setattr(ApiServer, "resolve_client_ip", per_connection)
+    assert [e.client.post_json("/api/login", {"password": "bad"}).status for _ in range(30)] == [401] * 30
+    r = e.client.post_json("/api/login", {"password": "bad"})
+    assert r.status == 429 and r.error_code() == "rate_limited" and int(r.header("Retry-After")) >= 1
+    assert e.client.post_json("/api/login", {"password": PW}).status == 429
+    assert e.client.get("/api/ping", cookie=cookie).status == 200
+    clock.advance(61)
+    assert e.client.post_json("/api/login", {"password": PW}).status == 200
+
+
+def test_the_global_budget_is_cleared_by_a_restart(make_env, tmp_path):
+    clock = Clock()
+    e = make_env(clock=clock, global_login_limit=3)
+    for _ in range(3):
+        e.server.global_limiter.record_failure(server_module.GLOBAL_KEY)
+    assert e.server.global_limiter.retry_after(server_module.GLOBAL_KEY) > 0
+    e.server.stop()
+    e.server.start()
+    assert e.server.global_limiter.retry_after(server_module.GLOBAL_KEY) == 0
+
+
+UNICODE_PASSWORD = "p\u00e4ssw\u00f6rd-\u00e0"        # latin-1 letters; the UTF-8 form ends in the byte 0xA0 (a no-break space)
+
+
+def test_a_non_ascii_password_works_as_a_bearer_token_in_both_header_encodings(tmp_path):
+    srv = make_bare_server(tmp_path, password=UNICODE_PASSWORD)
+    as_utf8_bytes = UNICODE_PASSWORD.encode("utf-8").decode("latin-1")   # what curl or a browser sends, as Python reads it
+    assert srv.authenticate({"Authorization": "Bearer " + as_utf8_bytes}, "192.168.1.1") == "bearer"
+    assert srv.authenticate({"Authorization": "Bearer  " + as_utf8_bytes + " "}, "192.168.1.1") == "bearer"
+    assert srv.authenticate({"Authorization": "Bearer " + UNICODE_PASSWORD}, "192.168.1.2") == "bearer"   # sent as Latin-1
+    assert fail_from(srv, "192.168.1.3", token="p\u00e4ssw\u00f6rd-a") == 401
+    assert fail_from(srv, "192.168.1.3", token=UNICODE_PASSWORD[:-1]) == 401
+
+
+def test_a_non_ascii_password_works_as_a_bearer_token_over_http(make_env):
+    e = make_env(password=UNICODE_PASSWORD)
+    sent = "Bearer " + UNICODE_PASSWORD.encode("utf-8").decode("latin-1")
+    assert e.client.get("/api/ping", auth=sent).status == 200
+    assert e.client.post_json("/api/login", {"password": UNICODE_PASSWORD}).status == 200

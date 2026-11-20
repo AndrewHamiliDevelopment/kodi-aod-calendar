@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Set
 
 from resources.lib import log
+from resources.lib.aod import formats
 from resources.lib.aod.music_settings import MusicSettings
 
 ID_GROUP = 9400       # group: visible while the Window property `music_band` is true and no alarm rings
@@ -41,7 +42,7 @@ READ_SECONDS = 2.0    # now_playing is read at most this often
 def _clip(text: str, limit: int = TEXT_CHARS) -> str:
     """Single line for a Kodi label: brackets become parentheses (so a title can never inject label markup such
     as $INFO[...] or [COLOR]), clipped with "..."."""
-    text = text.replace("[", "(").replace("]", ")")
+    text = formats.neutralise_label(text)
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 

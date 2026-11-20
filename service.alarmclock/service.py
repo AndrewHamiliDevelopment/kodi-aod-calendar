@@ -47,6 +47,7 @@ MIN_WEB_PORT, MAX_WEB_PORT = 1024, 65535
 WEB_BODY_DEADLINE = 300       # seconds: a 20 MB sound over wifi (see api_uploads); the core default is 60
 SHORT_PASSWORD = 8
 PASSWORD_NOTICE = "Web UI password created. See add-on settings."   # short: Kodi toasts scroll past ~45 characters
+SHORT_PASSWORD_NOTICE = "Web UI password is short: use 8+ characters"   # never the password itself
 STOP_TIMEOUT = 2.0            # longest the service waits for a web server to stop
 PASSWORD_KEY, ENABLED_KEY, PORT_KEY = "web_ui_password", "web_ui_enabled", "web_ui_port"
 ALLOWED_HOSTS_KEY = "web_ui_allowed_hosts"
@@ -333,6 +334,7 @@ def ensure_password(settings: SettingsPort, notify: Optional[Callable[[str], Non
     if current:
         if len(current) < SHORT_PASSWORD:
             log.warning("the web UI password is shorter than %d characters: consider a longer one", SHORT_PASSWORD)
+            _safe_notify(notify, SHORT_PASSWORD_NOTICE)
         return current
     fresh = secrets.token_urlsafe(12)
     try:

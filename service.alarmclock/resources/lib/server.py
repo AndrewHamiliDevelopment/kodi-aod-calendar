@@ -14,11 +14,14 @@ Request pipeline, in order, for every request:
     re-pointed at this box, from talking to the API with the browser's own (cookie) credentials.
  2. Route lookup: `/builtin/...` (read-only PNGs from `builtin_root`), then the router, then, for paths outside
     `/api/`, static files from `web_root`. Unknown path -> 404, wrong method -> 405 with `Allow`.
- 3. Auth (routes registered with `auth=True`): `Authorization: Bearer <password>` or a valid `session` cookie.
+ 3. Auth (routes registered with `auth=True`): `Authorization: Bearer <password>` or a valid `alarmclock_session` cookie.
  4. CSRF: for POST/PUT/PATCH/DELETE with an `Origin` header that is not Bearer-authenticated, the Origin host must
     equal the `Host` header, else 403 `bad_origin`. No CORS headers are ever sent.
  5. Body limits, before any body byte is read: `Transfer-Encoding` (chunked) -> 411; missing Content-Length on
     POST/PUT/PATCH -> 411; bad Content-Length -> 400; larger than the route's `max_body` -> 413 + connection close.
+    The body read has a deadline per route (see `ApiServer.body_deadline_for`): small JSON bodies get about 10 s, only
+    routes with a large `max_body` (uploads) get up to `body_deadline`. A route that reads JSON (`Request.json`) requires
+    `Content-Type: application/json`, else 415 `unsupported_media_type`.
  6. The handler runs; `HttpError` becomes a JSON error, anything else a generic 500 (traceback only in the log).
 
 Chunked request bodies are refused with 411 (not 501): the request is well formed HTTP/1.1, the client just has to
@@ -27,8 +30,9 @@ send a Content-Length, which every uploader we serve (fetch with a Blob/File, cu
 Error bodies are always `{"error": {"code": ..., "message": ...}}`. Codes: `unauthorized` (401), `forbidden` (403,
 non-LAN), `bad_origin` (403), `bad_host` (421), `rate_limited` (429, with `Retry-After`), `not_found` (404), `method_not_allowed` (405,
 with `Allow`), `payload_too_large` (413), `length_required` (411), `bad_request` (400: malformed request, bad
-Content-Length, bad query), `bad_json` (400), `range_not_satisfiable` (416), `uri_too_long` (414),
-`headers_too_large` (431), `not_implemented` (501), `internal` (500); handlers may raise any other code.
+Content-Length, bad query), `bad_json` (400), `unsupported_media_type` (415), `range_not_satisfiable` (416), `uri_too_long` (414),
+`headers_too_large` (431), `not_implemented` (501), `internal` (500); handlers may raise any other code (the upload routes
+use `storage_full` (507), see api_uploads.py).
 
 Route existence is public: an unknown `/api/x` is 404 and a known route is 401 (no credentials) or 405 (wrong method)
 even when unauthenticated. `ApiServer.router` is a snapshot of the caller's `Router` taken at construction time.
@@ -41,7 +45,10 @@ an absolute `header_deadline` for the request line plus headers (counted from th
 `body_deadline` for reading a body apply; non-LAN peers are dropped at accept time without a thread.
 
 Login sessions live in memory only (random, at most 32, 12 h of age), the password is compared with
-`hmac.compare_digest`, and failed logins and failed Bearer attempts share one per-IP limiter (5 per 60 s, then 429).
+`hmac.compare_digest`, and failed logins and failed Bearer attempts share one per-IP limiter (5 per 60 s, then 429)
+and a global budget across all addresses (30 failures per 60 s, then 429 for every password attempt, a valid session
+cookie keeps working). The session cookie is named `alarmclock_session`; a Bearer token is compared as the raw header
+bytes and, for a client that sent Latin-1, as its UTF-8 encoding, so non-ASCII passwords work as Bearer tokens too.
 """
 from __future__ import annotations
 
@@ -70,7 +77,9 @@ from resources.lib.httpcore import (  # noqa: F401  (re-exported: `from resource
 CHUNK_BYTES = 64 * 1024
 DEFAULT_TIMEOUT = 30.0  # per receive; also the limit for an idle keep-alive connection
 DEFAULT_HEADER_DEADLINE = 10.0  # request line + all headers, in total, from the first byte
-DEFAULT_BODY_DEADLINE = 60.0  # reading a request body, in total (uploads on slow Wi-Fi: raise it)
+DEFAULT_BODY_DEADLINE = 60.0  # reading a request body, in total: the ceiling (uploads on slow Wi-Fi: raise it)
+BODY_DEADLINE_BASE = 10.0  # a route's body deadline is min(ceiling, BASE + max_body / RATE): small bodies get ~10 s
+BODY_DEADLINE_RATE = 50_000.0  # bytes per second a client must at least keep up for a route that takes big bodies
 DEFAULT_FIRST_BYTE_TIMEOUT = 10.0  # no first byte of a request line (new or idle keep-alive connection): closed
 DEFAULT_MAX_CONNECTIONS = 32
 DEFAULT_MAX_CONNECTIONS_PER_IP = 16
@@ -78,10 +87,14 @@ HOST_CACHE_SECONDS = 5.0  # how long the extra allowed host names are reused bef
 SESSION_TTL = 12 * 3600
 MAX_SESSIONS = 32
 LOGIN_MAX_BODY = 4096
+GLOBAL_LOGIN_LIMIT = 30  # failed password attempts per minute across all addresses (the per-IP limit is 5)
+GLOBAL_KEY = "*"
+SESSION_COOKIE = "alarmclock_session"
+ASCII_BLANKS = " \t"  # what is stripped around a Bearer token: never Unicode blanks, a UTF-8 byte may decode to one
 STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 BODY_REQUIRED = ("POST", "PUT", "PATCH")
 HTML_CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; "
-            "script-src 'self'; frame-ancestors 'none'")
+            "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 _STATUS_CODES = {
     400: "bad_request", 403: "forbidden", 404: "not_found", 405: "method_not_allowed", 408: "request_timeout",
     411: "length_required", 413: "payload_too_large", 414: "uri_too_long", 416: "range_not_satisfiable",
@@ -262,7 +275,8 @@ class _Handler(BaseHTTPRequestHandler):
             query = dict(reversed(parse_qsl(raw_query, keep_blank_values=True, max_num_fields=100)))
         except ValueError:
             raise HttpError(400, "bad_request", "Bad query string") from None
-        self._body = BodyReader(self._real_rfile, length, self.connection, time.monotonic() + api.body_deadline, api.timeout)
+        self._body = BodyReader(self._real_rfile, length, self.connection,
+                                time.monotonic() + api.body_deadline_for(route.max_body), api.timeout)
         request = Request(method, raw_path, query, Headers(self.headers.items()), length, self._body, match.params, ip, route.max_body)
         if self._expect_100 and length > 0:
             self.send_response_only(HTTPStatus.CONTINUE)
@@ -554,7 +568,9 @@ class ApiServer:
                  max_connections: int = DEFAULT_MAX_CONNECTIONS, header_deadline: float = DEFAULT_HEADER_DEADLINE,
                  body_deadline: float = DEFAULT_BODY_DEADLINE, first_byte_timeout: float = DEFAULT_FIRST_BYTE_TIMEOUT,
                  max_connections_per_ip: int = DEFAULT_MAX_CONNECTIONS_PER_IP,
-                 allowed_hosts: Optional[Callable[[], Iterable[str]]] = None) -> None:
+                 allowed_hosts: Optional[Callable[[], Iterable[str]]] = None,
+                 body_deadline_base: float = BODY_DEADLINE_BASE, body_deadline_rate: float = BODY_DEADLINE_RATE,
+                 global_login_limit: int = GLOBAL_LOGIN_LIMIT) -> None:
         if not isinstance(password, str) or not password:
             raise ValueError("a non-empty password is required")
         self.host = host
@@ -566,7 +582,9 @@ class ApiServer:
         self.max_connections_per_ip = max(1, int(max_connections_per_ip))
         self.first_byte_timeout = first_byte_timeout
         self.header_deadline = header_deadline
-        self.body_deadline = body_deadline  # Task 20 may raise it for big uploads
+        self.body_deadline = body_deadline  # the ceiling for routes with big bodies (uploads)
+        self._body_deadline_base = float(body_deadline_base)
+        self._body_deadline_rate = float(body_deadline_rate)
         self._poll_interval = poll_interval  # also the worst-case delay of stop()
         self._allowed_hosts = allowed_hosts  # extra Host names (see `check_host`); None: only the built-in rules
         self._extra_hosts: FrozenSet[str] = frozenset()
@@ -578,6 +596,8 @@ class ApiServer:
         self._password_digest = hashlib.sha256(password.encode("utf-8", "surrogatepass")).digest()
         self.sessions = SessionStore(clock, ttl=session_ttl, cap=max_sessions)
         self.limiter = RateLimiter(clock, limit=5, window=60.0)
+        self._global_limit = global_login_limit
+        self.global_limiter = RateLimiter(clock, limit=global_login_limit, window=60.0)
         self.router = Router()  # built-ins first, so a caller route that collides raises ValueError
         self.router.add("POST", "/api/login", self._login, auth=False, max_body=LOGIN_MAX_BODY)
         self.router.add("POST", "/api/logout", self._logout)
@@ -607,6 +627,7 @@ class ApiServer:
                 return
             self.sessions.clear()
             self.limiter.clear()
+            self.global_limiter.clear()
             httpd = _Server((self.host, self._port), self)
             thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": self._poll_interval}, name="alarmclock-http", daemon=True)
             self._httpd, self._thread = httpd, thread
@@ -627,6 +648,7 @@ class ApiServer:
                 thread.join(5)
             self.sessions.clear()
             self.limiter.clear()
+            self.global_limiter.clear()
             log.info("web server stopped")
 
     # -- seams and checks -------------------------------------------------------------------------------------
@@ -635,11 +657,27 @@ class ApiServer:
         """The peer's socket address; never a header. Overridable (tests patch it)."""
         return str(client_address[0])
 
+    def body_deadline_for(self, max_body: int) -> float:
+        """Seconds a route may take to deliver its body: `min(body_deadline, 10 + max_body / 50_000)`. A login or a small
+        JSON body gets about 10 s, so a client that drips one cannot hold a connection slot for minutes; a route that
+        takes big bodies (uploads) keeps up to the ceiling."""
+        return min(self.body_deadline, self._body_deadline_base + max(0, max_body) / self._body_deadline_rate)
+
     def _password_ok(self, candidate: bytes) -> bool:
         return hmac.compare_digest(hashlib.sha256(candidate).digest(), self._password_digest)
 
+    def _bearer_ok(self, token: str) -> bool:
+        """The header value arrives decoded as Latin-1, so encoding it back gives the client's own bytes (UTF-8 from
+        curl or a browser). A client that sent real Latin-1 characters is matched through their UTF-8 form, the way the
+        password is stored and compared at login."""
+        raw = token.encode("latin-1", "replace")
+        if self._password_ok(raw):
+            return True
+        alt = token.encode("utf-8", "surrogatepass")
+        return alt != raw and self._password_ok(alt)
+
     def _limited(self, ip: str) -> None:
-        wait = self.limiter.retry_after(rate_key(ip))
+        wait = self.limiter.retry_after(rate_key(ip)) or self.global_limiter.retry_after(GLOBAL_KEY)
         if wait:
             raise HttpError(429, "rate_limited", "Too many failed attempts; try again later", {"Retry-After": str(wait)})
 
@@ -649,19 +687,22 @@ class ApiServer:
             log.info("web server: failed authentication from %s", ip)
         elif count == 5:
             log.warning("web server: %s is locked out for a minute after 5 failed attempts", ip)
+        if self.global_limiter.record_failure(GLOBAL_KEY) == self._global_limit:
+            log.warning("web server: %d failed password attempts within a minute: password attempts are refused for a "
+                        "minute (a valid session still works)", self._global_limit)
 
     def authenticate(self, headers: Any, ip: str) -> str:
         """Return "bearer" or "cookie"; raise HttpError 401 or 429."""
         authorization = headers.get("Authorization")
         if authorization is not None:
-            scheme, _, token = authorization.strip().partition(" ")
+            scheme, _, token = authorization.strip(ASCII_BLANKS).partition(" ")
             if scheme.lower() == "bearer":
                 self._limited(ip)  # while limited even a correct guess is refused
-                if self._password_ok(token.strip().encode("latin-1", "replace")):
+                if self._bearer_ok(token.strip(ASCII_BLANKS)):
                     return "bearer"
                 self._failed(ip)
                 raise HttpError(401, "unauthorized", "Invalid credentials")
-        if any(self.sessions.valid(token) for token in cookie_values(headers.get("Cookie"), "session")):
+        if any(self.sessions.valid(token) for token in cookie_values(headers.get("Cookie"), SESSION_COOKIE)):
             return "cookie"
         raise HttpError(401, "unauthorized", "Authentication required")
 
@@ -735,7 +776,7 @@ class ApiServer:
     # -- built-in routes --------------------------------------------------------------------------------------
 
     def _cookie(self, token: str, max_age: int) -> str:
-        return "session=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d" % (token, max_age)
+        return "%s=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d" % (SESSION_COOKIE, token, max_age)
 
     def _login(self, req: Request) -> Response:
         self._limited(req.client_ip)
@@ -743,7 +784,7 @@ class ApiServer:
         password = data.get("password") if isinstance(data, dict) else None
         if isinstance(password, str) and self._password_ok(password.encode("utf-8", "surrogatepass")):
             self.limiter.reset(rate_key(req.client_ip))
-            for old in cookie_values(req.headers.get("Cookie"), "session"):
+            for old in cookie_values(req.headers.get("Cookie"), SESSION_COOKIE):
                 self.sessions.revoke(old)
             token = self.sessions.create()
             return Response(body={"ok": True}, headers={"Set-Cookie": self._cookie(token, int(self.sessions.ttl))})
@@ -751,6 +792,6 @@ class ApiServer:
         raise HttpError(401, "unauthorized", "Wrong password")
 
     def _logout(self, req: Request) -> Response:
-        for old in cookie_values(req.headers.get("Cookie"), "session"):
+        for old in cookie_values(req.headers.get("Cookie"), SESSION_COOKIE):
             self.sessions.revoke(old)
         return Response(body={"ok": True}, headers={"Set-Cookie": self._cookie("", 0)})

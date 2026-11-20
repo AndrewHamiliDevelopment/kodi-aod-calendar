@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import re
 import shutil
@@ -30,6 +31,8 @@ MAX_SNOOZES = 20
 MAX_AUTO_STOP_MINUTES = 720
 MAX_RAMP_SECONDS = 3600
 MAX_GRACE_MINUTES = 1440
+MAX_PARAMS = 32            # keys in aod.custom.params
+MAX_PARAM_TEXT = 200       # characters in a string value of aod.custom.params
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "version": 1,
@@ -285,7 +288,33 @@ def _background(v, path):
 
 
 def _params(v, path):
-    return copy.deepcopy(_obj(v, path))
+    """`aod.custom.params`: a flat map of scalars (string, integer, number, true/false), at most MAX_PARAMS keys and
+    MAX_PARAM_TEXT characters per string. Nothing nested: a deep value would recurse in every deep copy of the config."""
+    v = _obj(v, path)
+    if len(v) > MAX_PARAMS:
+        _fail(path, "must have at most %d entries" % MAX_PARAMS)
+    for key, value in v.items():
+        where = _join(path, str(key)[:40])
+        if isinstance(value, str):
+            if len(value) > MAX_PARAM_TEXT:
+                _fail(where, "must be at most %d characters" % MAX_PARAM_TEXT)
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                _fail(where, "must be a finite number")
+        elif not isinstance(value, (bool, int)):
+            _fail(where, "must be a string, a number or true or false (nested values are not allowed)")
+    return dict(v)
+
+
+def _precheck_params(cfg: Any) -> None:
+    """Run the params check before `migrate` deep-copies the whole config: a value nested hundreds of levels deep
+    would make that copy hit the recursion limit."""
+    try:
+        params = cfg["aod"]["custom"]["params"]
+    except (KeyError, TypeError):
+        return
+    if isinstance(params, dict):
+        _params(params, "aod.custom.params")
 
 
 def _aod(src, path):
@@ -310,6 +339,7 @@ def _aod(src, path):
 
 def validate(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Return a normalized deep copy of `cfg` (unknown keys dropped, gaps filled); the input is untouched."""
+    _precheck_params(cfg)
     src = migrate(cfg)
     d = DEFAULT_CONFIG
     return {

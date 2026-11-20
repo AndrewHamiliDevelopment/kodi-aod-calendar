@@ -486,7 +486,7 @@ def test_patch_validation(rig):
                  {"name": "x" * 101}, {"name": "ok", "ext": ".mp3"}, {}, {"id": "other", "name": "ok"}):
         assert rig.patch(path, body).status == 422, body
     assert rig.patch(path, [1]).status == 400
-    assert rig.request("PATCH", path, body=b"not json").status == 400
+    assert rig.request("PATCH", path, body=b"not json", ctype="application/json").status == 400
     assert rig.patch(path, {"name": "x" * 100}).json()["name"] == "x" * 100
     assert rig.patch(path, {"name": "  a \t\r\n b‮  "}).json()["name"] == "a b"
     assert rig.get("/api/sounds").json()[-1]["name"] == "a b"
@@ -682,3 +682,55 @@ def test_a_media_upload_cut_off_mid_body_leaves_nothing_and_the_server_keeps_ser
     assert rig.get("/api/media").json() == []
     rig.media.save = real
     assert rig.put("/api/media/ok.png", PNG, ctype="image/png").status == 201
+
+
+# ---------------------------------------------------------------- 507 when the device is full (final review R2)
+
+import errno  # noqa: E402
+
+
+def enospc(*args, **kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)])
+def test_a_full_disk_during_a_sound_upload_is_507_storage_full(rig, monkeypatch, code):
+    def failing_fsync(fd):
+        raise OSError(code, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", failing_fsync)                 # the write of the temp file fails at the flush
+        r = rig.put("/api/sounds/full.wav", WAV)
+    assert r.status == 507 and r.json()["error"] == {"code": "storage_full",
+                                                      "message": "The storage of this device is full"}
+    assert [e for e in rig.store_files(rig.sounds_dir) if e != "index.json"] == []     # nothing is left behind
+    assert rig.put("/api/sounds/ok.wav", WAV).status == 201                           # the server carries on
+
+
+def test_a_full_disk_during_an_image_upload_is_507(rig, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", lambda fd: enospc())
+        r = rig.put("/api/media/full.png", PNG, ctype="image/png")
+    assert r.status == 507 and r.json()["error"]["code"] == "storage_full"
+
+
+def test_a_full_disk_while_renaming_or_deleting_a_sound_is_507(rig):
+    sound = rig.put("/api/sounds/a.wav", WAV).json()
+    rig.sounds.rename = enospc
+    r = rig.patch("/api/sounds/" + sound["id"], {"name": "new"})
+    assert r.status == 507 and r.json()["error"]["code"] == "storage_full"
+    rig.sounds.delete = enospc
+    r = rig.delete("/api/sounds/" + sound["id"])
+    assert r.status == 507 and r.json()["error"]["code"] == "storage_full"
+
+
+def test_the_507_message_is_fixed_and_leaks_no_path(rig):
+    rig.sounds.save = lambda *a, **k: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left on device", "/storage/x.part"))
+    r = rig.put("/api/sounds/a.wav", WAV)
+    assert r.status == 507 and "/storage" not in r.text and "Errno" not in r.text
+
+
+def test_other_write_errors_stay_a_generic_500(rig):
+    rig.sounds.save = lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EIO, "Input/output error"))
+    r = rig.put("/api/sounds/a.wav", WAV)
+    assert r.status == 500 and r.json()["error"]["code"] == "internal"

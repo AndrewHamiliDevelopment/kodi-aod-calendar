@@ -235,7 +235,8 @@ class AodWindow(xbmcgui.WindowXML):
             self._actions = self._safe("ringing settings", self._read_actions, ringing.normalize_actions(None, None))
             info = self._safe("ringing label", ipc.read_ringing, None)
             label = info.get("label") if isinstance(info, dict) else None
-            self.setProperty("ringing_label", label if isinstance(label, str) else "")
+            # a Window property shown in a label: the alarm's name must not be able to carry label markup
+            self.setProperty("ringing_label", formats.neutralise_label(label))
             self._suspend_layers(True)
             self.setProperty("ringing", "true")
         else:

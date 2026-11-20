@@ -996,3 +996,95 @@ def test_store_update_refuses_out_of_range_values(tmp_path):
     with pytest.raises(ConfigError):
         s.update(lambda c: c["playback"].__setitem__("grace_minutes", 10 ** 13))
     assert s.get()["playback"]["grace_minutes"] == 5
+
+
+# --- aod.custom.params: a flat map of scalars (final review R2) -------------------------------------------
+
+def cfg_with_params(params):
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg["aod"]["custom"]["params"] = params
+    return cfg
+
+
+def nested(depth):
+    root = {}
+    cursor = root
+    for _ in range(depth):
+        cursor["a"] = {}
+        cursor = cursor["a"]
+    return root
+
+
+def test_params_accept_a_flat_map_of_scalars_up_to_the_limits():
+    params = {"s": "x" * 200, "i": 3, "f": 0.5, "b": True, "empty": "", "neg": -4}
+    assert validate(cfg_with_params(params))["aod"]["custom"]["params"] == params
+    thirty_two = {"k%d" % n: n for n in range(32)}
+    assert validate(cfg_with_params(thirty_two))["aod"]["custom"]["params"] == thirty_two
+
+
+def test_params_are_copied_not_aliased():
+    params = {"a": 1}
+    out = validate(cfg_with_params(params))
+    out["aod"]["custom"]["params"]["a"] = 2
+    assert params == {"a": 1}
+
+
+@pytest.mark.parametrize("value", [{"x": 1}, [1], [], {}, None, (1,), {"a": {"b": {"c": 1}}}])
+def test_params_refuse_non_scalar_values_with_the_field_path(value):
+    with pytest.raises(ConfigError) as caught:
+        validate(cfg_with_params({"size": value}))
+    assert str(caught.value).startswith("aod.custom.params.size: ") and "nested" in str(caught.value)
+
+
+def test_params_refuse_more_than_32_keys():
+    with pytest.raises(ConfigError, match=r"^aod\.custom\.params: must have at most 32 entries"):
+        validate(cfg_with_params({"k%d" % n: n for n in range(33)}))
+
+
+def test_params_refuse_a_string_over_200_characters():
+    with pytest.raises(ConfigError, match=r"^aod\.custom\.params\.text: must be at most 200 characters"):
+        validate(cfg_with_params({"text": "x" * 201}))
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_params_refuse_non_finite_numbers(value):
+    with pytest.raises(ConfigError, match=r"params\.n: must be a finite number"):
+        validate(cfg_with_params({"n": value}))
+
+
+def test_params_must_still_be_an_object():
+    with pytest.raises(ConfigError, match=r"^aod\.custom\.params: must be an object"):
+        validate(cfg_with_params([1, 2]))
+
+
+def test_a_long_key_is_clipped_in_the_error_path():
+    with pytest.raises(ConfigError) as caught:
+        validate(cfg_with_params({"k" * 500: []}))
+    assert len(str(caught.value)) < 200
+
+
+def test_a_450_deep_params_value_is_a_clean_validation_error_not_a_recursion_error():
+    with pytest.raises(ConfigError, match=r"^aod\.custom\.params\.a: "):
+        validate(cfg_with_params(nested(450)))
+    with pytest.raises(ConfigError, match=r"^aod\.custom\.params\.a: "):
+        validate({"aod": {"custom": {"params": nested(450)}}})      # the shape the web API validates
+
+
+def test_the_params_check_runs_before_the_deep_copy_of_a_hostile_file(tmp_path):
+    path = tmp_path / "config.json"
+    text = '{"version": 1, "aod": {"custom": {"params": ' + '{"a": ' * 450 + "{}" + "}" * 450 + "}}}"
+    path.write_text(text)
+    store = ConfigStore(str(path))
+    store.load()                                                    # does not raise
+    assert store.last_error and store.last_error.startswith("aod.custom.params.a: ")
+    assert store.get()["aod"]["custom"]["params"] == {}             # running on the defaults, the file untouched
+    assert path.read_text() == text
+
+
+def test_the_templates_params_check_is_still_the_stricter_one():
+    from resources.lib.aod import templates
+    cfg = cfg_with_params({"position": "br"})
+    cfg["aod"]["custom"]["template"] = "clock"
+    assert validate(cfg)["aod"]["custom"]["params"] == {"position": "br"}      # config accepts it ...
+    with pytest.raises(ValueError):
+        templates.expand("clock", {"nonsense": 1})                            # ... the template check rejects strangers
