@@ -1872,10 +1872,34 @@ def test_tick_thread_closes_after_some_ticks_when_the_stop_arrives_later(win, pu
     assert win._native_close == ["close"] and published == [False]
 
 
-def test_an_abort_does_not_close_a_normal_window(win, published, fake_monitor):
+def test_an_abort_closes_a_normal_window_too_once(win, published, fake_monitor):
+    fake_monitor.script = [True]                                # Kodi is shutting down; no screensaver involved
+    win._run()
+    win._run()                                                  # idempotent: nothing repeats
+    assert win._native_close == ["close"] and published == [False]
+    assert win._stop.is_set()
+
+
+def test_an_abort_after_some_ticks_closes_a_normal_window(win, published, fake_monitor, monkeypatch):
+    ticks = []
+    monkeypatch.setattr(win, "_tick_once", lambda: ticks.append(1))
+    fake_monitor.script = [False, False, True]
+    win._run()
+    assert len(ticks) == 2 and win._native_close == ["close"] and published == [False]
+
+
+def test_a_window_that_was_closed_by_the_user_is_not_closed_again_by_the_exit_path(win, published, fake_monitor):
+    win.close()                                                 # the user closed it: _stop is set
+    win._run()
+    assert win._native_close == ["close"] and published == [False]
+
+
+def test_the_exit_path_logs_which_kind_of_window_it_closed(win, fake_monitor, monkeypatch):
+    lines = []
+    monkeypatch.setattr(window.log, "info", lambda msg, *a: lines.append(msg % a))
     fake_monitor.script = [True]
     win._run()
-    assert win._native_close == [] and published == []          # unchanged behaviour for the other entry points
+    assert any("window" in line and "closing" in line for line in lines)
 
 
 def test_a_normal_stop_of_the_screensaver_window_does_not_close_again(win, published, fake_monitor):
@@ -1928,3 +1952,133 @@ def test_the_ringing_banner_label_cannot_carry_label_markup(ringer):
     win._apply(TickResult(close=False, offset=None, reset_screensaver=False, ringing=True))
     assert win.props["ringing_label"] == "(B)Wake(/B) (COLOR red)up(/COLOR) $INFO(System.Time)"
     assert "[" not in win.props["ringing_label"] and "]" not in win.props["ringing_label"]
+
+
+# --- final UI review (R3): background image, ringing race, analog log ------------------------------------------------
+
+def background_config(value, kind="image"):
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["common"]["background"] = {"type": kind, "value": value}
+    cfg["alarms"] = []
+    return cfg
+
+
+def stored_image(tmp_path):
+    from resources.lib.media import Media
+    from tests import blobs
+    png = blobs.png()
+    return Media(str(tmp_path)).save("bg.png", io.BytesIO(png), len(png))
+
+
+def test_an_image_background_reaches_the_background_control(lwin, monkeypatch, tmp_path):
+    import xbmcvfs
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    blob = stored_image(tmp_path)
+    lwin.state["cfg"] = background_config(blob.id)
+    lwin.onInit()
+    calls = lwin.controls[window.ID_BACKGROUND].calls
+    assert ("setImage", str(tmp_path / "media" / (blob.id + ".png"))) in calls
+    assert ("setColorDiffuse", "FFFFFFFF") in calls                 # untinted: the picture itself
+
+
+@pytest.mark.parametrize("value", ["f" * 32, "not an id", "builtin:black", ""])
+def test_an_unresolvable_image_background_falls_back_to_black(lwin, monkeypatch, tmp_path, value):
+    import xbmcvfs
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    lwin.state["cfg"] = background_config(value)
+    lwin.onInit()
+    calls = lwin.controls[window.ID_BACKGROUND].calls
+    image = [c for c in calls if c[0] == "setImage"][-1][1]
+    assert image.endswith("white.png") and ("setColorDiffuse", "FF000000") in calls
+    assert lwin._native_close == []
+
+
+def test_a_broken_media_store_gives_a_black_background_and_keeps_the_clock(lwin, monkeypatch, tmp_path):
+    import xbmcvfs
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+
+    class BrokenMedia:
+        def __init__(self, directory):
+            raise OSError("profile unreadable")
+
+    monkeypatch.setattr(window, "Media", BrokenMedia)
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+    lwin.state["cfg"] = background_config("a" * 32)
+    lwin.onInit()
+    calls = lwin.controls[window.ID_BACKGROUND].calls
+    assert ("setColorDiffuse", "FF000000") in calls and lwin._native_close == []
+    assert lwin._layers is not None                                  # the clock is up
+
+
+def test_a_lookup_that_raises_gives_a_black_background(lwin, monkeypatch, tmp_path):
+    import xbmcvfs
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    monkeypatch.setattr(window.log, "error", lambda *a: None)
+
+    class RaisingMedia:
+        def __init__(self, directory):
+            pass
+
+        def path_for(self, media_id):
+            raise RuntimeError("index unreadable")
+
+    monkeypatch.setattr(window, "Media", RaisingMedia)
+    lwin.state["cfg"] = background_config("a" * 32)
+    lwin.onInit()
+    assert ("setColorDiffuse", "FF000000") in lwin.controls[window.ID_BACKGROUND].calls
+
+
+def test_a_solid_background_is_unchanged(lwin):
+    lwin.state["cfg"] = background_config("#102030", kind="solid")
+    lwin.onInit()
+    calls = lwin.controls[window.ID_BACKGROUND].calls
+    assert ("setColorDiffuse", "FF102030") in calls and [c for c in calls if c[0] == "setImage"][-1][1].endswith("white.png")
+
+
+def test_the_renderer_born_while_ringing_is_suspended(lwin, monkeypatch):
+    lwin.onInit()
+    lwin._drop_layers()
+    lwin._ringing = True
+    lwin.apply_view()
+    assert lwin._layers._suspended is True
+
+
+def test_a_stale_ringing_value_never_leaves_a_new_renderer_suspended(lwin, monkeypatch):
+    """The tick thread ends the ring (flag first, then it resumes the renderer) while the other thread builds one."""
+    lwin.onInit()
+    lwin._drop_layers()
+    lwin._ringing = True
+    real = LayerRenderer.set_suspended
+    state = {"calls": 0}
+
+    def racing(self, suspended):
+        state["calls"] += 1
+        if state["calls"] == 1:                    # the tick thread acts between the read of the flag and the call
+            lwin._ringing = False
+            real(self, False)
+        real(self, suspended)                      # ... and the stale value lands afterwards
+
+    monkeypatch.setattr(LayerRenderer, "set_suspended", racing)
+    lwin.apply_view()
+    assert lwin._ringing is False
+    assert lwin._layers._suspended is False        # the re-check put it right
+    assert state["calls"] >= 2
+
+
+def test_a_stale_not_ringing_value_never_leaves_a_ringing_ui_covered_by_the_clock(lwin, monkeypatch):
+    lwin.onInit()
+    lwin._drop_layers()
+    lwin._ringing = False
+    real = LayerRenderer.set_suspended
+    state = {"calls": 0}
+
+    def racing(self, suspended):
+        state["calls"] += 1
+        if state["calls"] == 1:
+            lwin._ringing = True
+            real(self, True)
+        real(self, suspended)
+
+    monkeypatch.setattr(LayerRenderer, "set_suspended", racing)
+    lwin.apply_view()
+    assert lwin._ringing is True and lwin._layers._suspended is True

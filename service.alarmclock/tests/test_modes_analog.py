@@ -419,3 +419,43 @@ def test_a_failing_control_in_apply_does_not_stop_the_others(monkeypatch):
     w = FakeWindow(dial=("setImage",))
     make(window=w)
     assert w.ctl("hour").named("setImage") and w.ctl("cap").named("setColorDiffuse")
+
+
+def test_a_failing_control_logs_once_per_key_until_it_succeeds(monkeypatch):
+    errors = []
+    monkeypatch.setattr(modes_analog.log, "error", lambda *a: errors.append(a))
+    w = FakeWindow(second=("setAnimations",))
+    mode, _ = make(window=w)
+    for second in range(5):                                         # the tick retries the failing hand every second
+        mode.tick(at(3, 0, second))
+    assert len([e for e in errors if e[1] == "second hand"]) == 1
+    w.ctl("second").fail.clear()                                     # it works again ...
+    mode.tick(at(3, 0, 5))
+    assert len(w.ctl("second").named("setAnimations")) == 1
+    w.ctl("second").fail.add("setAnimations")                        # ... and fails again: one new line
+    for second in range(6, 10):
+        mode.tick(at(3, 0, second))
+    assert len([e for e in errors if e[1] == "second hand"]) == 2
+
+
+def test_failures_of_different_controls_each_log_once(monkeypatch):
+    errors = []
+    monkeypatch.setattr(modes_analog.log, "error", lambda *a: errors.append(a))
+    w = FakeWindow(second=("setAnimations",), dial=("setImage",))
+    mode, _ = make(window=w)                                         # the dial texture fails in apply()
+    for second in range(3):
+        mode.tick(at(3, 0, second))
+    keys = sorted(e[1] for e in errors)
+    assert keys.count("second hand") == 1 and keys.count("dial texture") == 1
+    mode.apply(analog_cfg())                                         # a second failing apply() adds no new line
+    assert sorted(e[1] for e in errors).count("dial texture") == 1
+
+
+def test_a_failing_date_label_logs_once(monkeypatch):
+    errors = []
+    monkeypatch.setattr(modes_analog.log, "error", lambda *a: errors.append(a))
+    w = FakeWindow(date=("setLabel",))
+    mode, _ = make(analog_cfg(show_date=True), window=w)
+    for second in range(4):
+        mode.tick(at(3, 0, second))
+    assert len([e for e in errors if e[1] == "date label"]) == 1

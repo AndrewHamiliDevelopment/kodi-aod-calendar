@@ -246,6 +246,17 @@ class AodWindow(xbmcgui.WindowXML):
             self._suspend_layers(False)
             self._tick_layers(datetime.now())     # redraw the clock now instead of next second
 
+    def _suspend_to_match_ringing(self) -> None:
+        """Suspend the renderer when an alarm rings. The tick thread may flip `_ringing` (and suspend or resume the
+        renderer itself) while this thread builds one: a stale value must not stick, so after each call the flag is
+        read again and the call repeated until the renderer agrees with it. (The tick thread always writes the flag
+        before it touches the renderer, so the last writer is never a stale one.)"""
+        for _ in range(4):
+            wanted = self._ringing
+            self._suspend_layers(wanted)
+            if wanted == self._ringing:
+                return
+
     def _suspend_layers(self, suspended: bool) -> None:
         """The renderer's controls sit above every XML control (the ringing group included), and its dim
         overlay darkens them: while ringing it draws nothing, which keeps the ringing UI on top and undimmed."""
@@ -266,7 +277,7 @@ class AodWindow(xbmcgui.WindowXML):
             return
         media_dir = os.path.join(self._addon_path, "resources", "media")
         view = self._controller.view()
-        textures = view_textures(view, media_dir)
+        textures = view_textures(view, media_dir, resolve_media=self._background_resolver())
         background = self.getControl(ID_BACKGROUND)
         background.setImage(textures["background_image"])
         background.setColorDiffuse(textures["background_color"])
@@ -319,6 +330,18 @@ class AodWindow(xbmcgui.WindowXML):
             self._media = Media(self._profile)
         return self._media.path_for
 
+    def _background_resolver(self) -> Callable[[str], Optional[str]]:
+        """Resolver of an uploaded background image id to its file; None means no image and the background falls back
+        to black. Guarded twice and only used for an image background: a store that cannot be built, and a lookup that
+        raises, both mean no image."""
+        def resolve(media_id: str) -> Optional[str]:
+            stored = self._safe("background media", self._stored_media_path, None)
+            if stored is None:
+                return None
+            return self._safe("background image", lambda: stored(media_id), None)
+
+        return resolve
+
     def _apply_layers(self, view: dict) -> None:
         """Create the renderer if needed, hand it the layers of the view, and draw once; never raises."""
         try:
@@ -330,7 +353,7 @@ class AodWindow(xbmcgui.WindowXML):
                     log.error("AOD media store unavailable, uploaded images are skipped: %s", traceback.format_exc())
                 self._layers = LayerRenderer(self, make_resolver(self._addon_path, check_exists=True, stored=stored))
                 self._layers.set_offset(*self._controller.current_offset())
-                self._layers.set_suspended(self._ringing)    # born suspended when an alarm is ringing
+                self._suspend_to_match_ringing()             # born suspended when an alarm is ringing
             layers, error = select_layers(view["mode"], view["digital"], view["custom"],
                                           bool(view["show_next_alarm"]))
             self._note_layer_error("layers", error)
@@ -394,10 +417,12 @@ class AodWindow(xbmcgui.WindowXML):
             self._tick_once()
             if self._stop.wait(TICK_SECONDS):
                 break
-        if self._screensaver and not self._stop.is_set():
-            # Kodi stops a screensaver script on input (or at shutdown): the monitor reports it, and doModal would
-            # otherwise keep blocking. close() clears aod_open and closes the native window once.
-            log.info("AOD screensaver: the script was told to stop, closing the window")
+        if not self._stop.is_set():
+            # The loop ended without anybody closing the window: Kodi is shutting down (any window), or it stopped a
+            # screensaver script on input. doModal would otherwise keep blocking. close() clears aod_open and closes
+            # the native window once (and is idempotent).
+            log.info("AOD %s: Kodi asked the script to stop, closing the window",
+                     "screensaver" if self._screensaver else "window")
             self.close()
 
     def _check_preview_expiry(self) -> None:

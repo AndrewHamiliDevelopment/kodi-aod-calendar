@@ -10,7 +10,7 @@ import math
 import os
 import traceback
 from datetime import datetime, timedelta
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Set, Tuple
 
 from resources.lib import log
 from resources.lib.aod import formats
@@ -99,14 +99,19 @@ class AnalogMode:
         self._names = names
         self._last: Dict[str, float] = {}
         self._last_date: Optional[str] = None
+        self._failing: Set[str] = set()
 
     def _guard(self, what: str, fn: Callable[[], None]) -> bool:
+        """Run fn; a failure is logged once per `what` until it succeeds again (the tick retries every second)."""
         try:
             fn()
-            return True
         except Exception:
-            log.error("analog %s failed: %s", what, traceback.format_exc())
+            if what not in self._failing:
+                self._failing.add(what)
+                log.error("analog %s failed: %s", what, traceback.format_exc())
             return False
+        self._failing.discard(what)
+        return True
 
     def apply(self, cfg: dict) -> None:
         self._cfg = dict(cfg)
