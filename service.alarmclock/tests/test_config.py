@@ -1070,15 +1070,102 @@ def test_a_450_deep_params_value_is_a_clean_validation_error_not_a_recursion_err
         validate({"aod": {"custom": {"params": nested(450)}}})      # the shape the web API validates
 
 
-def test_the_params_check_runs_before_the_deep_copy_of_a_hostile_file(tmp_path):
+def stored_config(tmp_path, params, alarms=True):
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    if alarms:
+        cfg["alarms"] = [make_alarm()]
+    cfg["aod"]["custom"]["params"] = params
     path = tmp_path / "config.json"
-    text = '{"version": 1, "aod": {"custom": {"params": ' + '{"a": ' * 450 + "{}" + "}" * 450 + "}}}"
+    path.write_text(json.dumps(cfg))
+    return path
+
+
+@pytest.fixture
+def warnings(monkeypatch):
+    config_mod._warned_params.clear()
+    lines = []
+    monkeypatch.setattr(config_mod.log, "warning", lambda msg, *args: lines.append(msg % args if args else msg))
+    return lines
+
+
+def test_a_hostile_nested_params_value_in_a_stored_file_is_dropped_and_the_rest_is_kept(tmp_path, warnings):
+    path = tmp_path / "config.json"
+    text = ('{"version": 1, "alarms": [], "aod": {"mode": "analog", "custom": {"params": {"ok": 3, "a": '
+            + '{"a": ' * 450 + "{}" + "}" * 450 + "}}}}")
     path.write_text(text)
     store = ConfigStore(str(path))
     store.load()                                                    # does not raise
-    assert store.last_error and store.last_error.startswith("aod.custom.params.a: ")
-    assert store.get()["aod"]["custom"]["params"] == {}             # running on the defaults, the file untouched
-    assert path.read_text() == text
+    assert store.last_error is None and not store.using_last_good
+    cfg = store.get()
+    assert cfg["aod"]["custom"]["params"] == {"ok": 3} and cfg["aod"]["mode"] == "analog"
+    assert path.read_text() == text                                 # the user's file is left as it was
+    assert len(warnings) == 1 and "dropping 1 invalid entry" in warnings[0]
+
+
+def test_alarms_survive_invalid_custom_params_in_a_stored_file(tmp_path, warnings):
+    params = {"deep": {"x": {"y": 1}}, "long": "x" * 500, "nan": float("nan"), "list": [1], "good": "ok", "n": 4}
+    path = stored_config(tmp_path, {"good": "ok", "n": 4})
+    raw = json.loads(path.read_text())
+    raw["aod"]["custom"]["params"] = params
+    path.write_text(json.dumps(raw))
+    store = ConfigStore(str(path))
+    cfg = store.load()
+    assert store.last_error is None
+    assert [a["id"] for a in cfg["alarms"]] == [make_alarm()["id"]]
+    assert cfg["aod"]["custom"]["params"] == {"good": "ok", "n": 4}
+    assert len(warnings) == 1 and "dropping 4 invalid entries" in warnings[0]
+
+
+def test_too_many_params_keep_the_first_32(tmp_path, warnings):
+    many = {"k%d" % n: n for n in range(40)}
+    path = stored_config(tmp_path, many)
+    cfg = ConfigStore(str(path)).load()
+    assert cfg["aod"]["custom"]["params"] == {"k%d" % n: n for n in range(32)}
+    assert len(warnings) == 1 and "dropping 8 invalid entries" in warnings[0]
+
+
+def test_params_that_are_not_an_object_in_a_stored_file_become_empty(tmp_path, warnings):
+    path = stored_config(tmp_path, [1, 2])
+    store = ConfigStore(str(path))
+    cfg = store.load()
+    assert store.last_error is None and cfg["aod"]["custom"]["params"] == {} and len(cfg["alarms"]) == 1
+
+
+def test_a_valid_stored_config_logs_no_warning(tmp_path, warnings):
+    path = stored_config(tmp_path, {"s": "x" * 200, "i": 3, "f": 0.5, "b": True})
+    cfg = ConfigStore(str(path)).load()
+    assert cfg["aod"]["custom"]["params"] == {"s": "x" * 200, "i": 3, "f": 0.5, "b": True} and warnings == []
+
+
+def test_the_warning_is_logged_once_however_often_the_file_is_read(tmp_path, warnings):
+    path = stored_config(tmp_path, {"bad": [1]})
+    for _ in range(5):
+        assert read_config(str(path))["aod"]["custom"]["params"] == {}
+    assert len(warnings) == 1
+
+
+def test_reload_if_changed_also_drops_bad_params(tmp_path, warnings):
+    path = stored_config(tmp_path, {})
+    store = ConfigStore(str(path))
+    store.load()
+    raw = json.loads(path.read_text())
+    raw["aod"]["custom"]["params"] = {"bad": {"x": 1}, "size": 3}
+    raw["alarms"][0]["label"] = "Changed"
+    path.write_text(json.dumps(raw, indent=1))                    # a different size: the signature changes
+    assert store.reload_if_changed() is True
+    cfg = store.get()
+    assert cfg["alarms"][0]["label"] == "Changed" and cfg["aod"]["custom"]["params"] == {"size": 3}
+    assert store.last_error is None
+
+
+def test_the_api_path_still_rejects_bad_params_and_update_refuses_them(tmp_path):
+    with pytest.raises(ConfigError, match=r"^aod\.custom\.params\.a: "):
+        validate({"aod": {"custom": {"params": nested(450)}}})
+    store = ConfigStore(str(tmp_path / "config.json"))
+    store.load()
+    with pytest.raises(ConfigError):
+        store.update(lambda c: c["aod"]["custom"].__setitem__("params", {"x": {"y": 1}}))
+    assert store.get()["aod"]["custom"]["params"] == {}
 
 
 def test_the_templates_params_check_is_still_the_stricter_one():

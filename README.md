@@ -57,7 +57,7 @@ network you trust and never forward the port to the internet.
 
 - Only clients with a private, loopback, link-local or IPv6 unique-local address are served. The server listens on all
   interfaces, but connections from outside the home network (non-private addresses) are dropped without a reply.
-- Every API request needs the password (`Authorization: Bearer <password>`, or the session cookie you get by signing in; the web UI
+- Every API request except `POST /api/login` needs the password (`Authorization: Bearer <password>`, or the session cookie you get by signing in; the web UI
   will not start without a password). The page shell (`index.html`, the JavaScript and CSS) and the bundled built-in images
   (`/builtin/*.png`) are public: they hold no data of yours.
 - A Host check stops other web sites from reaching the box through your browser (DNS rebinding): you can use the box's IP address,

@@ -32,6 +32,16 @@ FORBIDDEN = [
     re.compile(r"""['"](Player|Application)['"]\s*\+\s*['"]\."""),
     re.compile(r"""['"](Player|Application)\.(%s|\{|\$)"""),
     re.compile(r"""\bgetattr\([^)]*['"]Player['"]"""),
+    # ways to reach xbmc under another name or in bulk, which would hide the patterns above (final re-review M6)
+    re.compile(r"\bimport\s+xbmc\s+as\b"),
+    re.compile(r"\bfrom\s+xbmc\s+import\s+\*"),
+    re.compile(r"""__import__\(\s*['"]xbmc['"]"""),
+    # the Mute builtin (a run-script builtin string, or as a skin action on its own)
+    re.compile(r"""executebuiltin\(\s*['"]\s*Mute\b""", re.I),
+    re.compile(r"(?:^|,)\s*Mute\s*(?:\([^)]*\))?\s*$", re.I),
+    # the player adapter and its play methods belong to playback.py (tests may use them through the fake)
+    re.compile(r"\._kodi\b"),
+    re.compile(r"\bplay_(file|sfx)\b"),
 ]
 
 # the elements and attributes of a skin that run an action (builtin): <onclick>, <onload>, ..., onclick="..."
@@ -113,6 +123,19 @@ def find_skin_violations(root: Path) -> list:
     "method = 'Player.{}'.format(name)\n",
     "method = 'Application.%s' % name\n",
     "cls = getattr(xbmc, 'Player')\n",
+    # other ways in (final re-review M6)
+    "import xbmc as x\n",
+    "import xbmc  as x\n",
+    "from xbmc import *\n",
+    "x = __import__('xbmc')\n",
+    "x = __import__(\"xbmc\")\n",
+    "xbmc.executebuiltin('Mute')\n",
+    "xbmc.executebuiltin( \"mute\" )\n",
+    "xbmc.executebuiltin('Mute()')\n",
+    "pb._kodi.rpc('x')\n",
+    "playback._kodi = fake\n",
+    "kodi.play_file('a.wav')\n",
+    "self.port.play_sfx(path)\n",
 ])
 def test_guard_flags_violation(tmp_path, src):  # the guard itself works
     (tmp_path / "x.py").write_text(src)
@@ -128,6 +151,15 @@ def test_guard_flags_violation(tmp_path, src):  # the guard itself works
     "win.onAction(Act(7))\n",
     "label = 'Playback'\n",
     "name = 'player' + 'x'\n",
+    "import xbmc\n",
+    "import xbmcgui as gui\n",
+    "import xbmcaddon as addon\n",
+    "from xbmc import Monitor, executebuiltin\n",
+    "xbmc.executebuiltin('Muted()')\n",
+    "restore_mute = True\n",
+    "mute_flag = 'unmute'\n",
+    "self._kodi_port = None\n",
+    "def play_files(self):\n    pass\n",
 ])
 def test_guard_does_not_flag_what_the_addon_legitimately_uses(tmp_path, src):
     (tmp_path / "x.py").write_text(src)
@@ -165,6 +197,8 @@ def write_skin(tmp_path, body):
     "<control type=\"button\" onclick=\"PlayerControl(Stop)\"/>",
     "<control type=\"button\" onload='SetVolume(5)'/>",
     "<onclick>Player.Stop</onclick>",
+    "<onclick>Mute</onclick>",
+    "<onclick>ALARM CLOCK,Mute</onclick>",
 ])
 def test_skin_guard_flags_player_builtins_in_actions(tmp_path, body):
     write_skin(tmp_path, body)

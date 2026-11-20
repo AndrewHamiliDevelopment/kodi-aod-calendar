@@ -409,9 +409,47 @@ def atomic_write_json(path: str, data: Any) -> None:
         raise
 
 
+_warned_params: set = set()   # (path, dropped keys) already reported: the window reads the file again and again
+
+
+def _drop_bad_stored_params(raw: Any, path: str) -> None:
+    """A stored config (hand-edited, or written by an older version) whose `aod.custom.params` holds a nested, oversized
+    or non-finite value must not become wholly invalid: the alarms in it would stop ringing. Drop just the offending
+    entries (or all of them when `params` is not an object) in place, with one WARNING per distinct problem. The API and
+    `update` still reject such values with an error (they call `validate` directly)."""
+    try:
+        custom = raw["aod"]["custom"]
+        params = custom["params"]
+    except (KeyError, TypeError):
+        return
+    if isinstance(params, dict):
+        kept, dropped = {}, []
+        for key, value in params.items():
+            try:
+                if len(kept) >= MAX_PARAMS:
+                    raise ConfigError("too many entries")
+                _params({key: value}, "aod.custom.params")
+            except ConfigError:
+                dropped.append(str(key)[:40])
+                continue
+            kept[key] = value
+        if not dropped:
+            return
+    else:
+        kept, dropped = {}, ["(not an object)"]
+    custom["params"] = kept
+    marker = (path, tuple(dropped))
+    if marker not in _warned_params and len(_warned_params) < 64:
+        _warned_params.add(marker)
+        log.warning("config %s: dropping %d invalid entr%s of aod.custom.params (%s); the rest of the config is used",
+                    path, len(dropped), "y" if len(dropped) == 1 else "ies", ", ".join(dropped[:5]))
+
+
 def _load_validated(path: str) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as fh:
-        return validate(json.load(fh))
+        raw = json.load(fh)
+    _drop_bad_stored_params(raw, path)
+    return validate(raw)
 
 
 def read_config(path: str) -> Dict[str, Any]:

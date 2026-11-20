@@ -1165,6 +1165,33 @@ def test_state_config_error_never_echoes_a_directory(rig, stored, shown):
     assert s["config_error"] == shown
 
 
+def test_state_config_error_strips_a_data_directory_with_spaces(tmp_path):
+    data = tmp_path / "my user" / ".kodi" / "addon data"
+    data.mkdir(parents=True)
+    r = Rig(data)
+    try:
+        shown = r.store._path
+        r.store._last_error = "[Errno 13] Permission denied: '%s'" % shown
+        error = r.get("/api/state").json()["config_error"]
+        assert error == "[Errno 13] Permission denied: 'config.json'"
+        r.store._last_error = "cannot write %s.last_good (disk full) in %s" % (shown, data)
+        error = r.get("/api/state").json()["config_error"]
+        assert "my user" not in error and "addon data" not in error and str(tmp_path) not in error
+    finally:
+        r.server.stop()
+
+
+def test_without_directories_removes_known_directories_literally_even_with_odd_characters():
+    from resources.lib.api import _without_directories
+    known = ["/home/my user/.kodi/addon data", "C:\\Program Files\\Kodi\\addons\\service.alarmclock"]
+    assert _without_directories("open /home/my user/.kodi/addon data/config.json failed", known) == "open config.json failed"
+    assert _without_directories("open C:\\Program Files\\Kodi\\addons\\service.alarmclock\\x.py failed", known) == "open x.py failed"
+    assert _without_directories("in /home/my user/.kodi/addon data", known) == "in "
+    assert _without_directories("'/other/place/x.json'", known) == "'x.json'"          # the pattern still catches the rest
+    assert _without_directories(None, known) is None
+    assert _without_directories("/a/b/c.json", ["", "/", None]) == "c.json"
+
+
 def test_state_config_error_of_a_corrupt_file_has_no_path(tmp_path):
     (tmp_path / "config.json").write_text("{not json")
     r = Rig(tmp_path, alarms=False)

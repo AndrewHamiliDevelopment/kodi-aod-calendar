@@ -36,12 +36,13 @@ Conventions:
 from __future__ import annotations
 
 import functools
+import os
 import re
 import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, Optional, Set
+from typing import Any, Callable, Dict, Iterable, Optional, Set, Tuple
 
 try:  # typing.Protocol exists from Python 3.8
     from typing import Protocol
@@ -103,10 +104,31 @@ class ApiDeps:
 _PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?[\\/](?:[^\s'\"\\/:*?<>|]+[\\/])+")
 
 
-def _without_directories(text: Optional[str]) -> Optional[str]:
+_ADDON_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _known_directories(store: Any) -> Tuple[str, ...]:
+    """The directories this process knows about: the one holding the config file and the add-on's own."""
+    path = getattr(store, "_path", None)
+    found = [os.path.dirname(os.path.abspath(path))] if isinstance(path, str) and path else []
+    found.append(_ADDON_DIR)
+    return tuple(found)
+
+
+def _without_directories(text: Optional[str], known: Iterable[str] = ()) -> Optional[str]:
     """`text` with every absolute path reduced to its file name: an error such as `[Errno 13] Permission denied:
-    '/storage/.kodi/userdata/.../config.json'` must not tell the browser where the data directory is."""
-    return None if text is None else _PATH.sub("", str(text))
+    '/storage/.kodi/userdata/.../config.json'` must not tell the browser where the data directory is.
+
+    The known directories (the data directory and the add-on directory) are removed literally first, so a path with
+    spaces or other characters the generic pattern stops at cannot leak; the pattern then catches any other path."""
+    if text is None:
+        return None
+    out = str(text)
+    for directory in sorted({d for d in known if isinstance(d, str) and d.strip("/\\")}, key=len, reverse=True):
+        base = directory.rstrip("/\\")
+        for variant in {base, base.replace("\\", "/"), base.replace("/", "\\")}:
+            out = out.replace(variant + "/", "").replace(variant + "\\", "").replace(variant, "")
+    return _PATH.sub("", out)
 
 
 def _clip(text: Any) -> str:
@@ -233,7 +255,7 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
             "next_alarm": {"id": upcoming[0], "fire_at": upcoming[1].isoformat()} if upcoming else None,
             "ringing": engine.status(),
             "playing": is_playing(),
-            "config_error": _without_directories(store.last_error),
+            "config_error": _without_directories(store.last_error, _known_directories(store)),
             "using_last_good": store.using_last_good,
         })
 
