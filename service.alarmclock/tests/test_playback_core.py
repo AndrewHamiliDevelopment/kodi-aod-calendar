@@ -389,3 +389,53 @@ def test_stop_if_playing_survives_a_failing_player_read_and_checks_the_reason():
     assert p.stop_if_playing(["/m/a.mkv"], reason="recovery") is False
     with pytest.raises(PlaybackReasonError):
         p.stop_if_playing([], reason="config")
+
+
+# --- a failing media read keeps volume and mute (final review R1 m7) ---------------------------------------
+
+@pytest.mark.parametrize("method", ["Player.GetItem", "Player.GetProperties", "Player.GetActivePlayers"])
+def test_snapshot_keeps_volume_and_mute_when_the_media_read_fails(method):
+    k = FakeKodi(VIDEO, volume=55, muted=True)
+    k.fail_rpc.add(method)
+    snap = Playback(k).snapshot()
+    assert (snap.volume, snap.muted) == (55, True)
+    assert snap.file is None and not snap.has_media and snap.media_type is None
+
+
+def test_snapshot_of_a_pictures_player_keeps_volume_and_mute():
+    k = FakeKodi(volume=35, muted=True)          # nothing for Player.GetProperties to read
+    k.players_override = [{"playerid": 2, "playertype": "internal", "type": "picture"}]
+    snap = Playback(k).snapshot()
+    assert (snap.volume, snap.muted) == (35, True) and not snap.has_media
+
+
+def test_snapshot_still_raises_when_the_volume_cannot_be_read():
+    k = FakeKodi(VIDEO)
+    k.fail_rpc.add("Application.GetProperties")
+    with pytest.raises(Exception):
+        Playback(k).snapshot()
+
+
+def test_resume_seeks_the_player_of_the_snapshot_media_type():
+    k = FakeKodi(VIDEO)
+    p = Playback(k)
+    snap = p.snapshot()
+    take_over(p)
+    p.stop_alarm_sound(reason="scheduled")
+    k.players_override = [{"playerid": 2, "playertype": "internal", "type": "picture"},
+                         {"playerid": 1, "playertype": "internal", "type": "video"}]
+    restore_all(p, snap, restore_volume=False, restore_mute=False)
+    seeks = [c[1] for c in k.calls if c[0] == "Player.Seek"]
+    pauses = [c[1] for c in k.calls if c[0] == "Player.PlayPause"]
+    assert [s["playerid"] for s in seeks] == [1] and [s["playerid"] for s in pauses] == [1]
+
+
+def test_resume_falls_back_to_the_first_player_when_no_type_matches():
+    k = FakeKodi(VIDEO)
+    p = Playback(k)
+    snap = p.snapshot()
+    take_over(p)
+    p.stop_alarm_sound(reason="scheduled")
+    k.players_override = [{"playerid": 7, "playertype": "internal", "type": "audio"}]
+    restore_all(p, snap, restore_volume=False, restore_mute=False)
+    assert [c[1]["playerid"] for c in k.calls if c[0] == "Player.Seek"] == [7]

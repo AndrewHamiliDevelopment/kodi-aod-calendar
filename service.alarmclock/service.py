@@ -185,7 +185,8 @@ def read_auto_open_minutes() -> int:
 
 def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.now,
           ui: Optional[UiPort] = None, auto_opener: Optional[AutoOpener] = None,
-          ringing_opener: Optional[RingingOpener] = None) -> Services:
+          ringing_opener: Optional[RingingOpener] = None,
+          mono: Optional[Callable[[], float]] = None) -> Services:
     store = ConfigStore(os.path.join(data_dir, "config.json"))
     store.load()
     ui = ui if ui is not None else KodiUi()
@@ -213,6 +214,8 @@ def build(data_dir: str, kodi_port=None, now: Callable[[], datetime] = datetime.
         last_tick_store=FileTickStore(os.path.join(data_dir, "state.json")),
         on_one_shot_done=disable_one_shot,
         now=now,
+        # snooze and auto-stop run on the steady clock; a test that injects the wall clock gets one derived from it
+        mono=mono if mono is not None else (time.monotonic if now is datetime.now else None),
     )
     if auto_opener is None:
         auto_opener = AutoOpener(

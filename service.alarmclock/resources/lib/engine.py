@@ -27,6 +27,8 @@ NEUTRAL_SNAPSHOT = Snapshot(None, None, 0.0, False, None, None, 0, False)
 SAFE_RAMP = VolumeRamp(20, 80, 60)  # used when an alarm's volume settings are unusable
 MAX_CATCH_UP = timedelta(days=7)  # how far back a persisted last tick may reach
 FIRED_KEEP = timedelta(days=1)  # how long a fired (alarm_id, fire_at) is remembered
+_EPOCH = datetime(2000, 1, 1)  # origin of the wall-derived stand-in for a monotonic clock
+_FLAG_KEYS = ("restore_volume", "override_mute", "resume_after_alarm")
 _CURRENT = object()  # `_save_ring` default: persist the current ring state
 SHUTDOWN_LOCK_SECONDS = 3.0  # longest `shutdown()` waits for the engine lock before it gives up
 
@@ -61,7 +63,8 @@ class AlarmEngine:
     def __init__(self, get_config: Callable[[], dict], playback: Playback, ui: UiPort,
                  resolve_sound: Callable[[dict], str], default_sound_path: str,
                  last_tick_store: LastTickStore, on_one_shot_done: Callable[[str], None],
-                 now: Callable[[], datetime] = datetime.now):
+                 now: Callable[[], datetime] = datetime.now,
+                 mono: Optional[Callable[[], float]] = None):
         self._get_config = get_config
         self._playback = playback
         self._ui = ui
@@ -70,8 +73,10 @@ class AlarmEngine:
         self._store = last_tick_store
         self._on_one_shot_done = on_one_shot_done
         self._now = now
+        self._mono = mono  # seconds, steady: snooze and auto-stop run on it; None derives it from `now` (tests)
         self._lock = threading.RLock()
         self._fired: Set[Tuple[str, datetime]] = set()
+        self._pending: List[scheduler.Fire] = []  # due while another alarm was active, to ring when it ends
         self._reset_ring()
         current = now()
         stored = last_tick_store.load()
@@ -88,8 +93,15 @@ class AlarmEngine:
         self._snap: Optional[Snapshot] = None
         self._volume_known = True  # False when the pre-alarm volume/mute could not be read
         self._snoozes_used = 0
-        self._ring_started: Optional[datetime] = None
-        self._snooze_until: Optional[datetime] = None
+        self._ring_started_mono: Optional[float] = None
+        self._snooze_until: Optional[datetime] = None  # wall time, as shown to the user
+        self._snooze_due_mono: Optional[float] = None  # the same moment on the steady clock: what actually decides
+        self._flags: Optional[dict] = None  # restore flags as they were when the sound took over
+
+    def _mono_now(self) -> float:
+        if self._mono is not None:
+            return self._mono()
+        return (self._now() - _EPOCH).total_seconds()
 
     # --- public API -----------------------------------------------------------------
 
@@ -120,20 +132,22 @@ class AlarmEngine:
                 self._end_ring(cfg, alarm)
                 return True
             try:
-                until = self._now() + timedelta(minutes=alarm["snooze_minutes"])
+                span = timedelta(minutes=alarm["snooze_minutes"])
+                until = self._now() + span
             except (OverflowError, TypeError, ValueError):
                 # an absurd snooze length (only a hand-edited or pre-validation config can have one): never leave
                 # the alarm ringing in silence half way through a snooze, end it like a dismiss
                 log.error("snooze time of %s is unusable (%r), dismissing instead", alarm["id"], alarm["snooze_minutes"])
                 self._end_ring(cfg, alarm)
                 return True
-            reason, flags = self._reason, cfg["playback"]
+            reason, flags = self._reason, self._restore_flags(cfg)
             self._safe(self._playback.stop_alarm_sound, reason=reason)
             self._safe(self._playback.restore, self._snap, reason=reason, resume_media=False,
                        restore_volume=flags["restore_volume"] and self._volume_known,
                        restore_mute=flags["override_mute"] and self._volume_known)
             self._snoozes_used += 1
             self._state, self._snooze_until = SNOOZED, until
+            self._snooze_due_mono = self._mono_now() + span.total_seconds()
             self._save_ring()
             self._ui_call("show_snoozed", until)
             return True
@@ -169,10 +183,12 @@ class AlarmEngine:
             return
         ringing = self._state == RINGING
         reason, snap, known = self._reason, self._snap, self._volume_known
-        try:
-            flags = self._get_config()["playback"]
-        except Exception:
-            flags = {"restore_volume": True, "override_mute": True}
+        flags = self._flags
+        if flags is None:
+            try:
+                flags = _capture_flags(self._get_config())
+            except Exception:
+                flags = {"restore_volume": True, "override_mute": True}
         log.info("service stopping while an alarm is %s", self._state)
         self._reset_ring()
         if ringing:
@@ -233,6 +249,7 @@ class AlarmEngine:
             self._reset_ring()
             self._state, self._alarm_id, self._reason = SNOOZED, record["alarm_id"], record["reason"]
             self._snoozes_used, self._snooze_until = record["snoozes_used"], until
+            self._snooze_due_mono = self._mono_now() + max(0.0, (until - now).total_seconds())
             self._volume_known = record["volume"] is not None
             self._snap = _recorded_snapshot(record)
             self._save_ring()
@@ -316,11 +333,13 @@ class AlarmEngine:
         if gone:
             self._end_ring(cfg, alarm)
         elif self._state == SNOOZED:
-            if now >= self._snooze_until:
+            # the steady clock decides: a DST fall-back or an NTP step must not stretch or shrink the snooze
+            if self._mono_now() >= self._snooze_due_mono:
                 self._re_ring(cfg, alarm)
         else:
             try:
-                expired = now >= self._ring_started + timedelta(minutes=alarm["auto_stop_minutes"])
+                limit = timedelta(minutes=alarm["auto_stop_minutes"]).total_seconds()
+                expired = self._mono_now() - self._ring_started_mono >= limit
             except (OverflowError, TypeError, ValueError):
                 log.error("auto-stop time of %s is unusable (%r), ending the alarm", alarm["id"], alarm["auto_stop_minutes"])
                 expired = True
@@ -329,29 +348,64 @@ class AlarmEngine:
 
     def _check_scheduled(self, cfg: dict, now: datetime) -> None:
         grace = _grace_minutes(cfg)
-        to_fire, skipped = scheduler.due_fires(cfg["alarms"], self._last_check, now, grace)
+        # a clock that jumped far forward (or a stale last tick) must not make this loop over years of occurrences
+        start = max(self._last_check, now - MAX_CATCH_UP)
+        to_fire, skipped = scheduler.due_fires(cfg["alarms"], start, now, grace)
         self._last_check = now  # even if the clock stepped back: the fired set dedupes
         to_fire, skipped = self._unfired(to_fire), self._unfired(skipped)
         self._fired = {k for k in self._fired if k[1] >= now - FIRED_KEEP}
-        for index, fire in enumerate(to_fire):
-            self._safe(self._handle_due, cfg, fire, index == 0)
+        skipped = skipped + self._expire_pending(cfg, now, grace)
+        fresh = {(f.alarm_id, f.fire_at) for f in to_fire}
+        queue = sorted(self._pending + to_fire, key=lambda f: (f.fire_at, f.alarm_id))
+        self._pending = []
+        for fire in queue:
+            self._safe(self._handle_due, cfg, fire, (fire.alarm_id, fire.fire_at) in fresh)
         for fire in skipped:
             self._fired.add((fire.alarm_id, fire.fire_at))
         if skipped:
-            self._safe(self._notify_missed, cfg, skipped)
+            self._safe(self._notify_missed, cfg, sorted(skipped, key=lambda f: (f.fire_at, f.alarm_id)))
 
-    def _handle_due(self, cfg: dict, fire: scheduler.Fire, first: bool) -> None:
+    def _expire_pending(self, cfg: dict, now: datetime, grace: int) -> List[scheduler.Fire]:
+        """Drop the pending occurrences that are past the grace period (returned: they count as missed) or whose
+        alarm was deleted or disabled meanwhile (not returned)."""
+        keep, missed = [], []
+        for fire in self._pending:
+            alarm = _find(cfg, fire.alarm_id)
+            if alarm is None or not alarm["enabled"]:
+                log.info("dropping alarm %s due at %s: it was deleted or disabled", fire.alarm_id,
+                         fire.fire_at.isoformat())
+            elif now - fire.fire_at > timedelta(minutes=grace):
+                log.info("alarm %s due at %s waited too long behind another alarm", fire.alarm_id,
+                         fire.fire_at.isoformat())
+                missed.append(fire)
+            else:
+                keep.append(fire)
+        self._pending = keep
+        return missed
+
+    def _handle_due(self, cfg: dict, fire: scheduler.Fire, fresh: bool) -> None:
+        """Ring an occurrence if the engine is idle; otherwise keep it pending (it rings when the active alarm ends,
+        if it is still within the grace period then)."""
         key = (fire.alarm_id, fire.fire_at)
-        if first and self._state == IDLE:
+        if self._state == IDLE:
+            alarm = _find(cfg, fire.alarm_id)
+            if alarm is None:
+                self._fired.add(key)
+                return
             try:
-                self._begin_ring(cfg, _find(cfg, fire.alarm_id), "scheduled")
+                self._begin_ring(cfg, alarm, "scheduled")
             finally:
                 if self._state != IDLE:  # only an occurrence that really began counts as fired
                     self._fired.add(key)
+            if not fresh:
+                log.info("alarm %s due at %s rings now: the alarm before it has ended", fire.alarm_id,
+                         fire.fire_at.isoformat())
         else:
             self._fired.add(key)
-            log.info("ignoring alarm %s due at %s: another alarm is active or was first",
-                     fire.alarm_id, fire.fire_at.isoformat())
+            self._pending.append(fire)
+            if fresh:
+                log.info("alarm %s due at %s is kept pending: another alarm is active", fire.alarm_id,
+                         fire.fire_at.isoformat())
 
     def _unfired(self, fires: List[scheduler.Fire]) -> List[scheduler.Fire]:
         return [f for f in fires if (f.alarm_id, f.fire_at) not in self._fired]
@@ -392,12 +446,13 @@ class AlarmEngine:
             self._snap = fresh
         elif fresh is not None:  # keep the media to resume at dismiss, track the volume now
             self._snap = dataclasses.replace(self._snap, volume=fresh.volume, muted=fresh.muted)
-        self._state, self._snooze_until = RINGING, None
+        self._state, self._snooze_until, self._snooze_due_mono = RINGING, None, None
         self._save_ring()
         self._start_sound(cfg, alarm)
 
     def _start_sound(self, cfg: dict, alarm: dict) -> None:
-        self._ring_started = self._now()
+        self._ring_started_mono = self._mono_now()
+        self._flags = _capture_flags(cfg)  # what restore will use, whatever the settings say by then
         self._ui_call("show_ringing", alarm["label"], alarm["id"])
         self._ui_call("wake_screen")
         try:
@@ -432,7 +487,7 @@ class AlarmEngine:
         A snoozed alarm already stopped its sound and restored volume and mute, and the user
         may have started other media since, so cancelling it makes no playback call at all.
         """
-        reason, snap, flags = self._reason, self._snap, cfg["playback"]
+        reason, snap, flags = self._reason, self._snap, self._restore_flags(cfg)
         scheduled = reason == "scheduled"
         alarm_id, snoozed, known = self._alarm_id, self._state == SNOOZED, self._volume_known
         self._reset_ring()
@@ -449,6 +504,10 @@ class AlarmEngine:
 
     # --- helpers --------------------------------------------------------------------
 
+    def _restore_flags(self, cfg: dict) -> dict:
+        """The restore settings captured when the sound took over; the current ones if nothing took over yet."""
+        return self._flags if self._flags is not None else _capture_flags(cfg)
+
     def _ui_call(self, name: str, *args) -> None:
         self._safe(getattr(self._ui, name), *args)
 
@@ -459,6 +518,11 @@ class AlarmEngine:
             func(*args, **kwargs)
         except Exception:
             log.error("%s failed: %s", getattr(func, "__name__", func), traceback.format_exc())
+
+
+def _capture_flags(cfg: dict) -> dict:
+    playback = cfg["playback"]
+    return {key: playback[key] for key in _FLAG_KEYS}
 
 
 def _grace_minutes(cfg: dict) -> int:

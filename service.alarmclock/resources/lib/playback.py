@@ -277,33 +277,43 @@ class PlaybackReader:
             return None
 
     def snapshot(self) -> Snapshot:
+        """Volume and mute (a failure to read them raises), plus what plays as best effort: when the media cannot be
+        read (a pictures player, a failing Player.GetProperties or GetItem) the snapshot still carries the volume and
+        mute and simply has no media to resume."""
         with self._lock:
             app = _result(self._kodi.rpc("Application.GetProperties",
                                          {"properties": ["volume", "muted"]}))
             volume, muted = int(app["volume"]), bool(app["muted"])
-            players = self._active_players()
-            if not players:
+            try:
+                return self._read_media(volume, muted)
+            except Exception as exc:  # noqa: BLE001  (the volume is what must not be lost)
+                log.warning("cannot read the playing media, snapshot keeps volume and mute only: %r", exc)
                 return Snapshot(None, None, 0.0, False, None, None, volume, muted)
-            player = players[0]
-            pid = player["playerid"]
-            props = _result(self._kodi.rpc("Player.GetProperties", {
-                "playerid": pid, "properties": ["time", "speed", "position", "playlistid"]}))
-            item = _result(self._kodi.rpc("Player.GetItem", {"playerid": pid, "properties": ["file"]}))
-            t = props["time"]
-            position_s = round(t["hours"] * 3600 + t["minutes"] * 60 + t["seconds"]
-                               + t["milliseconds"] / 1000, 3)
-            playlist_id = props.get("playlistid", -1)
-            playlist_position = props.get("position", -1)
-            return Snapshot(
-                media_type=player["type"],
-                file=(item.get("item") or {}).get("file") or None,
-                position_s=position_s,
-                paused=props["speed"] == 0,
-                playlist_id=None if playlist_id == -1 else playlist_id,
-                playlist_position=None if playlist_position == -1 else playlist_position,
-                volume=volume,
-                muted=muted,
-            )
+
+    def _read_media(self, volume: int, muted: bool) -> Snapshot:
+        players = self._active_players()
+        if not players:
+            return Snapshot(None, None, 0.0, False, None, None, volume, muted)
+        player = players[0]
+        pid = player["playerid"]
+        props = _result(self._kodi.rpc("Player.GetProperties", {
+            "playerid": pid, "properties": ["time", "speed", "position", "playlistid"]}))
+        item = _result(self._kodi.rpc("Player.GetItem", {"playerid": pid, "properties": ["file"]}))
+        t = props["time"]
+        position_s = round(t["hours"] * 3600 + t["minutes"] * 60 + t["seconds"]
+                           + t["milliseconds"] / 1000, 3)
+        playlist_id = props.get("playlistid", -1)
+        playlist_position = props.get("position", -1)
+        return Snapshot(
+            media_type=player["type"],
+            file=(item.get("item") or {}).get("file") or None,
+            position_s=position_s,
+            paused=props["speed"] == 0,
+            playlist_id=None if playlist_id == -1 else playlist_id,
+            playlist_position=None if playlist_position == -1 else playlist_position,
+            volume=volume,
+            muted=muted,
+        )
 
 
 class Playback(PlaybackReader):
@@ -390,6 +400,12 @@ class Playback(PlaybackReader):
                 return
             self._tick_ramp()
             if self._stage == STAGE_SFX and self._clock() - self._last_sfx >= SFX_REPEAT_SECONDS:
+                if self._other_media_playing():
+                    # the sfx plays over whatever else is playing: with the user's own media active, do not mix
+                    # a fallback alarm sound into it, end this sound stage instead (the ring itself carries on)
+                    log.warning("alarm sfx fallback not repeated: other media is playing")
+                    self._silence_alarm()
+                    return
                 self._start_sfx()
 
     def on_playback_ended(self, error: bool = False) -> None:
@@ -473,6 +489,15 @@ class Playback(PlaybackReader):
             self._kodi.stop_sfx()
         self._reset_alarm()
 
+    def _other_media_playing(self) -> bool:
+        """True when a player is active. In the sfx stage the alarm itself plays through no player at all, so
+        anything active is the user's. A failing read counts as no (the sfx is the last resort, keep it going)."""
+        try:
+            return bool(self._active_players())
+        except KodiRpcError as exc:
+            log.warning("Player.GetActivePlayers failed: %s", exc)
+            return False
+
     def _read_volume_mute(self) -> Optional[tuple]:
         reply = self._try_rpc("Application.GetProperties", {"properties": ["volume", "muted"]})
         app = (reply or {}).get("result") or {}
@@ -555,7 +580,8 @@ class Playback(PlaybackReader):
         for player in players:
             self._try_rpc("Player.Stop", {"playerid": player["playerid"]})
 
-    def _wait_for_player(self) -> Optional[int]:
+    def _wait_for_player(self, media_type: Optional[str] = None) -> Optional[int]:
+        """The id of the active player, waiting for one to appear; with several, the one of `media_type`."""
         polls = int(WAIT_MAX_SECONDS / WAIT_POLL_SECONDS)
         for i in range(polls):
             try:
@@ -564,6 +590,9 @@ class Playback(PlaybackReader):
                 log.warning("Player.GetActivePlayers failed: %s", exc)
                 return None
             if players:
+                for player in players:
+                    if media_type is not None and isinstance(player, dict) and player.get("type") == media_type:
+                        return player["playerid"]
                 return players[0]["playerid"]
             if i < polls - 1:
                 time.sleep(WAIT_POLL_SECONDS)
@@ -587,7 +616,7 @@ class Playback(PlaybackReader):
             item = {"file": snap.file}
         if self._try_rpc("Player.Open", {"item": item}) is None:
             return
-        playerid = self._wait_for_player()
+        playerid = self._wait_for_player(snap.media_type)
         if playerid is None:
             log.warning("no player became active while resuming %s", snap.file)
             return

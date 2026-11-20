@@ -416,3 +416,49 @@ def test_an_end_just_past_the_quick_window_is_natural():
         t[0] += QUICK_END_SECONDS + 0.05
         k.fire_ended()
     assert p._stage == "custom" and p._quick_ends == 0
+
+
+# --- the sfx fallback never mixes into the user's own media (final review R1 m6) ----------------------------
+
+USER_MEDIA = dict(type="video", file="/m/user.mkv", position_s=1.0, paused=False,
+                  playlist_id=None, playlist_position=None)
+
+
+def sfx_stage():
+    k, p, t = make()
+    k.fail_play = {"s.wav", "d.wav"}
+    assert take_over(p)
+    assert len(names(k, "play_sfx")) == 1
+    return k, p, t
+
+
+def test_sfx_is_repeated_while_nothing_else_plays():
+    k, p, t = sfx_stage()
+    t[0] += SFX_REPEAT_SECONDS
+    p.tick()
+    assert len(names(k, "play_sfx")) == 2
+
+
+def test_sfx_repeat_is_not_started_while_user_media_plays_and_the_stage_ends(monkeypatch):
+    warnings = []
+    monkeypatch.setattr("resources.lib.playback.log.warning", lambda msg, *a: warnings.append(msg))
+    k, p, t = sfx_stage()
+    k.start_playing(USER_MEDIA)                # the user starts something during the fallback stage
+    t[0] += SFX_REPEAT_SECONDS
+    p.tick()
+    assert len(names(k, "play_sfx")) == 1
+    assert names(k, "stop_sfx")
+    assert any("other media" in w for w in warnings)
+    n = len(k.calls)
+    t[0] += 100
+    p.tick()
+    assert len(k.calls) == n                   # the sound stage is over: no more ramp or sfx calls
+    assert k.now_playing["file"] == "/m/user.mkv"   # and the user's media was not touched
+
+
+def test_a_failing_player_read_keeps_the_sfx_going():
+    k, p, t = sfx_stage()
+    k.fail_rpc.add("Player.GetActivePlayers")
+    t[0] += SFX_REPEAT_SECONDS
+    p.tick()
+    assert len(names(k, "play_sfx")) == 2

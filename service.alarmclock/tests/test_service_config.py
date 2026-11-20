@@ -529,3 +529,14 @@ def test_a_snooze_survives_a_restart_and_rings_on_time(tmp_path):
     clock.set(6, 39, 0)
     svc2.poll()
     assert svc2.engine.status()["state"] == "ringing"
+
+
+def test_build_gives_the_engine_the_steady_clock_unless_the_wall_clock_is_injected(tmp_path):
+    import time
+    real = service.build(str(tmp_path), FakeKodi(), ui=FakeUi())
+    assert real.engine._mono is time.monotonic
+    injected = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0), ui=FakeUi())
+    assert injected.engine._mono is None
+    steady = lambda: 5.0  # noqa: E731
+    explicit = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0), ui=FakeUi(), mono=steady)
+    assert explicit.engine._mono is steady

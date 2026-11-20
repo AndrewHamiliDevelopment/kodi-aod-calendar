@@ -72,7 +72,7 @@ class Rig:
     """An engine on a mutable clock, with a real Playback(FakeKodi) unless a playback is given."""
 
     def __init__(self, playback=None, alarms=None, start=D(6, 0, 0), store=None, volume=50,
-                 muted=False, media=VIDEO, **playback_cfg):
+                 muted=False, media=VIDEO, mono=None, **playback_cfg):
         self.k = FakeKodi(media, volume=volume, muted=muted)
         self.pb = playback if playback is not None else Playback(self.k)
         self.ui = FakeUi()
@@ -80,6 +80,7 @@ class Rig:
         self.cfg = make_cfg(alarms if alarms is not None else [make_alarm()], **playback_cfg)
         self.done = []
         self.clock = start
+        self.mono = mono  # a steady clock for the engine; None: derived from the wall clock
         self.engine = self.new_engine(now=start)
 
     def new_engine(self, now=None, resolve_sound=None):
@@ -90,7 +91,7 @@ class Rig:
             resolve_sound=resolve_sound or (lambda sound: "/s/custom.wav"),
             default_sound_path="/s/default.wav",
             last_tick_store=self.store, on_one_shot_done=self.done.append,
-            now=lambda: self.clock)
+            now=lambda: self.clock, mono=self.mono)
 
     def tick_at(self, h, m, s=0):
         self.clock = D(h, m, s)
@@ -184,7 +185,7 @@ def test_tick_always_advances_playback():
     assert pb.tick.call_count == 2
 
 
-def test_second_alarm_while_ringing_is_ignored():
+def test_second_alarm_due_while_ringing_waits_and_rings_when_the_first_ends():
     pb = mock_playback()
     r = Rig(playback=pb)
     r.ring()
@@ -193,17 +194,24 @@ def test_second_alarm_while_ringing_is_ignored():
     assert pb.take_over.call_count == 1
     assert r.engine.status()["alarm_id"] == "a1"
     r.engine.dismiss()
-    r.tick_at(6, 31, 1)  # the ignored occurrence is deduped and does not ring after the dismiss
+    r.tick_at(6, 31, 1)  # still within the grace period: the pending occurrence rings now, once
+    assert r.state == "ringing" and r.engine.status()["alarm_id"] == "a2"
+    assert pb.take_over.call_count == 2
+    r.engine.dismiss()
+    r.tick_at(6, 31, 2)
     assert r.state == "idle"
 
 
-def test_simultaneous_alarms_ring_first_and_ignore_the_rest():
+def test_simultaneous_alarms_ring_one_after_the_other():
     pb = mock_playback()
     r = Rig(playback=pb, alarms=[make_alarm(id="b", label="B"), make_alarm(id="a", label="A")])
     r.ring()
-    assert pb.take_over.call_count == 1
+    assert pb.take_over.call_count == 1 and r.engine.status()["alarm_id"] == "a"
     r.engine.dismiss()
     r.tick_at(6, 30, 1)
+    assert r.state == "ringing" and r.engine.status()["alarm_id"] == "b"
+    r.engine.dismiss()
+    r.tick_at(6, 30, 2)
     assert r.state == "idle"
 
 
