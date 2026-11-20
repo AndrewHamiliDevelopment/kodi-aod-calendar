@@ -30,6 +30,10 @@ import xbmc
 from resources.lib import log
 
 ALLOWED_REASONS = frozenset({"scheduled", "test"})
+RECOVERY_REASON = "recovery"  # undoing what an interrupted alarm left behind (after a crash or kill) at service start
+# the reasons `restore` and `stop_alarm_sound` accept; `take_over` never takes "recovery": nothing may start a sound
+# or touch the volume upwards on behalf of a recovery
+RESTORE_REASONS = ALLOWED_REASONS | {RECOVERY_REASON}
 STREAM_PREFIXES = ("pvr://", "http://", "https://", "rtsp://", "rtmp://", "udp://",
                    "rtp://", "mms://")
 WAIT_POLL_SECONDS = 0.2
@@ -223,9 +227,10 @@ def _kind_of(players: list) -> Optional[str]:
     return "audio"
 
 
-def _check_reason(reason) -> None:
-    if not isinstance(reason, str) or reason not in ALLOWED_REASONS:
-        raise PlaybackReasonError("playback call needs reason 'scheduled' or 'test', got %r" % (reason,))
+def _check_reason(reason, allowed=ALLOWED_REASONS) -> None:
+    if not isinstance(reason, str) or reason not in allowed:
+        raise PlaybackReasonError("playback call needs reason %s, got %r"
+                                  % (" or ".join(repr(r) for r in sorted(allowed)), reason))
 
 
 def _result(reply: dict):
@@ -350,10 +355,32 @@ class Playback(PlaybackReader):
             return True
 
     def stop_alarm_sound(self, *, reason: str) -> None:
-        _check_reason(reason)
+        _check_reason(reason, RESTORE_REASONS)
         with self._lock:
             self._silence_alarm()
             self._stop_all_players()
+
+    def stop_if_playing(self, paths, *, reason: str) -> bool:
+        """Stop the active player only if it plays one of `paths` (the add-on's own alarm sounds); anything else
+        the user may be playing is left alone. True when a player was stopped. Never raises on a Kodi failure."""
+        _check_reason(reason, RESTORE_REASONS)
+        wanted = {os.path.normpath(p) for p in paths if isinstance(p, str) and p}
+        with self._lock:
+            self._silence_alarm()
+            try:
+                players = self._active_players()
+            except KodiRpcError as exc:
+                log.warning("Player.GetActivePlayers failed: %s", exc)
+                return False
+            if not players:
+                return False
+            player_id = players[0]["playerid"]
+            reply = self._try_rpc("Player.GetItem", {"playerid": player_id, "properties": ["file"]})
+            item = ((reply or {}).get("result") or {}).get("item") or {}
+            playing = item.get("file")
+            if not isinstance(playing, str) or os.path.normpath(playing) not in wanted:
+                return False
+            return self._try_rpc("Player.Stop", {"playerid": player_id}) is not None
 
     def tick(self) -> None:
         """Once per second: advance the volume ramp and repeat the sfx fallback sound."""
@@ -391,7 +418,7 @@ class Playback(PlaybackReader):
 
     def restore(self, snap: Snapshot, *, reason: str, resume_media: bool, restore_volume: bool,
                 restore_mute: bool) -> None:
-        _check_reason(reason)
+        _check_reason(reason, RESTORE_REASONS)
         with self._lock:
             log.info("restore: snapshot volume=%s muted=%s restore_volume=%s restore_mute=%s "
                      "resume_media=%s", snap.volume, snap.muted, restore_volume, restore_mute,

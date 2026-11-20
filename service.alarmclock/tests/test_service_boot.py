@@ -472,3 +472,87 @@ def test_the_default_auto_opener_is_wired_with_the_music_ports(tmp_path):
     services = service.build(str(tmp_path), FakeKodi(), ui=FakeUi())
     opener = services.auto_opener
     assert opener._read_music is not None and opener._playing_kind == services.playback.playing_kind
+
+
+# --- run(): recovery after the clears, shutdown before the web server stops -------------------------------
+
+class SpyLifecycleEngine:
+    def __init__(self, events, fail_shutdown=False):
+        self.events = events
+        self.fail_shutdown = fail_shutdown
+
+    def recover(self):
+        self.events.append(("recover",))
+
+    def shutdown(self):
+        self.events.append(("shutdown",))
+        if self.fail_shutdown:
+            raise RuntimeError("shutdown blew up")
+
+
+def run_with_lifecycle(monkeypatch, tmp_path, fail_shutdown=False, alarm_loop_error=False):
+    import xbmcvfs
+    events = []
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    monkeypatch.setattr(ipc, "publish_aod_open", lambda is_open: events.append(("aod_open", is_open)))
+    monkeypatch.setattr(ipc, "publish_ringing", lambda info: events.append(("ringing", info)))
+    monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
+
+    class Web:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start_async(self):
+            events.append(("web_start",))
+
+        def stop(self):
+            events.append(("web_stop",))
+
+        def on_settings_changed(self):
+            pass
+
+    class OneShotMonitor:
+        def __init__(self, engine, on_settings_changed=None):
+            pass
+
+        def waitForAbort(self, t):
+            if alarm_loop_error:
+                raise RuntimeError("loop failed")
+            return True
+
+    class Services:
+        class store:
+            @staticmethod
+            def get():
+                return {"alarms": []}
+
+        engine = SpyLifecycleEngine(events, fail_shutdown)
+
+        def poll(self):
+            pass
+
+    monkeypatch.setattr(service, "build", lambda data_dir: Services())
+    monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
+    monkeypatch.setattr(service, "WebController", Web)
+    if alarm_loop_error:
+        with pytest.raises(RuntimeError):
+            service.run()
+    else:
+        service.run()
+    return events
+
+
+def test_run_recovers_after_clearing_the_stale_properties_and_shuts_down_before_the_web_stops(monkeypatch, tmp_path):
+    events = run_with_lifecycle(monkeypatch, tmp_path)
+    names = [e[0] for e in events]
+    assert names == ["aod_open", "ringing", "snooze", "recover", "web_start", "shutdown", "web_stop"]
+
+
+def test_run_shuts_the_engine_down_even_when_the_loop_fails(monkeypatch, tmp_path):
+    events = run_with_lifecycle(monkeypatch, tmp_path, alarm_loop_error=True)
+    assert [e[0] for e in events][-2:] == ["shutdown", "web_stop"]
+
+
+def test_a_failing_engine_shutdown_does_not_keep_the_web_server_running(monkeypatch, tmp_path):
+    events = run_with_lifecycle(monkeypatch, tmp_path, fail_shutdown=True)
+    assert [e[0] for e in events][-2:] == ["shutdown", "web_stop"]

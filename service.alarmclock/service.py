@@ -53,24 +53,69 @@ ALLOWED_HOSTS_KEY = "web_ui_allowed_hosts"
 
 
 class FileTickStore:
-    """LastTickStore backed by state.json; neither method ever raises."""
+    """LastTickStore backed by state.json: `{"last_tick": ISO local time, "ring": {...}}` (the ring record only while
+    an alarm rings or is snoozed, see AlarmEngine._ring_record). Every write carries both, so the one-minute tick write
+    never drops the ring record. No method ever raises."""
 
     def __init__(self, path: str):
         self._path = path
+        self._lock = threading.Lock()
+        self._primed = False
+        self._last_tick: Optional[str] = None
+        self._ring: Optional[dict] = None
+
+    def _read(self) -> dict:
+        try:
+            with open(self._path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:  # missing, unreadable or bad JSON
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _prime(self) -> None:
+        """Adopt what the file holds before the first write, so a write of one part keeps the other (lock held)."""
+        if self._primed:
+            return
+        self._primed = True
+        data = self._read()
+        last_tick, ring = data.get("last_tick"), data.get("ring")
+        self._last_tick = last_tick if isinstance(last_tick, str) else None
+        self._ring = ring if isinstance(ring, dict) else None
+
+    def _write(self) -> None:
+        payload: dict = {}
+        if self._last_tick is not None:
+            payload["last_tick"] = self._last_tick
+        if self._ring is not None:
+            payload["ring"] = self._ring
+        try:
+            config.atomic_write_json(self._path, payload)
+        except Exception as exc:
+            log.warning("cannot save the state to %s: %r", self._path, exc)
 
     def load(self) -> Optional[datetime]:
         try:
-            with open(self._path, "r", encoding="utf-8") as fh:
-                when = datetime.fromisoformat(json.load(fh)["last_tick"])
+            when = datetime.fromisoformat(self._read()["last_tick"])
         except Exception:  # missing, unreadable, bad JSON, wrong shape or bad timestamp
             return None
         return when if when.tzinfo is None else None  # the engine compares against naive local time
 
     def save(self, when: datetime) -> None:
-        try:
-            config.atomic_write_json(self._path, {"last_tick": when.isoformat()})
-        except Exception as exc:
-            log.warning("cannot save the last tick to %s: %r", self._path, exc)
+        with self._lock:
+            self._prime()
+            self._last_tick = when.isoformat()
+            self._write()
+
+    def load_ring(self) -> Optional[dict]:
+        """The ring record in the file, as stored (the engine validates it); None when there is none."""
+        ring = self._read().get("ring")
+        return ring if isinstance(ring, dict) else None
+
+    def save_ring(self, record: Optional[dict]) -> None:
+        with self._lock:
+            self._prime()
+            self._ring = record if isinstance(record, dict) else None
+            self._write()
 
 
 @dataclass
@@ -628,6 +673,7 @@ class AlarmMonitor(xbmc.Monitor):
 
 def run() -> None:
     web = None
+    services = None
     try:
         data_dir = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
         os.makedirs(data_dir, exist_ok=True)
@@ -641,6 +687,10 @@ def run() -> None:
                 clear()
             except Exception:
                 log.error("cannot clear a stale %s: %s", what, traceback.format_exc())
+        # after the clearing above: a recovered snooze publishes its own property
+        recover = getattr(services.engine, "recover", None)
+        if recover is not None:
+            recover()
         web = WebController(services, KodiSettings(), lambda message: services._notify(message))
         web.start_async()                        # off this thread: binding must never delay the first poll
         monitor = AlarmMonitor(services.engine, web.on_settings_changed)
@@ -651,6 +701,13 @@ def run() -> None:
         log.error("service failed: %s", traceback.format_exc())
         raise
     finally:
+        # first: a ringing alarm must not keep playing at its volume after the service is gone (never raises, bounded)
+        shutdown = getattr(getattr(services, "engine", None), "shutdown", None)
+        if shutdown is not None:
+            try:
+                shutdown()
+            except Exception:
+                log.error("cannot shut the alarm engine down: %s", traceback.format_exc())
         if web is not None:
             try:
                 web.stop()

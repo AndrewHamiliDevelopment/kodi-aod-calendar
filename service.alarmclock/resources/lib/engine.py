@@ -19,14 +19,16 @@ except ImportError:  # pragma: no cover
     Protocol = object  # type: ignore
 
 from resources.lib import log, scheduler
-from resources.lib.config import MAX_GRACE_MINUTES
-from resources.lib.playback import Playback, Snapshot, VolumeRamp
+from resources.lib.config import MAX_GRACE_MINUTES, MAX_SNOOZE_MINUTES
+from resources.lib.playback import RECOVERY_REASON, Playback, Snapshot, VolumeRamp
 
 IDLE, RINGING, SNOOZED = "idle", "ringing", "snoozed"
 NEUTRAL_SNAPSHOT = Snapshot(None, None, 0.0, False, None, None, 0, False)
 SAFE_RAMP = VolumeRamp(20, 80, 60)  # used when an alarm's volume settings are unusable
 MAX_CATCH_UP = timedelta(days=7)  # how far back a persisted last tick may reach
 FIRED_KEEP = timedelta(days=1)  # how long a fired (alarm_id, fire_at) is remembered
+_CURRENT = object()  # `_save_ring` default: persist the current ring state
+SHUTDOWN_LOCK_SECONDS = 3.0  # longest `shutdown()` waits for the engine lock before it gives up
 
 
 class UiPort(Protocol):
@@ -43,6 +45,13 @@ class UiPort(Protocol):
 
 
 class LastTickStore(Protocol):
+    """The last-tick time, and optionally the persisted ring state.
+
+    A store that has no `load_ring` / `save_ring` simply does not persist the ring state (the engine checks for them).
+    `save_ring(record)` takes the dict described at `AlarmEngine._ring_record`, or None to clear it; `load_ring()`
+    returns whatever was stored (the engine validates it).
+    """
+
     def load(self) -> datetime | None: ...
 
     def save(self, when: datetime) -> None: ...
@@ -125,6 +134,7 @@ class AlarmEngine:
                        restore_mute=flags["override_mute"] and self._volume_known)
             self._snoozes_used += 1
             self._state, self._snooze_until = SNOOZED, until
+            self._save_ring()
             self._ui_call("show_snoozed", until)
             return True
 
@@ -137,6 +147,133 @@ class AlarmEngine:
             cfg = self._get_config()
             self._end_ring(cfg, _find(cfg, self._alarm_id))
             return True
+
+    def shutdown(self, lock_timeout: float = SHUTDOWN_LOCK_SECONDS) -> None:
+        """The service is stopping (Kodi quits, the add-on is disabled): do not leave the alarm sound playing or the
+        volume at the alarm's level. A ringing alarm is stopped and volume and mute restored (the media is not
+        resumed), then the UI goes idle; a snoozed one only goes idle and keeps its persisted record, so the next start
+        re-arms it. Never raises, and waits at most `lock_timeout` for the engine lock so it cannot hang the stop."""
+        try:
+            if not self._lock.acquire(timeout=lock_timeout):
+                log.warning("alarm engine shutdown skipped: the engine is busy")
+                return
+            try:
+                self._shutdown()
+            finally:
+                self._lock.release()
+        except Exception:
+            log.error("alarm engine shutdown failed: %s", traceback.format_exc())
+
+    def _shutdown(self) -> None:
+        if self._state == IDLE:
+            return
+        ringing = self._state == RINGING
+        reason, snap, known = self._reason, self._snap, self._volume_known
+        try:
+            flags = self._get_config()["playback"]
+        except Exception:
+            flags = {"restore_volume": True, "override_mute": True}
+        log.info("service stopping while an alarm is %s", self._state)
+        self._reset_ring()
+        if ringing:
+            self._save_ring()
+            self._safe(self._playback.stop_alarm_sound, reason=reason)
+            self._safe(self._playback.restore, snap, reason=reason, resume_media=False,
+                       restore_volume=bool(flags.get("restore_volume")) and known,
+                       restore_mute=bool(flags.get("override_mute")) and known)
+        self._ui_call("show_idle")
+
+    def recover(self) -> None:
+        """At service start: undo what a previous run left behind (read from the persisted ring record).
+
+        A record in state "ringing" means the service died mid-alarm: the leftover alarm sound is stopped, but only
+        if the active player plays the add-on's own alarm sound, and the volume and mute from before the alarm are put
+        back (reason "recovery", which the playback module accepts for restore and stop only). A "snoozed" record
+        whose deadline is still within the grace window re-arms the snooze; a later one is dropped with the usual
+        missed-alarm notification. A missing or garbage record does nothing. Never raises."""
+        with self._lock:
+            try:
+                self._recover()
+            except Exception:
+                log.error("alarm recovery failed: %s", traceback.format_exc())
+
+    def _recover(self) -> None:
+        load = getattr(self._store, "load_ring", None)
+        if self._state != IDLE or load is None:
+            return
+        try:
+            raw = load()
+        except Exception:
+            log.warning("cannot read the persisted alarm state: %s", traceback.format_exc())
+            return
+        if raw is None:
+            return
+        record = _parse_ring(raw)
+        self._save_ring(None)  # consumed (or garbage): a re-armed snooze writes its own record again
+        if record is None:
+            log.warning("ignoring an unusable persisted alarm state")
+            return
+        cfg = self._get_config()
+        now = self._now()
+        alarm = _find(cfg, record["alarm_id"])
+        if record["state"] == RINGING:
+            self._recover_ringing(cfg, record, alarm)
+            return
+        until = record["snooze_until"]
+        if alarm is None or until is None:
+            log.info("dropping the persisted snooze of %s: the alarm is gone", record["alarm_id"])
+        elif now - until > timedelta(minutes=_grace_minutes(cfg)):
+            log.info("dropping the persisted snooze of %s: its time %s is past the grace period",
+                     record["alarm_id"], until.isoformat())
+            self._safe(self._notify_missed, cfg, [scheduler.Fire(record["alarm_id"], until)])
+        elif until - now > timedelta(minutes=MAX_SNOOZE_MINUTES + 1):
+            log.warning("dropping the persisted snooze of %s: its time %s is implausibly far ahead",
+                        record["alarm_id"], until.isoformat())
+        else:
+            self._reset_ring()
+            self._state, self._alarm_id, self._reason = SNOOZED, record["alarm_id"], record["reason"]
+            self._snoozes_used, self._snooze_until = record["snoozes_used"], until
+            self._volume_known = record["volume"] is not None
+            self._snap = _recorded_snapshot(record)
+            self._save_ring()
+            log.info("re-armed the snooze of %s until %s", record["alarm_id"], until.isoformat())
+            self._ui_call("show_snoozed", until)
+
+    def _recover_ringing(self, cfg: dict, record: dict, alarm: Optional[dict]) -> None:
+        log.warning("the service stopped while alarm %s was ringing: restoring the volume and stopping its sound",
+                    record["alarm_id"])
+        paths = [self._default_sound_path]
+        if alarm is not None and alarm.get("sound") is not None:
+            try:
+                paths.append(self._resolve_sound(alarm["sound"]))
+            except Exception:
+                log.warning("cannot resolve the sound of %s during recovery", record["alarm_id"])
+        self._safe(self._playback.stop_if_playing, paths, reason=RECOVERY_REASON)
+        if record["volume"] is None or record["muted"] is None:
+            return  # the old volume was never known: nothing to put back
+        flags = cfg["playback"]
+        self._safe(self._playback.restore, _recorded_snapshot(record), reason=RECOVERY_REASON, resume_media=False,
+                   restore_volume=bool(flags["restore_volume"]), restore_mute=bool(flags["override_mute"]))
+
+    def _save_ring(self, record: object = _CURRENT) -> None:
+        """Persist the ring state (default: the current one; None clears it). A store without the feature: no-op."""
+        save = getattr(self._store, "save_ring", None)
+        if save is None:
+            return
+        self._safe(save, self._ring_record() if record is _CURRENT else record)
+
+    def _ring_record(self) -> Optional[dict]:
+        """The persisted form of the current ring: None when idle, else
+        {"state", "alarm_id", "reason", "snooze_until" (ISO local time or None), "snoozes_used",
+        "volume", "muted" (the values from before the alarm; None when they could not be read)}."""
+        if self._state == IDLE or self._snap is None:
+            return None
+        known = self._volume_known
+        return {"state": self._state, "alarm_id": self._alarm_id, "reason": self._reason,
+                "snooze_until": self._snooze_until.isoformat() if self._snooze_until else None,
+                "snoozes_used": self._snoozes_used,
+                "volume": self._snap.volume if known else None,
+                "muted": self._snap.muted if known else None}
 
     def status(self) -> Dict[str, object]:
         with self._lock:
@@ -191,9 +328,7 @@ class AlarmEngine:
                 self._end_ring(cfg, alarm)
 
     def _check_scheduled(self, cfg: dict, now: datetime) -> None:
-        grace = cfg["playback"]["grace_minutes"]
-        if isinstance(grace, int) and not isinstance(grace, bool):
-            grace = min(grace, MAX_GRACE_MINUTES)  # a huge grace would overflow timedelta and silence every alarm
+        grace = _grace_minutes(cfg)
         to_fire, skipped = scheduler.due_fires(cfg["alarms"], self._last_check, now, grace)
         self._last_check = now  # even if the clock stepped back: the fired set dedupes
         to_fire, skipped = self._unfired(to_fire), self._unfired(skipped)
@@ -243,6 +378,7 @@ class AlarmEngine:
         self._reset_ring()
         self._state, self._alarm_id, self._reason, self._snap = RINGING, alarm["id"], reason, snap
         self._volume_known = known
+        self._save_ring()  # before take_over changes the volume: a crash from here on can be undone at the next start
         self._start_sound(cfg, alarm)
 
     def _re_ring(self, cfg: dict, alarm: dict) -> None:
@@ -257,6 +393,7 @@ class AlarmEngine:
         elif fresh is not None:  # keep the media to resume at dismiss, track the volume now
             self._snap = dataclasses.replace(self._snap, volume=fresh.volume, muted=fresh.muted)
         self._state, self._snooze_until = RINGING, None
+        self._save_ring()
         self._start_sound(cfg, alarm)
 
     def _start_sound(self, cfg: dict, alarm: dict) -> None:
@@ -299,6 +436,7 @@ class AlarmEngine:
         scheduled = reason == "scheduled"
         alarm_id, snoozed, known = self._alarm_id, self._state == SNOOZED, self._volume_known
         self._reset_ring()
+        self._save_ring()  # the ring is over: nothing left to recover
         if not snoozed:
             self._safe(self._playback.stop_alarm_sound, reason=reason)
             self._safe(self._playback.restore, snap, reason=reason,
@@ -321,6 +459,47 @@ class AlarmEngine:
             func(*args, **kwargs)
         except Exception:
             log.error("%s failed: %s", getattr(func, "__name__", func), traceback.format_exc())
+
+
+def _grace_minutes(cfg: dict) -> int:
+    grace = cfg["playback"]["grace_minutes"]
+    if isinstance(grace, int) and not isinstance(grace, bool):
+        return min(grace, MAX_GRACE_MINUTES)  # a huge grace would overflow timedelta and silence every alarm
+    return grace
+
+
+def _parse_ring(raw: object) -> Optional[dict]:
+    """A persisted ring record checked field by field; None for anything that is not one."""
+    if not isinstance(raw, dict) or raw.get("state") not in (RINGING, SNOOZED):
+        return None
+    alarm_id, reason = raw.get("alarm_id"), raw.get("reason")
+    if not isinstance(alarm_id, str) or not alarm_id or not isinstance(reason, str):
+        return None
+    used = raw.get("snoozes_used")
+    volume, muted = raw.get("volume"), raw.get("muted")
+    if isinstance(used, bool) or not isinstance(used, int) or not 0 <= used <= 1000:
+        return None
+    if volume is not None and (isinstance(volume, bool) or not isinstance(volume, int) or not 0 <= volume <= 100):
+        return None
+    if muted is not None and not isinstance(muted, bool):
+        return None
+    until = None
+    if raw["state"] == SNOOZED:
+        try:
+            until = datetime.fromisoformat(raw.get("snooze_until"))
+        except (TypeError, ValueError):
+            return None
+        if until.tzinfo is not None:
+            return None  # the engine runs on naive local time
+    return {"state": raw["state"], "alarm_id": alarm_id, "reason": reason, "snooze_until": until,
+            "snoozes_used": used, "volume": volume, "muted": muted}
+
+
+def _recorded_snapshot(record: dict) -> Snapshot:
+    """The pre-alarm volume and mute of a persisted record, as a snapshot without media."""
+    volume = record["volume"] if record["volume"] is not None else NEUTRAL_SNAPSHOT.volume
+    muted = record["muted"] if record["muted"] is not None else NEUTRAL_SNAPSHOT.muted
+    return Snapshot(None, None, 0.0, False, None, None, volume, muted)
 
 
 def _find(cfg: dict, alarm_id: Optional[str]) -> Optional[dict]:

@@ -348,3 +348,44 @@ def test_restore_logs_diagnostics_at_info(monkeypatch):
     restore_all(Playback(k), Snapshot(None, None, 0.0, False, None, None, 15, False))
     text = "\n".join(lines)
     assert "restore" in text and "wanted" in text and "got" in text and "retry" in text
+
+
+# --- the "recovery" reason (restore and stop only) -----------------------------------------
+
+def test_recovery_reason_is_accepted_for_restore_and_stop_but_never_for_take_over():
+    k = FakeKodi(VIDEO, volume=80)
+    p = Playback(k)
+    with pytest.raises(PlaybackReasonError):
+        take_over(p, reason="recovery")
+    assert k.calls == []
+    p.stop_alarm_sound(reason="recovery")
+    p.restore(Snapshot(None, None, 0.0, False, None, None, 33, False), reason="recovery", resume_media=False,
+              restore_volume=True, restore_mute=True)
+    assert k.volume == 33
+
+
+def test_stop_if_playing_stops_only_the_addons_own_sound():
+    k = FakeKodi(dict(type="audio", file="/a/default_alarm.wav", position_s=1.0, paused=False,
+                      playlist_id=None, playlist_position=None))
+    p = Playback(k)
+    assert p.stop_if_playing(["/a/other.wav", "/a/./default_alarm.wav"], reason="recovery") is True
+    assert k.now_playing is None
+
+
+def test_stop_if_playing_leaves_other_media_and_silence_alone():
+    k = FakeKodi(VIDEO)
+    p = Playback(k)
+    assert p.stop_if_playing(["/a/default_alarm.wav"], reason="recovery") is False
+    assert k.now_playing is not None
+    idle = FakeKodi()
+    assert Playback(idle).stop_if_playing(["/a/default_alarm.wav"], reason="recovery") is False
+    assert idle.mutating_calls == []
+
+
+def test_stop_if_playing_survives_a_failing_player_read_and_checks_the_reason():
+    k = FakeKodi(VIDEO)
+    k.fail_rpc.add("Player.GetItem")
+    p = Playback(k)
+    assert p.stop_if_playing(["/m/a.mkv"], reason="recovery") is False
+    with pytest.raises(PlaybackReasonError):
+        p.stop_if_playing([], reason="config")

@@ -431,3 +431,101 @@ def test_failing_notify_never_raises_out_of_build_or_poll(tmp_path):
     svc.poll()
     svc.poll()
     assert svc.engine.status()["state"] == "idle"
+
+
+# --- the ring record in state.json (engine shutdown / recovery, final review R1 I1) -------------------------
+
+RING_RECORD = {"state": "ringing", "alarm_id": "a1", "reason": "scheduled", "snooze_until": None,
+               "snoozes_used": 0, "volume": 35, "muted": True}
+
+
+def read_state(tmp_path):
+    with open(tmp_path / "state.json") as fh:
+        return json.load(fh)
+
+
+def test_tick_store_keeps_the_ring_record_across_a_tick_write(tmp_path):
+    store = service.FileTickStore(str(tmp_path / "state.json"))
+    store.save(T(2026, 11, 16, 6, 0))
+    store.save_ring(RING_RECORD)
+    store.save(T(2026, 11, 16, 6, 1))
+    assert read_state(tmp_path) == {"last_tick": "2026-11-16T06:01:00", "ring": RING_RECORD}
+    assert store.load() == T(2026, 11, 16, 6, 1) and store.load_ring() == RING_RECORD
+    store.save_ring(None)
+    assert read_state(tmp_path) == {"last_tick": "2026-11-16T06:01:00"} and store.load_ring() is None
+
+
+def test_tick_store_first_write_keeps_what_the_file_already_holds(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"last_tick": "2026-11-16T05:00:00", "ring": RING_RECORD}))
+    store = service.FileTickStore(str(path))
+    store.save(T(2026, 11, 16, 6, 0))
+    assert read_state(tmp_path)["ring"] == RING_RECORD
+    other = service.FileTickStore(str(path))
+    other.save_ring(None)
+    assert read_state(tmp_path) == {"last_tick": "2026-11-16T06:00:00"}
+
+
+def test_tick_store_ring_only_state_loads_without_a_last_tick(tmp_path):
+    store = service.FileTickStore(str(tmp_path / "state.json"))
+    store.save_ring(RING_RECORD)
+    assert store.load() is None and store.load_ring() == RING_RECORD
+
+
+@pytest.mark.parametrize("text", ["{not json", "", "[]", "{}", '{"ring": 5}', '{"ring": null}', '{"ring": []}'])
+def test_tick_store_load_ring_is_tolerant(tmp_path, text):
+    path = tmp_path / "state.json"
+    path.write_text(text)
+    assert service.FileTickStore(str(path)).load_ring() is None
+
+
+def test_tick_store_save_ring_failure_warns_and_does_not_raise(tmp_path, logged):
+    blocker = tmp_path / "afile"
+    blocker.write_text("x")
+    service.FileTickStore(str(blocker / "state.json")).save_ring(RING_RECORD)
+    assert any(level == xbmc.LOGWARNING for level, _ in logged)
+
+
+def test_a_ring_is_persisted_and_the_minute_tick_write_keeps_it(tmp_path):
+    clock = clock_at(6, 0, 0)
+    svc = build_with_alarm(tmp_path, now=clock)
+    ring(svc, clock)
+    assert read_state(tmp_path)["ring"]["state"] == "ringing"
+    clock.set(6, 31, 5)
+    svc.poll()
+    state = read_state(tmp_path)
+    assert state["last_tick"] == "2026-11-16T06:31:05" and state["ring"]["alarm_id"] == "a1"
+    svc.engine.dismiss()
+    assert "ring" not in read_state(tmp_path)
+
+
+def test_a_crash_mid_alarm_is_undone_at_the_next_start(tmp_path):
+    clock, kodi = clock_at(6, 0, 0), FakeKodi(volume=35, muted=True)
+    svc = build_with_alarm(tmp_path, now=clock, kodi=kodi)
+    ring(svc, clock)
+    assert kodi.volume != 35                         # the alarm is loud ... and then the service dies
+    kodi2 = FakeKodi(volume=kodi.volume, muted=kodi.muted)
+    kodi2.start_playing(dict(type="audio", file=service.DEFAULT_SOUND_PATH, position_s=2.0, paused=False,
+                             playlist_id=None, playlist_position=None))
+    clock.set(6, 31, 0)
+    svc2 = service.build(str(tmp_path), kodi2, now=clock, ui=FakeUi())
+    svc2.engine.recover()
+    assert kodi2.volume == 35 and kodi2.muted is True and kodi2.now_playing is None
+    assert svc2.engine.status()["state"] == "idle"
+    assert "ring" not in read_state(tmp_path)
+
+
+def test_a_snooze_survives_a_restart_and_rings_on_time(tmp_path):
+    clock = clock_at(6, 0, 0)
+    svc = build_with_alarm(tmp_path, now=clock)
+    ring(svc, clock)
+    assert svc.engine.snooze()
+    clock.set(6, 33, 0)
+    ui2 = FakeUi()
+    svc2 = service.build(str(tmp_path), FakeKodi(), now=clock, ui=ui2)
+    svc2.engine.recover()
+    assert svc2.engine.status()["state"] == "snoozed"
+    assert ("show_snoozed", T(2026, 11, 16, 6, 39, 0)) in ui2.calls
+    clock.set(6, 39, 0)
+    svc2.poll()
+    assert svc2.engine.status()["state"] == "ringing"
