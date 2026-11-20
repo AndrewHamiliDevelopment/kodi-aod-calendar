@@ -161,3 +161,11 @@ Built `service.alarmclock-1.0.0.zip` (133 files, 1.0 MB, byte-identical on a sec
 ## Settings dialog finding (2026-11-20)
 
 Kodi drops string settings with an empty default unless allowempty is true; symptom: field missing in the dialog and thousands of CSettingString errors in kodi.log (`error reading the default value of "web_ui_password"`); found on the device after the settings screen was opened; the unit tests cannot detect this (kodistubs), so settings.xml is checked structurally by a test (`tests/test_settings.py`). Fix: `<constraints><allowempty>true</allowempty></constraints>` on `web_ui_password` and `web_ui_allowed_hosts`.
+
+## Final build smoke check on the device (2026-11-20) - PASS
+
+Deployed `dist/service.alarmclock-1.0.0.zip` (sha256 7be74752..., 135 files, built from b96d6dc) over the existing install the way Kodi's zip installer does (add-on disabled, folder replaced, `UpdateLocalAddons`, re-enabled). TV idle; volume 77 restored.
+- Version 1.0.0; the service started and the web UI listened; the web password hash and the user's existing alarm (1) and the sounds directory were unchanged after the swap.
+- Kodi logged 0 `CSettingString` / `unable to read setting` errors after the swap (the allowempty settings fix works).
+- A test alarm fired through the API: ringing, the AOD opened by the alarm, sound played; dismiss restored the pre-alarm volume (`restore verify ... got volume=15`); the test alarm was deleted. The AOD also opened by `RunScript`.
+- Not yet run: the device-matrix hardening scenarios (crash during an alarm, restart while snoozed, truncated sound, suspend, 24 h idle).
