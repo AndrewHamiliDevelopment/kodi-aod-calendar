@@ -149,3 +149,11 @@ Deployed a878ab6 (clean `git archive`); TV idle; `screensaver.mode` temporarily 
 - An alarm ringing while the screensaver AOD was up (test alarm at volume 5-12, 20 s ramp): Kodi's screensaver was deactivated by the alarm's wake, the window stayed up and showed the RINGING panel with Snooze and Dismiss (screenshot checked), the alarm sound played; dismissing via the API closed the window and cleared `aod_open`/`ringing`; the test alarm was deleted. No ResetScreensaver is sent by a screensaver-started window.
 - A screenshot taken while the screensaver itself was active was not produced (`Input.ExecuteAction screenshot` saved nothing then), so the idle picture was verified by state (window, flags, log), not by image: the user should confirm by eye.
 - Noted: an `Unknown addon id` traceback appears while the add-on is disabled/re-enabled during a deploy (the running window script cannot read settings in between); harmless test artefact.
+
+## Task 26 device check: the packaged 1.0.0 zip, README smoke checklist (2026-11-20) - PASS
+
+Built `service.alarmclock-1.0.0.zip` (133 files, 1.0 MB, byte-identical on a second build, kodi-addon-checker omega: no errors, 44 advisory warnings: xbmc.python 3.0.1 suggestion, entry-point size, non-whitelisted web .js files). The unpacked zip replaced the add-on folder on the box (add-on disabled, folder removed, zip contents extracted, `UpdateLocalAddons`, re-enabled), the way Kodi's "Install from zip" does; the Kodi dialog itself was not exercised. TV idle; volume restored.
+- Kodi reports version 1.0.0; the service started and the web UI listened on 8099 (README items 1-2); the web password hash, the alarm list (0) and the sounds directory were unchanged after the upgrade (item 5).
+- A test alarm fired through the API: ringing, the AOD opened by the alarm, the sound played; dismiss restored the pre-alarm volume (15) and playback state (`restore verify ... got volume=15`); the test alarm was deleted (item 3). The AOD also opens by `RunScript` (item 4).
+- While the add-on is disabled during the swap, the still-running service and window processes log `auto-open check failed` and `cannot read the music settings` tracebacks (Unknown addon id): harmless, upgrade-time only.
+- Not exercised: the rollback to an older zip (only 1.0.0 exists yet), the Kodi "Install from zip" dialog.
