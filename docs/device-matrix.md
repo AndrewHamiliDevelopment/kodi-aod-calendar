@@ -59,3 +59,7 @@ Result is one of `not run`, `pass`, `fail`, `partial`. Put the date, the add-on 
 ## Settings dialog finding (2026-11-20)
 
 Kodi drops string settings with an empty default unless allowempty is true; symptom: field missing in the dialog and thousands of CSettingString errors in kodi.log (`error reading the default value of "web_ui_password"`); found on the device after the settings screen was opened; the unit tests cannot detect this (kodistubs), so settings.xml is checked structurally by a test (`tests/test_settings.py`). Fix: `<constraints><allowempty>true</allowempty></constraints>` on `web_ui_password` and `web_ui_allowed_hosts`.
+
+## Status (2026-11-20)
+
+The hardening matrix above was skipped at the user's request as too long. Every scenario remains `not run`. The packaged 1.0.0 build was smoke-tested on the device instead (see docs/spikes.md, "Final build smoke check").
