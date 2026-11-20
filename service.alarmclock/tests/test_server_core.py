@@ -740,7 +740,7 @@ def test_request_json_unit():
         make(b"{}" + b" " * 200, limit=100).json()
     assert ei.value.status == 413
     r = make(b"{}")
-    assert r.headers.get("content-type") == "x" and r.headers.get("CONTENT-TYPE") == "x" and "cOnTeNt-TyPe" in r.headers
+    assert r.headers.get("content-type") == "application/json; charset=utf-8" and r.headers.get("CONTENT-TYPE") == "application/json; charset=utf-8" and "cOnTeNt-TyPe" in r.headers
     assert r.json() == {} and r.json() == {}  # cached
 
 

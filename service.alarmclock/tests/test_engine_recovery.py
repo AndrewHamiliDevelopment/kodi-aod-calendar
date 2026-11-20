@@ -111,8 +111,10 @@ def test_shutdown_never_raises_when_the_playback_and_the_ui_fail():
 def test_shutdown_survives_a_failing_config_read():
     r = Rig(store=RingStore())
     r.ring()
+    real = r.engine._get_config
     r.engine._get_config = MagicMock(side_effect=RuntimeError("config gone"))
     r.engine.shutdown()
+    r.engine._get_config = real            # status() reads the config too
     assert r.state == "idle" and r.k.volume == 50
 
 

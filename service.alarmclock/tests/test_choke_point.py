@@ -114,6 +114,9 @@ def find_skin_violations(root: Path) -> list:
     "method = 'Application.%s' % name\n",
     "cls = getattr(xbmc, 'Player')\n",
 ])
+def test_guard_flags_violation(tmp_path, src):  # the guard itself works
+    (tmp_path / "x.py").write_text(src)
+    assert find_violations(tmp_path)
 
 
 @pytest.mark.parametrize("src", [
@@ -129,9 +132,6 @@ def find_skin_violations(root: Path) -> list:
 def test_guard_does_not_flag_what_the_addon_legitimately_uses(tmp_path, src):
     (tmp_path / "x.py").write_text(src)
     assert find_violations(tmp_path) == []
-def test_guard_flags_violation(tmp_path, src):  # the guard itself works
-    (tmp_path / "x.py").write_text(src)
-    assert find_violations(tmp_path)
 
 
 def test_guard_ignores_playback_module_and_tests(tmp_path):
