@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatFireAt, summarize } from '../resources/web/js/status.js';
+import { actionButtons, formatFireAt, summarize } from '../resources/web/js/status.js';
 
 const NOW = new Date(2026, 10, 16, 5, 0, 0);   // Monday 16 November 2026, 05:00 local
 
@@ -52,5 +52,23 @@ test('summarize survives a malformed state', () => {
     const s = summarize(bad, NOW);
     assert.equal(typeof s.nextText, 'string');
     assert.equal(s.mode, 'idle');
+  }
+});
+
+test('a snoozed alarm keeps its "Snoozed until" text and offers exactly one Cancel alarm button', () => {
+  const s = summarize(base({ ringing: { state: 'snoozed', alarm_id: 'a1', next_fire: '2026-11-16T06:39:00' } }), NOW);
+  assert.equal(s.ringingText, 'Snoozed until 06:39');
+  assert.deepEqual(actionButtons(s.mode), { snooze: false, dismiss: false, cancel: true });
+});
+
+test('a ringing alarm keeps Snooze and Dismiss and shows no Cancel alarm button', () => {
+  const s = summarize(base({ ringing: { state: 'ringing', alarm_id: 'a1', next_fire: null } }), NOW);
+  assert.deepEqual(actionButtons(s.mode), { snooze: true, dismiss: true, cancel: false });
+});
+
+test('an idle or unknown state offers no buttons', () => {
+  for (const state of [undefined, null, base(), base({ ringing: { state: 'weird' } })]) {
+    const b = actionButtons(summarize(state, NOW).mode);
+    assert.deepEqual(b, { snooze: false, dismiss: false, cancel: false });
   }
 });

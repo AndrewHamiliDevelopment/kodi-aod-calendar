@@ -53,8 +53,9 @@ test('a 401 on login is a wrong password, a 401 elsewhere is an ended session', 
   assert.match(describeLoginError(new ApiError(0, 'offline', 'x')), /reach/i);
 });
 
-test('only a ringing alarm offers Snooze and Dismiss (the engine refuses both otherwise)', () => {
-  assert.deepEqual(actionButtons('ringing'), { snooze: true, dismiss: true });
-  assert.deepEqual(actionButtons('snoozed'), { snooze: false, dismiss: false });
-  assert.deepEqual(actionButtons('idle'), { snooze: false, dismiss: false });
+test('a ringing alarm offers Snooze and Dismiss, a snoozed one only Cancel alarm, an idle one nothing', () => {
+  assert.deepEqual(actionButtons('ringing'), { snooze: true, dismiss: true, cancel: false });
+  assert.deepEqual(actionButtons('snoozed'), { snooze: false, dismiss: false, cancel: true });
+  assert.deepEqual(actionButtons('idle'), { snooze: false, dismiss: false, cancel: false });
+  assert.deepEqual(actionButtons(undefined), { snooze: false, dismiss: false, cancel: false });
 });

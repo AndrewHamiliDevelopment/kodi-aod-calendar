@@ -42,7 +42,7 @@ export const ERROR_TEXT = {
   invalid: (err) => `Not accepted: ${err.message || 'a value is invalid'}`,
   not_found: 'That no longer exists. Reload the page.',
   already_ringing: 'An alarm is already ringing.',
-  not_ringing: 'No alarm is ringing right now.',
+  not_ringing: 'No alarm is ringing or snoozed right now.',
   busy: 'The alarm clock is busy. Try again shortly.',
   unsupported_media_type: 'That kind of file is not supported.',
   bad_json: 'The alarm clock could not read the request.',

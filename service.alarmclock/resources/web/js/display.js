@@ -14,6 +14,7 @@ import { createPreviewView } from './preview_view.js';
 import { createCustomPanel } from './custom.js';
 import { createMusicPanel } from './music_panel.js';
 import { leaveMessage } from './music_model.js';
+import { keepFocusAfterSave } from './save_focus.js';
 import {
   MODES, FIELD_OPTIONS, cloneJson, isDirty, getPath, setPath, normalizeHex, percent,
 } from './display_model.js';
@@ -328,7 +329,7 @@ function createDisplay(container, ctx) {
 
   // one outer fieldset: disabling it disables every control inside, so edits cannot slip in while a Save is in flight
   const lock = h('fieldset', { class: 'lock' });
-  const stateText = h('span', { class: 'bar-state', role: 'status' });
+  const stateText = h('span', { class: 'bar-state', role: 'status', tabindex: '-1' });
   const discardBtn = h('button', { type: 'button', class: 'btn', onClick: () => discard() }, 'Discard');
   const saveBtn = h('button', { type: 'button', class: 'btn btn-primary', onClick: () => save() }, 'Save');
   const bar = h('div', { class: 'action-bar' }, stateText, h('span', { class: 'bar-buttons' }, discardBtn, saveBtn));
@@ -355,6 +356,7 @@ function createDisplay(container, ctx) {
 
   async function save() {
     if (!dirty() || saving) return;
+    const restoreFocus = keepFocusAfterSave(saveBtn, stateText);
     saving = true;
     lock.disabled = true;
     updateBar();
@@ -375,7 +377,10 @@ function createDisplay(container, ctx) {
     } finally {
       saving = false;
       lock.disabled = false;
-      if (!destroyed) updateBar();
+      if (!destroyed) {
+        updateBar();
+        restoreFocus();
+      }
     }
   }
 

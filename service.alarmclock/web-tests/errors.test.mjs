@@ -14,7 +14,7 @@ test('describeError uses one table entry per code', () => {
   assert.match(describeError(new ApiError(403, 'bad_origin', 'Origin does not match Host')), /reload/i);
   assert.match(describeError(new ApiError(404, 'not_found', 'No such alarm')), /no longer exists|not found/i);
   assert.match(describeError(new ApiError(409, 'already_ringing', 'x')), /already/i);
-  assert.match(describeError(new ApiError(409, 'not_ringing', 'x')), /no alarm is ringing/i);
+  assert.equal(describeError(new ApiError(409, 'not_ringing', 'x')), 'No alarm is ringing or snoozed right now.');
   assert.match(describeError(new ApiError(413, 'payload_too_large', 'x')), /too large/i);
   assert.match(describeError(new ApiError(429, 'busy', 'x', 2)), /busy|shortly/i);
 });
