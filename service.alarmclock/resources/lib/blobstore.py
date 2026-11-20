@@ -221,9 +221,6 @@ class BlobStore:
     def _recover(self, valid: List[Blob], state: str, reason: str) -> List[Blob]:
         """Rebuild the index after damage. Keeps the `valid` entries, adds every `<id><ext>` file the index does not list
         (magic check passed), saves the damaged index aside and writes the provisional index. Logs one warning."""
-        saved = ""
-        if state != "missing":
-            saved = self._rotate_corrupt()
         known = {b.id + b.ext for b in valid}
         found = []  # type: List[tuple]
         unrecoverable = 0
@@ -245,14 +242,31 @@ class BlobStore:
             found.append((st.st_mtime, name, Blob(name[:-len(ext)], "Recovered " + name[:8], ext, st.st_size)))
         found.sort(key=lambda t: (t[0], t[1]))
         recovered = valid + [t[2] for t in found]
+        # The provisional index is written FIRST, to a temp name; only when that worked is the damaged index set aside
+        # and the new one moved into place. A failed write (full or read-only disk) leaves the damaged index untouched,
+        # so the next start tries again; the blobs stay listed in memory for this process (which never sweeps).
+        provisional = self._index_path() + ".recovered"
+        saved, problem = "", ""
         try:
-            self._write_index(recovered)
-        except OSError as exc:
-            log.warning("blob store %s: could not write the recovered index (%s)", os.path.basename(self._dir), exc)
+            atomic_write_json(provisional, self._index_document(recovered))
+        except Exception as exc:  # noqa: BLE001
+            problem = "could not write the recovered index (%s); the damaged index is left as it is" % type(exc).__name__
+        else:
+            if state != "missing":
+                saved = self._rotate_corrupt()
+            try:
+                os.replace(provisional, self._index_path())
+            except OSError as exc:
+                problem = "could not move the recovered index into place (%s)" % type(exc).__name__
+                try:
+                    os.remove(provisional)
+                except OSError:
+                    pass
         log.warning("blob store %s: index %s; recovered %d file(s) from disk, kept %d indexed entr%s, %d file(s) "
-                    "unrecoverable; damaged index %s", os.path.basename(self._dir),
+                    "unrecoverable; damaged index %s%s", os.path.basename(self._dir),
                     reason if state != "missing" else "is missing", len(found), len(valid),
-                    "y" if len(valid) == 1 else "ies", unrecoverable, saved or "n/a")
+                    "y" if len(valid) == 1 else "ies", unrecoverable, saved or "n/a",
+                    "; " + problem if problem else "")
         return recovered
 
     def _sweep(self, blobs: List[Blob]) -> None:
@@ -310,9 +324,12 @@ class BlobStore:
             return None
         return Blob(blob_id, name, ext, size)
 
+    @staticmethod
+    def _index_document(blobs: List[Blob]) -> dict:
+        return {"blobs": [{"id": b.id, "display_name": b.display_name, "ext": b.ext, "size": b.size} for b in blobs]}
+
     def _write_index(self, blobs: List[Blob]) -> None:
-        atomic_write_json(self._index_path(), {"blobs": [
-            {"id": b.id, "display_name": b.display_name, "ext": b.ext, "size": b.size} for b in blobs]})
+        atomic_write_json(self._index_path(), self._index_document(blobs))
 
     def _present(self) -> List[Blob]:
         # a symlink planted in the store directory is never a blob (it could point anywhere)

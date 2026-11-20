@@ -318,17 +318,36 @@ def is_ip_literal(host: str) -> bool:
         return False
 
 
-def parse_host_list(text: Any) -> List[str]:
-    """The names of a comma (or space) separated settings value: normalised like a Host header (a port is dropped),
-    lower-cased, empty and malformed entries skipped, duplicates removed (first one wins)."""
+MAX_EXTRA_HOSTS = 64          # extra allowed names kept; more are ignored
+MAX_HOST_SCAN = 1024          # raw entries looked at when normalising a list (a bound on the work, not on the result)
+MAX_HOST_NAME = 253           # a longer entry cannot be a host name
+
+
+def normalise_host_names(items: Iterable[Any], limit: int = MAX_EXTRA_HOSTS) -> List[str]:
+    """Names as `parse_host` returns them, in first-seen order, without duplicates (a set does the lookups), at most
+    `limit` of them. Empty, over-long, malformed and non-text entries are skipped. Looks at no more than MAX_HOST_SCAN
+    entries and stops at `limit`, so a huge list costs a bounded amount of work."""
     out: List[str] = []
-    if not isinstance(text, str):
-        return out
-    for item in re.split(r"[,;\s]+", text):
-        host = parse_host(item) if item else None
-        if host is not None and host not in out:
+    seen: Set[str] = set()
+    for scanned, item in enumerate(items):
+        if scanned >= MAX_HOST_SCAN or len(out) >= limit:
+            break
+        if not isinstance(item, str) or not item or len(item) > MAX_HOST_NAME:
+            continue
+        host = parse_host(item)
+        if host is not None and host not in seen:
+            seen.add(host)
             out.append(host)
     return out
+
+
+def parse_host_list(text: Any, limit: int = MAX_EXTRA_HOSTS) -> List[str]:
+    """The names of a comma (or space) separated settings value: normalised like a Host header (a port is dropped),
+    lower-cased, empty, over-long and malformed entries skipped, duplicates removed (first one wins), at most `limit`
+    names (the service asks for one more than it keeps, to notice that the list was cut)."""
+    if not isinstance(text, str):
+        return []
+    return normalise_host_names(re.split(r"[,;\s]+", text), limit)
 
 
 def own_host_names(hostname: Optional[str] = None) -> Set[str]:
@@ -348,7 +367,9 @@ def host_allowed(host: str, extra: Iterable[str] = (), own: Optional[Iterable[st
     """`host` is a `parse_host` result: an IP literal, `localhost`, one of this machine's own names or an extra name."""
     if is_ip_literal(host) or host == "localhost":
         return True
-    return host in (set(own) if own is not None else own_host_names()) or host in set(extra)
+    extra_set = extra if isinstance(extra, frozenset) else frozenset(extra)
+    own_set = own if isinstance(own, frozenset) else frozenset(own if own is not None else own_host_names())
+    return host in own_set or host in extra_set
 
 
 # ---------------------------------------------------------------- login rate limiter and sessions

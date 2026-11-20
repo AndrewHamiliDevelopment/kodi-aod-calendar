@@ -58,14 +58,14 @@ import time
 import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
 from resources.lib import log
 from resources.lib.httpcore import (  # noqa: F401  (re-exported: `from resources.lib.server import ...`)
-    UNSATISFIABLE, BodyReader, Handler, HeaderReader, Headers, HttpError, RateLimiter, Request, Response, Route, Router,
-    SessionStore, cookie_value, cookie_values, host_allowed, is_lan_ip, mime_for, own_host_names, parse_host,
-    parse_host_list, parse_range, rate_key, resolve_static)
+    MAX_EXTRA_HOSTS, UNSATISFIABLE, BodyReader, Handler, HeaderReader, Headers, HttpError, RateLimiter, Request, Response, Route, Router,
+    SessionStore, cookie_value, cookie_values, host_allowed, is_lan_ip, mime_for, normalise_host_names, own_host_names,
+    parse_host, parse_host_list, parse_range, rate_key, resolve_static)
 
 CHUNK_BYTES = 64 * 1024
 DEFAULT_TIMEOUT = 30.0  # per receive; also the limit for an idle keep-alive connection
@@ -569,7 +569,9 @@ class ApiServer:
         self.body_deadline = body_deadline  # Task 20 may raise it for big uploads
         self._poll_interval = poll_interval  # also the worst-case delay of stop()
         self._allowed_hosts = allowed_hosts  # extra Host names (see `check_host`); None: only the built-in rules
-        self._extra_hosts: List[str] = []
+        self._extra_hosts: FrozenSet[str] = frozenset()
+        self._hosts_read_failing = False       # the last read raised (logged once until it recovers)
+        self._hosts_truncated = False          # the last list was cut at MAX_EXTRA_HOSTS (warned once)
         self._extra_hosts_at: Optional[float] = None
         self._extra_hosts_lock = threading.Lock()
         self._clock = clock
@@ -663,25 +665,37 @@ class ApiServer:
             return "cookie"
         raise HttpError(401, "unauthorized", "Authentication required")
 
-    def extra_hosts(self) -> List[str]:
-        """The extra Host names from the `allowed_hosts` callable, normalised, cached for HOST_CACHE_SECONDS. A callable
-        that raises keeps the last good list (a settings read failure must not lock the user out)."""
+    def extra_hosts(self) -> FrozenSet[str]:
+        """The extra Host names from the `allowed_hosts` callable: normalised, de-duplicated, at most MAX_EXTRA_HOSTS (more
+        are ignored, with one warning), cached for HOST_CACHE_SECONDS. Fails closed: a callable that raises means NO
+        extra names until a read works again (the built-in names keep working); the refresh time is stamped anyway, so a
+        broken settings store is neither hammered nor logged more than once. The parsing runs outside the lock."""
         if self._allowed_hosts is None:
-            return []
+            return frozenset()
         with self._extra_hosts_lock:
             now = self._clock()
-            if self._extra_hosts_at is None or now - self._extra_hosts_at >= HOST_CACHE_SECONDS or now < self._extra_hosts_at:
-                try:
-                    names: List[str] = []
-                    for raw in self._allowed_hosts():
-                        host = parse_host(raw) if isinstance(raw, str) else None
-                        if host is not None and host not in names:
-                            names.append(host)
-                    self._extra_hosts = names
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("web server: cannot read the allowed host names (%s)", type(exc).__name__)
-                self._extra_hosts_at = now
-            return list(self._extra_hosts)
+            due = self._extra_hosts_at is None or now - self._extra_hosts_at >= HOST_CACHE_SECONDS or now < self._extra_hosts_at
+            if not due:
+                return self._extra_hosts
+            self._extra_hosts_at = now          # claimed: other requests use the old set while this one reads
+        failed = truncated = False
+        names: FrozenSet[str] = frozenset()
+        try:
+            listed = normalise_host_names(self._allowed_hosts(), MAX_EXTRA_HOSTS + 1)
+            truncated = len(listed) > MAX_EXTRA_HOSTS
+            names = frozenset(listed[:MAX_EXTRA_HOSTS])
+        except Exception as exc:  # noqa: BLE001
+            failed = True
+            if not self._hosts_read_failing:
+                log.warning("web server: cannot read the allowed host names (%s); only the built-in names are accepted "
+                            "until it works again", type(exc).__name__)
+        with self._extra_hosts_lock:
+            self._extra_hosts = names
+            self._hosts_read_failing = failed
+            if truncated and not self._hosts_truncated:
+                log.warning("web server: more than %d extra host names are configured; the rest are ignored", MAX_EXTRA_HOSTS)
+            self._hosts_truncated = truncated
+            return names
 
     def check_host(self, headers: Any, version: str = "HTTP/1.1") -> None:
         """Raise 400 for a repeated, malformed or (HTTP/1.1) missing Host header and 421 `bad_host` for a name that is not

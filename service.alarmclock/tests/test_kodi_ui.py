@@ -273,6 +273,45 @@ def test_a_failed_publish_or_announce_is_retried_with_a_notification(rec, monkey
     assert rec.names() == ["publish_preview", "notify_config_changed"]
 
 
+def test_two_threads_previewing_alternately_never_leave_the_window_stale(rec, monkeypatch):
+    import threading
+    import time as time_module
+    payloads = [{"mode": "analog"}, {"mode": "digital"}]
+    real_publish = rec.publish_preview
+
+    def slow_publish(cfg):
+        real_publish(cfg)
+        time_module.sleep(0.0005)                 # a window for the other thread to interleave without the lock
+
+    monkeypatch.setattr(ipc, "publish_preview", slow_publish)
+    port = KodiAodPort(now=PortClock())
+    errors = []
+
+    def worker(index):
+        try:
+            for _ in range(60):
+                port.preview(payloads[index])
+        except Exception as exc:                  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in (0, 1)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert errors == [] and not any(t.is_alive() for t in threads)
+    published = [c for c in rec.calls if c[0] == "publish_preview"]
+    assert len(published) == 120
+    for i, call in enumerate(rec.calls):
+        if call[0] != "publish_preview":
+            continue
+        previous = [c for c in rec.calls[:i] if c[0] == "publish_preview"]
+        changed = not previous or previous[-1][1] != call[1]
+        followed = i + 1 < len(rec.calls) and rec.calls[i + 1][0] == "notify_config_changed"
+        assert followed == changed, (i, call)     # every change is announced right after its own publish, nothing else is
+    assert rec.preview == published[-1][1]        # the window shows the last payload that was published
+
+
 def test_preview_refresh_on_the_real_clock_default_is_safe(rec):
     port = KodiAodPort()
     port.preview({"mode": "analog"})

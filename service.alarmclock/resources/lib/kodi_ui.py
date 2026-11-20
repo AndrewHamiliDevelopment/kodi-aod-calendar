@@ -8,6 +8,7 @@ call succeeds again.
 from __future__ import annotations
 
 import json
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -103,6 +104,7 @@ class KodiAodPort(_Guarded):
         self._now = now
         self._last_preview: Optional[str] = None      # the JSON text of the preview that is currently published
         self._last_preview_at = 0.0                    # when it was last (re)published
+        self._preview_lock = threading.Lock()          # two browser tabs preview from two server threads
 
     def open(self) -> None:
         def open_window() -> None:
@@ -132,17 +134,18 @@ class KodiAodPort(_Guarded):
             except (TypeError, ValueError, RecursionError) as exc:
                 log.error("AOD preview refused: %s", exc)
                 return
-        now = self._now()
-        unchanged = (text is not None and text == self._last_preview
-                     and 0 <= now - self._last_preview_at < ipc.PREVIEW_TTL_SECONDS)
-        if not self._call("publish preview", lambda: ipc.publish_preview(aod_cfg)):
-            self._last_preview = None
-            return
-        self._last_preview, self._last_preview_at = text, now
-        if unchanged:
-            return                                    # still showing it: only the expiry stamp was refreshed
-        if not self._call("announce preview", ipc.notify_config_changed):
-            self._last_preview = None                 # the window was not told: the next refresh must tell it
+        with self._preview_lock:                      # compare, publish, remember and announce as one step
+            now = self._now()
+            unchanged = (text is not None and text == self._last_preview
+                         and 0 <= now - self._last_preview_at < ipc.PREVIEW_TTL_SECONDS)
+            if not self._call("publish preview", lambda: ipc.publish_preview(aod_cfg)):
+                self._last_preview = None
+                return
+            self._last_preview, self._last_preview_at = text, now
+            if unchanged:
+                return                                # still showing it: only the expiry stamp was refreshed
+            if not self._call("announce preview", ipc.notify_config_changed):
+                self._last_preview = None             # the window was not told: the next refresh must tell it
 
     def config_changed(self) -> None:
         self._call("announce config change", ipc.notify_config_changed)

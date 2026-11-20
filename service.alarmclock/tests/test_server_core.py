@@ -1763,23 +1763,68 @@ def test_extra_names_are_cached_for_five_seconds_then_read_again(make_env):
     assert len(reads) == 2
 
 
-def test_a_failing_settings_read_never_locks_out_the_builtin_names_and_keeps_the_last_good_list(make_env):
-    state = {"mode": "boom"}
+def test_a_failing_settings_read_fails_closed_for_the_extra_names_only_and_logs_once(make_env, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(server_module.log, "warning", lambda fmt, *a: warnings.append(fmt % a))
+    state = {"mode": "ok", "reads": 0}
 
     def names():
+        state["reads"] += 1
         if state["mode"] == "boom":
             raise RuntimeError("settings unreadable")
         return ["a.lan"]
 
     e = make_env(allowed_hosts=names)
-    assert host_status(e.client, "127.0.0.1").status == 200 and host_status(e.client, "a.lan").status == 421
-    state["mode"] = "ok"
-    e.clock.advance(6)
     assert host_status(e.client, "a.lan").status == 200
     state["mode"] = "boom"
     e.clock.advance(6)
-    assert host_status(e.client, "a.lan").status == 200     # the last good list survives a failed read
-    assert host_status(e.client, "localhost").status == 200
+    r = host_status(e.client, "a.lan")                      # the extra name is refused, not kept from the last good read
+    assert r.status == 421 and r.error_code() == "bad_host"
+    for builtin in ("127.0.0.1", "localhost", "[::1]"):
+        assert host_status(e.client, builtin).status == 200
+    reads = state["reads"]
+    assert host_status(e.client, "a.lan").status == 421 and state["reads"] == reads    # stamped: not hammered
+    e.clock.advance(6)
+    assert host_status(e.client, "a.lan").status == 421 and state["reads"] == reads + 1
+    e.clock.advance(6)
+    assert host_status(e.client, "a.lan").status == 421
+    assert len(warnings) == 1 and "allowed host names" in warnings[0] and "settings unreadable" not in warnings[0]
+    state["mode"] = "ok"
+    e.clock.advance(6)
+    assert host_status(e.client, "a.lan").status == 200     # recovers when the read works again
+    state["mode"] = "boom"
+    e.clock.advance(6)
+    assert host_status(e.client, "a.lan").status == 421
+    assert len(warnings) == 2                               # logged again after a recovery
+
+
+def test_the_extra_names_are_deduplicated_capped_and_bounded(make_env, monkeypatch):
+    from resources.lib.httpcore import MAX_EXTRA_HOSTS, parse_host_list
+    assert MAX_EXTRA_HOSTS == 64
+    warnings = []
+    monkeypatch.setattr(server_module.log, "warning", lambda fmt, *a: warnings.append(fmt % a))
+    many = ["host%d.lan" % i for i in range(20000)]
+    started = time.monotonic()
+    listed = parse_host_list(", ".join(many))
+    assert listed == many[:64] and time.monotonic() - started < 2.0
+    assert parse_host_list(", ".join(many), limit=65) == many[:65]
+    assert parse_host_list(" ".join(["Dup.lan", "dup.LAN", "dup.lan:80"] * 5000)) == ["dup.lan"]
+    assert parse_host_list("a" * 254 + ".lan, ok.lan") == ["ok.lan"]          # an over-long entry is skipped
+    e = make_env(allowed_hosts=lambda: many)
+    assert host_status(e.client, "host0.lan").status == 200 and host_status(e.client, "host63.lan").status == 200
+    assert host_status(e.client, "host64.lan").status == 421 and host_status(e.client, "host19999.lan").status == 421
+    assert len(e.server.extra_hosts()) == 64
+    assert len(warnings) == 1 and "64" in warnings[0]
+    e.clock.advance(6)
+    assert host_status(e.client, "host0.lan").status == 200 and len(warnings) == 1     # warned once, not on every refresh
+    dups = make_env(allowed_hosts=lambda: ["Dup.lan", "dup.lan", "dup.lan:80", None, 5, "", "x" * 300] * 5000)
+    assert dups.server.extra_hosts() == frozenset({"dup.lan"})
+    assert host_status(dups.client, "dup.lan").status == 200
+
+
+def test_host_allowed_accepts_prebuilt_frozensets():
+    assert host_allowed("a.lan", frozenset({"a.lan"}), frozenset()) and not host_allowed("b.lan", frozenset({"a.lan"}), frozenset())
+    assert host_allowed("a.lan", iter(["a.lan"]), own=iter([]))
 
 
 def test_an_unknown_host_is_421_before_auth_routing_and_static_files(env):

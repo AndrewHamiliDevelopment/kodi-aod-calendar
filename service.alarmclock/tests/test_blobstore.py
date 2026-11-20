@@ -710,3 +710,48 @@ def test_part_files_follow_their_age_rule_during_a_recovery(d):
     write_index(d, "{")
     fresh(d).list()
     assert os.path.exists(fresh_part) and not os.path.exists(old_part)
+
+
+def test_a_failed_recovery_write_leaves_the_damaged_index_and_the_blobs_alone_and_the_next_start_retries(d, monkeypatch):
+    import resources.lib.blobstore as blobstore_module
+    blobs = three_blobs(d)
+    write_index(d, "{not json")
+    strays = os.path.join(d, "9" * 32 + ".wav")
+    with open(strays, "wb") as fh:                          # unindexed junk: must not be swept by the failing process either
+        fh.write(b"junk")
+    real = blobstore_module.atomic_write_json
+
+    def disk_full(path, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(blobstore_module, "atomic_write_json", disk_full)
+    messages = capture_warnings(monkeypatch)
+    store = fresh(d)
+    assert [b.id for b in store.list()] == [b.id for b in blobs]         # still served from memory
+    assert read_text(os.path.join(d, "index.json")) == "{not json"         # the damaged index is untouched
+    assert corrupt_names(d) == [] and not os.path.exists(os.path.join(d, "index.json.recovered"))
+    assert os.path.exists(strays) and all(os.path.isfile(os.path.join(d, b.id + ".wav")) for b in blobs)
+    assert len(messages) == 1 and "could not write the recovered index" in messages[0] and "OSError" in messages[0]
+
+    monkeypatch.setattr(blobstore_module, "atomic_write_json", real)       # the disk works again at the next start
+    messages[:] = []
+    again = fresh(d)
+    assert [b.id for b in again.list()] == [b.id for b in blobs]
+    assert read_text(os.path.join(d, "index.json.corrupt")) == "{not json"
+    assert len(messages) == 1 and "recovered 3" in messages[0]
+    assert [b.id for b in fresh(d).list()] == [b.id for b in blobs]
+    assert not os.path.exists(strays)                                       # the healthy start finally sweeps the junk
+
+
+def test_a_failed_recovery_write_for_a_missing_index_changes_nothing_on_disk(d, monkeypatch):
+    import resources.lib.blobstore as blobstore_module
+    blobs = three_blobs(d)
+    os.remove(os.path.join(d, "index.json"))
+
+    def disk_full(path, data):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(blobstore_module, "atomic_write_json", disk_full)
+    assert [b.id for b in fresh(d).list()] == [b.id for b in blobs]
+    assert not os.path.exists(os.path.join(d, "index.json"))
+    assert sorted(n for n in os.listdir(d) if n.endswith(".wav")) == sorted(b.id + ".wav" for b in blobs)

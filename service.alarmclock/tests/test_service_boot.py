@@ -62,6 +62,74 @@ def test_handle_dismiss_command_also_cancels_a_snoozed_alarm(ringing_engine):
     assert engine.status()["state"] == "idle"
 
 
+class Mono:
+    """A float monotonic clock for the stale-dismiss guard."""
+
+    def __init__(self):
+        self.now = 500.0
+
+    def __call__(self):
+        return self.now
+
+
+def ipc_cmd(engine, cmd, guard):
+    service.handle_notification(engine, SENDER, "Other.command", '{"cmd": "%s"}' % cmd, guard)
+
+
+def test_an_ipc_dismiss_right_after_an_ipc_snooze_is_ignored(ringing_engine):
+    clock = Mono()
+    guard = service.StaleDismissGuard(clock)
+    engine = ringing_engine
+    ipc_cmd(engine, "snooze", guard)
+    assert engine.status()["state"] == "snoozed"
+    clock.now += 0.4
+    ipc_cmd(engine, "dismiss", guard)                    # the key repeat / second press behind the snooze
+    assert engine.status()["state"] == "snoozed"
+    clock.now += 0.59
+    ipc_cmd(engine, "dismiss", guard)
+    assert engine.status()["state"] == "snoozed"          # 0.99 s after the snooze: still inside the window
+    clock.now += 0.51
+    ipc_cmd(engine, "dismiss", guard)                    # 1.5 s after: a real cancel
+    assert engine.status()["state"] == "idle"
+
+
+def test_the_ignored_dismiss_is_logged_at_info(ringing_engine, monkeypatch):
+    lines = []
+    monkeypatch.setattr(service.log, "info", lambda fmt, *a: lines.append(fmt % a))
+    guard = service.StaleDismissGuard(Mono())
+    ipc_cmd(ringing_engine, "snooze", guard)
+    ipc_cmd(ringing_engine, "dismiss", guard)
+    assert len(lines) == 1 and "dismiss" in lines[0]
+
+
+def test_a_rest_dismiss_right_after_an_ipc_snooze_always_cancels(ringing_engine):
+    guard = service.StaleDismissGuard(Mono())
+    ipc_cmd(ringing_engine, "snooze", guard)
+    assert ringing_engine.status()["state"] == "snoozed"
+    assert ringing_engine.dismiss() is True              # what POST /api/alarm/dismiss calls: no guard on that path
+    assert ringing_engine.status()["state"] == "idle"
+
+
+def test_the_guard_only_starts_when_a_snooze_really_happened_and_a_ringing_dismiss_is_not_delayed(ringing_engine):
+    clock = Mono()
+    guard = service.StaleDismissGuard(clock)
+    ipc_cmd(ringing_engine, "dismiss", guard)            # no snooze before: the dismiss acts at once
+    assert ringing_engine.status()["state"] == "idle"
+    ipc_cmd(ringing_engine, "snooze", guard)             # refused (idle): must not arm the guard
+    assert guard.is_stale_dismiss() is False
+
+
+def test_the_monitor_passes_ipc_commands_through_its_guard(ringing_engine):
+    clock = Mono()
+    monitor = service.AlarmMonitor(ringing_engine, None, service.StaleDismissGuard(clock))
+    monitor.onNotification(SENDER, "Other.command", '{"cmd": "snooze"}')
+    monitor.onNotification(SENDER, "Other.command", '{"cmd": "dismiss"}')
+    assert ringing_engine.status()["state"] == "snoozed"
+    clock.now += 1.5
+    monitor.onNotification(SENDER, "Other.command", '{"cmd": "dismiss"}')
+    assert ringing_engine.status()["state"] == "idle"
+
+
 def test_handle_ignores_foreign_sender(ringing_engine):
     engine = ringing_engine
     service.handle_notification(engine, "other.addon", "Other.command", '{"cmd": "dismiss"}')

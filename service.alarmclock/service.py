@@ -29,7 +29,7 @@ from resources.lib.aod.auto_open import AutoOpener, RingingOpener
 from resources.lib.aod.music_settings import MusicSettingsReader
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine, UiPort
-from resources.lib.httpcore import Router, parse_host_list
+from resources.lib.httpcore import MAX_EXTRA_HOSTS, Router, parse_host_list
 from resources.lib.kodi_ui import KodiAodPort, KodiUi
 from resources.lib.media import Media
 from resources.lib.playback import Playback
@@ -343,7 +343,7 @@ def _start_web(services: Services, settings: SettingsPort,
         register_upload_routes(router, services.sounds, services.media)
         server = ApiServer(host=WEB_HOST, port=port, password=password, web_root=WEB_ROOT,
                            builtin_root=BUILTIN_ROOT, router=router, body_deadline=WEB_BODY_DEADLINE,
-                           allowed_hosts=lambda: parse_host_list(settings.get_str(ALLOWED_HOSTS_KEY)))
+                           allowed_hosts=lambda: parse_host_list(settings.get_str(ALLOWED_HOSTS_KEY), MAX_EXTRA_HOSTS + 1))
         try:
             server.start()
         except OSError as exc:
@@ -562,8 +562,30 @@ class WebController:
         self._bring_up()
 
 
-def handle_notification(engine, sender: str, method: str, data) -> None:
-    """Map an ipc command notification to the engine; never raises."""
+STALE_DISMISS_SECONDS = 1.0   # an ipc dismiss this soon after an ipc snooze is a key-repeat or a second press
+
+
+class StaleDismissGuard:
+    """Remembers when an ipc snooze was handled, so the dismiss that the same key press (or its repeat) sends right
+    behind it does not cancel the alarm that was just snoozed. Only the AOD window's ipc commands go through it; the
+    web UI's `POST /api/alarm/dismiss` is a deliberate Cancel and always acts."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic, window: float = STALE_DISMISS_SECONDS) -> None:
+        self._clock = clock
+        self._window = window
+        self._snoozed_at: Optional[float] = None
+
+    def snoozed(self) -> None:
+        self._snoozed_at = self._clock()
+
+    def is_stale_dismiss(self) -> bool:
+        at = self._snoozed_at
+        return at is not None and 0 <= self._clock() - at < self._window
+
+
+def handle_notification(engine, sender: str, method: str, data, guard: Optional[StaleDismissGuard] = None) -> None:
+    """Map an ipc command notification to the engine; never raises. With a `guard`, a dismiss that arrives within
+    STALE_DISMISS_SECONDS after a snooze was handled is ignored (logged at INFO)."""
     try:
         parsed = ipc.parse_notification(sender, method, data)
         if parsed is None:
@@ -571,9 +593,13 @@ def handle_notification(engine, sender: str, method: str, data) -> None:
         kind, payload = parsed
         cmd = payload.get("cmd") if kind == "command" else None
         if cmd == "snooze":
-            engine.snooze()
+            if engine.snooze() and guard is not None:
+                guard.snoozed()
         elif cmd == "dismiss":
-            engine.dismiss()
+            if guard is not None and guard.is_stale_dismiss():
+                log.info("ignoring a dismiss command that arrived right after a snooze")
+            else:
+                engine.dismiss()
         else:
             log.debug("ignoring notification %s %s", kind, payload)
     except Exception as exc:
@@ -581,13 +607,15 @@ def handle_notification(engine, sender: str, method: str, data) -> None:
 
 
 class AlarmMonitor(xbmc.Monitor):
-    def __init__(self, engine, on_settings_changed: Optional[Callable[[], None]] = None):
+    def __init__(self, engine, on_settings_changed: Optional[Callable[[], None]] = None,
+                 guard: Optional[StaleDismissGuard] = None):
         super().__init__()
         self._engine = engine
+        self._guard = guard if guard is not None else StaleDismissGuard()
         self._on_settings_changed = on_settings_changed
 
     def onNotification(self, sender, method, data):
-        handle_notification(self._engine, sender, method, data)
+        handle_notification(self._engine, sender, method, data, self._guard)
 
     def onSettingsChanged(self):
         if self._on_settings_changed is None:
