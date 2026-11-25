@@ -60,11 +60,17 @@ class FakeControl:
     def setPosition(self, x, y):
         self.calls.append(("setPosition", x, y))
 
-    def setLabel(self, text):
+    def setLabel(self, text, font=None, textColor=None, **kw):
         self.calls.append(("setLabel", text))
 
     def setVisible(self, flag):
         self.calls.append(("setVisible", flag))
+
+    def setWidth(self, width):
+        self.calls.append(("setWidth", width))
+
+    def setHeight(self, height):
+        self.calls.append(("setHeight", height))
 
     def setAnimations(self, anims):
         self.calls.append(("setAnimations", anims))
@@ -448,9 +454,7 @@ def published_is_open(win):
 
 from collections import defaultdict  # noqa: E402
 
-from resources.lib.aod import modes_calendar  # noqa: E402
-
-CALENDAR_IDS = tuple(range(9200, 9333))
+from resources.lib.aod import calendar_geometry as geo, modes_calendar  # noqa: E402
 
 
 def calendar_config(**over):
@@ -481,10 +485,8 @@ def idle(win):
 
 
 def test_control_ids_for_calendar():
-    assert (window.ID_CALENDAR, window.ID_CALENDAR_MONTH, window.ID_CALENDAR_WEEKDAY_FIRST,
-            window.ID_CALENDAR_DAY_FIRST, window.ID_CALENDAR_WEEK_FIRST, window.ID_CALENDAR_TODAY,
-            window.ID_CALENDAR_MARKER_FIRST, window.ID_CALENDAR_TIME, window.ID_CALENDAR_DATE,
-            window.ID_CALENDAR_NEXT) == (9200, 9201, 9202, 9210, 9260, 9270, 9280, 9330, 9331, 9332)
+    assert window.ID_CALENDAR == 9200
+    assert (geo.ID_MONTH_GROUP, geo.ID_DAY_GROUP) == (9201, 9202)
 
 
 def test_calendar_mode_creates_and_applies_calendar(cal_win):
@@ -493,9 +495,42 @@ def test_calendar_mode_creates_and_applies_calendar(cal_win):
     assert win.props["mode"] == "calendar"
     assert isinstance(win._calendar, modes_calendar.CalendarMode)
     assert win._analog is None
-    assert cal_calls(win, window.ID_CALENDAR_WEEKDAY_FIRST, "setLabel")
-    (call,) = cal_calls(win, window.ID_CALENDAR_TODAY, "setImage")
+    assert win.props["calendar_view"] == "day"                              # the default view
+    (call,) = cal_calls(win, geo.D_NOW, "setImage")
     assert call[1].endswith(os.path.join("resources", "media", "white.png"))
+    pill = cal_calls(win, geo.D_PILL_IMG_FIRST, "setImage")
+    assert pill and pill[0][1].endswith(os.path.join("resources", "skins", "Default", "media", "pill.png"))
+
+
+def test_calendar_mode_month_view_is_chosen_by_the_config(cal_win):
+    win = cal_win
+    win.state["cfg"] = calendar_config(view="month")
+    win.onInit()
+    assert win.props["calendar_view"] == "month"
+    assert cal_calls(win, geo.M_WEEKDAY_FIRST, "setLabel")
+    (call,) = cal_calls(win, geo.M_TODAY, "setImage")
+    assert call[1].endswith(os.path.join("media", "pill.png"))
+
+
+def test_the_calendar_reads_the_event_cache_in_the_profile_directory(cal_win, monkeypatch, tmp_path):
+    import xbmcvfs
+    from resources.lib import calendar_cache
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    win = cal_win
+    win.onInit()
+    reader = win._calendar._reader
+    assert isinstance(reader, calendar_cache.CacheReader)
+    assert reader._path == os.path.join(str(tmp_path), "calendar_cache.json")
+
+
+def test_calendar_hot_swap_between_views_keeps_the_mode_and_the_reader(cal_win):
+    win = cal_win
+    win.onInit()
+    mode, reader = win._calendar, win._calendar._reader
+    win.state["cfg"] = calendar_config(view="month")
+    win.reload_view()
+    assert win._calendar is mode and win._calendar._reader is reader
+    assert win.props["calendar_view"] == "month"
 
 
 def test_the_calendar_gets_the_snooze_reader_and_the_alarms(cal_win):
@@ -526,8 +561,8 @@ def test_tick_really_draws_the_calendar(cal_win):
     win.onInit()
     idle(win)
     win._tick_once()
-    assert cal_calls(win, window.ID_CALENDAR_TIME, "setLabel")
-    assert cal_calls(win, window.ID_CALENDAR_MONTH, "setLabel")
+    assert cal_calls(win, geo.D_TIME, "setLabel")
+    assert cal_calls(win, geo.D_HOUR_FIRST, "setLabel")
 
 
 def test_tick_does_not_touch_the_calendar_in_other_modes(win, monkeypatch):
@@ -574,22 +609,23 @@ def test_hot_swap_calendar_analog_digital(cal_win):
 
 def test_hot_swap_within_calendar_reuses_the_mode_and_reapplies(cal_win):
     win = cal_win
+    win.state["cfg"] = calendar_config(view="month")
     win.onInit()
     mode = win._calendar
-    win.state["cfg"] = calendar_config(first_day="sat")
+    win.state["cfg"] = calendar_config(view="month", first_day="sat")
     win.reload_view()
     assert win._calendar is mode
-    assert cal_calls(win, window.ID_CALENDAR_WEEKDAY_FIRST, "setLabel")[-1][1] == modes_calendar.formats.KodiNames().weekday_short(5)
+    assert cal_calls(win, geo.M_WEEKDAY_FIRST, "setLabel")[-1][1] == modes_calendar.formats.KodiNames().weekday_short(5)
 
 
 def test_oninit_reentry_reapplies_calendar(cal_win):
     win = cal_win
     win.onInit()
-    for cid in (window.ID_CALENDAR_TODAY, window.ID_CALENDAR_WEEKDAY_FIRST):
-        win.controls[cid].calls.clear()
+    win.controls[geo.D_NOW].calls.clear()
+    win.props.clear()
     win.onInit()
-    assert cal_calls(win, window.ID_CALENDAR_TODAY, "setImage")
-    assert cal_calls(win, window.ID_CALENDAR_WEEKDAY_FIRST, "setLabel")
+    assert cal_calls(win, geo.D_NOW, "setImage")
+    assert win.props["calendar_view"] == "day"
     assert len(FakeThread.started) == 1
 
 

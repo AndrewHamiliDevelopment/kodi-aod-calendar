@@ -18,7 +18,7 @@ import xbmcaddon
 import xbmcgui
 import xbmcvfs
 
-from resources.lib import config, ipc, log, scheduler
+from resources.lib import calendar_cache, config, ipc, log, scheduler
 from resources.lib.aod import formats, ringing
 from resources.lib.aod.controller import AodController, TickResult, view_textures
 from resources.lib.aod.music_band import MusicBand
@@ -26,13 +26,7 @@ from resources.lib.aod.music_settings import MusicSettingsReader
 from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
                                             ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
                                             ID_MINUTE as ID_ANALOG_MINUTE, ID_SECOND as ID_ANALOG_SECOND)
-from resources.lib.aod.modes_calendar import (CalendarMode, ID_DATE as ID_CALENDAR_DATE,
-                                              ID_DAY_FIRST as ID_CALENDAR_DAY_FIRST, ID_GROUP as ID_CALENDAR,
-                                              ID_MARKER_FIRST as ID_CALENDAR_MARKER_FIRST,
-                                              ID_MONTH as ID_CALENDAR_MONTH, ID_NEXT as ID_CALENDAR_NEXT,
-                                              ID_TIME as ID_CALENDAR_TIME, ID_TODAY as ID_CALENDAR_TODAY,
-                                              ID_WEEK_FIRST as ID_CALENDAR_WEEK_FIRST,
-                                              ID_WEEKDAY_FIRST as ID_CALENDAR_WEEKDAY_FIRST)
+from resources.lib.aod.modes_calendar import CalendarMode, ID_GROUP as ID_CALENDAR
 from resources.lib.aod.modes_custom import LayerRenderer, RenderContext, make_resolver, select_layers
 from resources.lib.media import Media
 from resources.lib.playback import PlaybackReader
@@ -49,7 +43,7 @@ ID_DISMISS = 9014
 RINGING_BUTTONS = {ID_SNOOZE: ringing.SNOOZE, ID_DISMISS: ringing.DISMISS}
 RINGING_PANEL_COLOR = "E0000000"
 ID_ANALOG = 9100          # group; the layers and the date label are ID_ANALOG_* (9101-9106)
-# ID_CALENDAR (9200) is the calendar group; its controls are ID_CALENDAR_* (9201-9332, see modes_calendar).
+# ID_CALENDAR (9200) is the calendar group; its controls (month and day view pools) are in aod/calendar_geometry.
 # Digital and custom modes have no XML controls: LayerRenderer adds its own with addControl.
 LAYER_MODES = ("digital", "custom")
 
@@ -313,12 +307,19 @@ class AodWindow(xbmcgui.WindowXML):
             if mode == "calendar":
                 if self._calendar is None:
                     self._calendar = CalendarMode(self, view["calendar"], alarms=view["alarms"],
-                                                  read_snooze=ipc.read_snooze, addon_dir=self._addon_path)
+                                                  read_snooze=ipc.read_snooze, addon_dir=self._addon_path,
+                                                  reader=self._cache_reader())
                 self._calendar.apply(view["calendar"], view["alarms"])
         except Exception:
             log.error("AOD calendar mode failed: %s", traceback.format_exc())
         if mode in LAYER_MODES:
             self._apply_layers(view)
+
+    def _cache_reader(self) -> Optional[calendar_cache.CacheReader]:
+        """The reader of the service's event cache (<profile>/calendar_cache.json); None before the profile is known."""
+        if not self._profile:
+            return None
+        return calendar_cache.CacheReader(calendar_cache.cache_path(self._profile))
 
     # --- digital and custom modes (LayerRenderer) ----------------------------------------
 

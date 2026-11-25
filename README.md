@@ -110,7 +110,7 @@ screen is woken automatically when an alarm rings; with `cec_wake` on it also as
 
 ## Calendar feeds
 
-The calendar display shows the events of up to **8 iCal feeds** next to the month grid. A feed is any `.ics` link: a public
+The calendar display shows the events of up to **8 iCal feeds** as colored pills, on a day timeline (the default) or in a month grid. A feed is any `.ics` link: a public
 or "secret address" link from Google Calendar, an export from Nextcloud, Radicale, Outlook or iCloud (`webcal://` links work and
 are stored as `https://`). Feeds are set up in the web UI (display settings, calendar) or through `PUT /api/aod`
 (`aod.calendar.feeds`); the settings are not in the Kodi settings dialog.
@@ -232,7 +232,7 @@ Layout:
 - `service.alarmclock/` is the add-on: `addon.xml`, `service.py`, `default.py`, `screensaver.py`, `resources/` (lib, web, media, skins,
   sounds, language, `settings.xml`), `changelog.txt`, `LICENSE.txt`, `icon.png`, `fanart.jpg`.
 - `service.alarmclock/tests/` (pytest) and `web-tests/` (node) are not shipped; neither is `tools/`, which holds the asset generators
-  (`generate_digits.py`, `generate_faces.py`, `generate_solids.py`, `generate_calendar_xml.py`, `generate_default_alarm.py`,
+  (`generate_digits.py`, `generate_faces.py`, `generate_solids.py`, `generate_pill.py`, `generate_calendar_xml.py`, `generate_default_alarm.py`,
   `generate_store_assets.py`), `build_zip.py`, the dev server (`dev_server.py`) and `spikes/` (the on-device spike scripts and
   analysis helpers used while planning).
 - `docs/` holds the spec (`SPEC.md`), the device notes (`spikes.md`) and the on-device test matrix (`device-matrix.md`).
