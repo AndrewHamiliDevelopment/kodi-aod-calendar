@@ -438,16 +438,16 @@ def test_validate_layers_does_not_mutate_input():
 # --- migrate ---------------------------------------------------------------------------
 
 def test_migrate_missing_version_and_future_version():
-    assert migrate({"alarms": []})["version"] == 1
+    assert migrate({"alarms": []})["version"] == config_mod.CURRENT_VERSION
     with pytest.raises(ConfigError, match="newer version"):
-        validate({**DEFAULT_CONFIG, "version": 2})
+        validate({**DEFAULT_CONFIG, "version": config_mod.CURRENT_VERSION + 1})
 
 
 def test_migrate_returns_new_dict_and_keeps_content():
     src = {"alarms": [{"id": "x"}], "extra": 1}
     out = migrate(src)
     assert out is not src and "version" not in src
-    assert out == {"version": 1, "alarms": [{"id": "x"}], "extra": 1}
+    assert out == {"version": config_mod.CURRENT_VERSION, "alarms": [{"id": "x"}], "extra": 1}
     assert migrate(DEFAULT_CONFIG) == DEFAULT_CONFIG and migrate(DEFAULT_CONFIG) is not DEFAULT_CONFIG
 
 

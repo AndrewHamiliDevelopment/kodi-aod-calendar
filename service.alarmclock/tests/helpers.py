@@ -42,7 +42,7 @@ def make_cfg(alarms=None, **playback_overrides) -> dict:
     playback = dict(_PLAYBACK)
     playback.update(playback_overrides)
     return {
-        "version": 1,
+        "version": 2,
         "playback": playback,
         "alarms": list(alarms) if alarms is not None else [],
         "aod": {
@@ -59,7 +59,8 @@ def make_cfg(alarms=None, **playback_overrides) -> dict:
             "analog": {"face": "classic", "show_seconds": True, "smooth_seconds": False,
                        "hand_color": "#FFFFFF", "show_date": True},
             "calendar": {"first_day": "mon", "week_numbers": False,
-                         "mark_alarm_days": True, "time_format": "24h"},
+                         "mark_alarm_days": True, "time_format": "24h",
+                         "view": "day", "feeds": []},
             "custom": {"template": "split", "params": {}, "layers": []},
         },
     }
