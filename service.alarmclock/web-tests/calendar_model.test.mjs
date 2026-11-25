@@ -26,7 +26,8 @@ test('withCalendarDefaults fills view, show_seconds and feeds and keeps what is 
   assert.deepEqual(withCalendarDefaults({ mode: 'calendar' }).calendar, { view: 'day', show_seconds: true, feeds: [] });
   const kept = withCalendarDefaults({ calendar: { view: 'month', show_seconds: false, feeds: [good], first_day: 'sun' } }).calendar;
   assert.deepEqual(kept, { view: 'month', show_seconds: false, feeds: [good], first_day: 'sun' });
-  assert.equal(withCalendarDefaults({ calendar: { view: 'week', feeds: 'x' } }).calendar.view, 'day');
+  assert.equal(withCalendarDefaults({ calendar: { view: 'year', feeds: 'x' } }).calendar.view, 'day');
+  assert.equal(withCalendarDefaults({ calendar: { view: 'week', feeds: 'x' } }).calendar.view, 'week');
   assert.deepEqual(withCalendarDefaults({ calendar: { feeds: [null, good, 3] } }).calendar.feeds, [good]);
   assert.equal(withCalendarDefaults(null).calendar.view, 'day');
 });
