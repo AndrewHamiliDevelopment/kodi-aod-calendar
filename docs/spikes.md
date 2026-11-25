@@ -8,6 +8,8 @@ Throwaway spike add-on and analysis scripts: `service.alarmclock/tools/spikes/` 
 ## Deploy loop (no Kodi restart needed)
 
 1. `tar` the add-on (excluding `tests/`, `tools/`, caches) and unpack it over SSH into the add-ons dir.
+1a. **Run `sync` on the box right after replacing the add-on folder** (before anything else, and before any reboot or power cut). A hard reset
+    during the 1.2.0 install left the freshly copied files at 0 bytes: the data was still in the page cache, never flushed to disk.
 2. `kodi-send --action="UpdateLocalAddons"` makes Kodi register a new folder (first install only).
 3. `Addons.SetAddonEnabled {"addonid": "service.alarmclock", "enabled": true}` over JSON-RPC (first install only).
 4. For code changes to a running service: disable then enable the add-on over JSON-RPC.
