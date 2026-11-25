@@ -94,7 +94,7 @@ def test_the_generated_texture_is_white_with_rounded_transparent_corners():
 
 def test_the_committed_texture_is_what_the_generator_makes():
     with Image.open(TEXTURE) as committed:
-        assert list(committed.convert("RGBA").getdata()) == list(load_tool().render().getdata())
+        assert committed.convert("RGBA").tobytes() == load_tool().render().convert("RGBA").tobytes()
 
 
 def test_the_generator_writes_the_texture_where_it_is_told(tmp_path):
