@@ -1,3 +1,10 @@
+v1.2.0 (2026-11-26)
+- Calendar Week view: the current week as seven day columns, with the hours fitted to the events, half-hour lines and 2 pills side by side
+- Day view: half-hour lines on the timeline
+- Taller pills, and pill text that follows the dim level
+- The AOD window closes itself when the add-on is disabled or upgraded, and no second window stacks
+- A migrated config is written to disk at start
+
 v1.1.0 (2026-11-26)
 - Calendar feeds: add iCal (.ics) feeds, each polled on its own schedule (at least every 15 minutes), with a color per calendar, a status line and a Refresh button
 - Web UI Calendars editor: View Day or Month, a Show seconds toggle for the calendar clock, and feed rows with color, sample pill, status and refresh
