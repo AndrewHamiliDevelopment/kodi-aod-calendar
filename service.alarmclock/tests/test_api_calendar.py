@@ -127,9 +127,13 @@ def test_at_most_eight_feeds(rig):
     assert r.status == 422 and r.message().startswith("aod.calendar.feeds:") and len(saved_feeds(rig)) == 8
 
 
-def test_a_view_is_day_or_month(rig):
-    assert rig.put("/api/aod", aod_with_feeds(view="month")).json()["calendar"]["view"] == "month"
-    r = rig.put("/api/aod", aod_with_feeds(view="week"))
+def test_a_view_is_day_week_or_month(rig):
+    for view in ("day", "week", "month"):
+        assert rig.put("/api/aod", aod_with_feeds(view=view)).json()["calendar"]["view"] == view
+
+
+def test_an_unknown_view_is_422(rig):
+    r = rig.put("/api/aod", aod_with_feeds(view="year"))
     assert r.status == 422 and r.message().startswith("aod.calendar.view:")
 
 
