@@ -308,7 +308,7 @@ MUSIC_MODULES = ("music_model.js", "music_preview.js", "music_sample.js", "music
 def _js_music():
     script = ("import * as m from './resources/web/js/music_model.js';"
               "import * as p from './resources/web/js/music_preview.js';"
-              "console.log(JSON.stringify({KEYS: m.MUSIC_KEYS, DEFAULTS: m.MUSIC_DEFAULTS, BAND: p.BAND, CHARS: p.TEXT_CHARS}));")
+              "console.log(JSON.stringify({KEYS: m.MUSIC_KEYS, DEFAULTS: m.MUSIC_DEFAULTS, BAND: p.BAND, CHARS: p.TEXT_MAX_CHARS}));")
     result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ADDON), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -327,7 +327,7 @@ def test_js_music_keys_and_defaults_equal_the_servers():
 def test_js_music_band_geometry_equals_the_skin_and_the_band_module():
     from resources.lib.aod import music_band
     js = _js_music()
-    assert js["CHARS"] == music_band.TEXT_CHARS
+    assert js["CHARS"] == music_band.TEXT_MAX_CHARS
     band = js["BAND"]
     assert band["cover"] == {"x": music_band.COVER_LEFT, "y": music_band.COVER_TOP, "size": music_band.COVER_SIZE}
     assert band["textLeftWithCover"] == music_band.TEXT_LEFT_WITH_COVER and band["textLeft"] == music_band.TEXT_LEFT

@@ -8579,7 +8579,9 @@
           <aligny>center</aligny>
           <font>font37</font>
           <textcolor>FFFFFFFF</textcolor>
-          <scroll>false</scroll>
+          <scroll>true</scroll>
+          <scrollspeed>40</scrollspeed>
+          <scrollsuffix>   •   </scrollsuffix>
           <label></label>
         </control>
         <control type="label" id="9403">
@@ -8591,7 +8593,9 @@
           <aligny>center</aligny>
           <font>font37</font>
           <textcolor>CCFFFFFF</textcolor>
-          <scroll>false</scroll>
+          <scroll>true</scroll>
+          <scrollspeed>40</scrollspeed>
+          <scrollsuffix>   •   </scrollsuffix>
           <label></label>
         </control>
       </control>

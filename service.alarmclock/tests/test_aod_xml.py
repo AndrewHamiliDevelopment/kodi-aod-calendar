@@ -584,10 +584,12 @@ def test_band_group_is_hidden_while_ringing_and_when_there_is_no_data():
     assert "!String.IsEqual(Window.Property(ringing),true)" in cond
 
 
-def test_the_cover_is_visible_only_with_the_cover_property_and_the_labels_do_not_scroll():
+def test_the_cover_is_visible_only_with_the_cover_property_and_the_labels_scroll_what_does_not_fit():
     assert by_id(9401).find("visible").text == "String.IsEqual(Window.Property(music_cover),true)"
     for cid in (9402, 9403):
-        assert by_id(cid).find("scroll").text == "false"
+        assert by_id(cid).find("scroll").text == "true"
+        assert int(by_id(cid).find("scrollspeed").text) == music_band.SCROLL_SPEED
+        assert by_id(cid).find("scrollsuffix").text == music_band.SCROLL_SUFFIX
         assert by_id(cid).find("label").text in (None, "")
         assert by_id(cid).find("font").text in ("font37", "font45")
 
@@ -597,6 +599,13 @@ def test_band_geometry_matches_the_controller_constants():
     assert rect(by_id(9401)) == (m.COVER_LEFT, m.COVER_TOP, m.COVER_SIZE, m.COVER_SIZE)
     assert rect(by_id(9402)) == (m.TEXT_LEFT_WITH_COVER, m.TITLE_TOP, m.TEXT_WIDTH, m.LINE_HEIGHT)
     assert rect(by_id(9403)) == (m.TEXT_LEFT_WITH_COVER, m.LINE_TOP, m.TEXT_WIDTH, m.LINE_HEIGHT)
+
+
+def test_both_text_labels_keep_the_same_460_wide_box_in_every_mode():
+    # the width keeps the text clear of the analog dial rim (x >= 661); long text scrolls inside it instead of widening
+    assert music_band.TEXT_WIDTH == 460
+    assert [rect(by_id(cid))[2] for cid in (9402, 9403)] == [460, 460]
+    assert music_band.TEXT_LEFT_WITH_COVER + music_band.TEXT_WIDTH <= 661
 
 
 def test_band_stays_inside_the_strict_safe_area_in_both_text_positions_and_below_y_930():
