@@ -45,12 +45,12 @@ def test_defaults_have_day_view_and_no_feeds():
     assert (cal["first_day"], cal["week_numbers"], cal["mark_alarm_days"], cal["time_format"]) == ("mon", False, True, "24h")
 
 
-@pytest.mark.parametrize("value", ["day", "month"])
-def test_view_accepts_day_and_month(value):
+@pytest.mark.parametrize("value", ["day", "week", "month"])
+def test_view_accepts_day_week_and_month(value):
     assert validate(cfg_with_feeds(view=value))["aod"]["calendar"]["view"] == value
 
 
-@pytest.mark.parametrize("value", ["week", "", None, 1, True])
+@pytest.mark.parametrize("value", ["year", "", None, 1, True])
 def test_view_rejects_anything_else(value):
     assert error_of(cfg_with_feeds(view=value)).startswith("aod.calendar.view:")
 

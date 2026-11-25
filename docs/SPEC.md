@@ -449,7 +449,7 @@ background and writes the result to one cache file; the display (a different pro
 | Key | Rule |
 |---|---|
 | `show_seconds` | Boolean, default `true`: show the seconds in the calendar mode clock (like `digital.show_seconds`). Not kept when a `PUT /api/aod` body omits it: validation fills the default, as for `week_numbers`. |
-| `view` | `"day"` (default) or `"month"`: which calendar layout the TV shows. |
+| `view` | `"day"` (default), `"week"` or `"month"`: which calendar layout the TV shows. |
 | `feeds` | List of at most **8**. Errors name the entry, for example `aod.calendar.feeds[1].poll_minutes: must be between 15 and 1440`. |
 | `feeds[].id` | 1 to 64 letters, digits, `-` or `_`. The server assigns a UUID when the key is missing; a client keeps the ids it got back. Unique. |
 | `feeds[].name` | Required, trimmed, 1 to 60 characters. |
