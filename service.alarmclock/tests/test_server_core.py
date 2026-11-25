@@ -1271,6 +1271,7 @@ def test_connection_slots_are_released_on_every_path(make_env):
         assert e.client.get("/api/test-file", auth="Bearer pw", headers={"Range": "bytes=5000-"}).status == 416
         assert _eventually(lambda: e.server.active_connections == 0)
         raw_exchange(e.port, b"POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer pw\r\n\r\n", read_timeout=1)  # 411
+        assert _eventually(lambda: e.server.active_connections == 0)
     # timeout path: fill both slots with silent clients, the server's own timeout frees them
     stalled = [socket.create_connection(("127.0.0.1", e.port), timeout=3) for _ in range(2)]
     try:
@@ -1281,6 +1282,28 @@ def test_connection_slots_are_released_on_every_path(make_env):
         for sk in stalled:
             sk.close()
     assert _eventually(lambda: e.client.get("/api/ping", auth="Bearer pw").status == 200)
+
+
+def test_slot_is_back_before_the_socket_closes(make_env, monkeypatch):
+    import socketserver
+    e = make_env(max_connections=2)
+    httpd = e.server._httpd
+    seen = []
+    original = socketserver.TCPServer.shutdown_request
+
+    def spy(self, request):
+        seen.append(self.active_connections)  # observed at the moment the socket is about to close
+        return original(self, request)
+
+    monkeypatch.setattr(socketserver.TCPServer, "shutdown_request", spy)
+    assert e.client.get("/api/ping", auth="Bearer pw").status == 200
+    assert _eventually(lambda: e.server.active_connections == 0)
+    assert seen and seen[-1] == 0
+    assert httpd.active_connections == 0
+    # a second release of the same request must not hand out an extra slot
+    httpd._release(object())
+    assert httpd._slots.acquire(blocking=False) and httpd._slots.acquire(blocking=False)
+    assert not httpd._slots.acquire(blocking=False)
 
 
 def test_slot_released_when_the_thread_cannot_start(make_env, monkeypatch):
