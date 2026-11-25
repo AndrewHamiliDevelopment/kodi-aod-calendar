@@ -13,7 +13,7 @@ import { createPreviewSync } from './preview_sync.js';
 import { createPreviewView } from './preview_view.js';
 import { createCustomPanel } from './custom.js';
 import { createMusicPanel } from './music_panel.js';
-import { createFeedsSection } from './calendar_feeds.js';
+import { createCalendarHook } from './calendar_hook.js';
 import { withCalendarDefaults, tvDraft } from './calendar_model.js';
 import { leaveMessage } from './music_model.js';
 import { keepFocusAfterSave } from './save_focus.js';
@@ -143,8 +143,12 @@ function createDisplay(container, ctx) {
     if (destroyed) return;
     refreshAll();
     view.setDraft(cloneJson(draft));
+    if (!pushTv()) sync.clear();
+  }
+
+  function pushTv() {                            // the TV preview gets the draft without the unsaved calendar feeds
     if (dirty()) sync.edit(tvDraft(draft));
-    else sync.clear();
+    return dirty();
   }
 
   function edit(path, value) {
@@ -300,27 +304,10 @@ function createDisplay(container, ctx) {
   }
 
   function calendarPanel() {
-    feedsView = createFeedsSection({
-      ctx,
-      getDraft: () => draft,
-      getSaved: () => saved,
-      commit: (mutate) => {
-        if (saving) return;                      // the form is locked while a Save is in flight
-        mutate(draft);
-        afterEdit();
-      },
-      isSaving: () => saving,
-      isActive: () => Boolean(draft) && draft.mode === 'calendar',
-    });
+    feedsView = createCalendarHook({ ctx, getDraft: () => draft, getSaved: () => saved, isSaving: () => saving,
+      edit: (mutate) => { mutate(draft); afterEdit(); } });
     refreshers.push(() => feedsView.refresh());
-    return modePanel('calendar', 'Calendar',
-      selectField('calendar.view', 'View', FIELD_OPTIONS.view, 'Day shows today as a timeline; Month shows the whole month.'),
-      selectField('calendar.time_format', 'Time format', FIELD_OPTIONS.time_format),
-      checkField('calendar.show_seconds', 'Show seconds'),
-      selectField('calendar.first_day', 'Week starts on', FIELD_OPTIONS.first_day, 'Used by the Month view.'),
-      checkField('calendar.week_numbers', 'Show week numbers', 'Month view only. Week numbers are shown when the week starts on Monday.'),
-      checkField('calendar.mark_alarm_days', 'Mark days that have an alarm', 'Month view only.'),
-      feedsView.el);
+    return modePanel('calendar', 'Calendar', ...feedsView.panelFields({ selectField, checkField }, FIELD_OPTIONS));
   }
 
   // custom mode: the whole panel lives in custom.js; this is only the hook (it reads the draft, edits go through commit)
@@ -376,12 +363,7 @@ function createDisplay(container, ctx) {
 
   async function save() {
     if (!dirty() || saving) return;
-    if (!feedsView.validate()) {                // the calendars are checked here first; the server still decides
-      const visible = draft.mode === 'calendar';
-      ctx.toast(visible ? 'Not saved. Fix the calendar settings first.' : 'Not saved. The calendar settings need fixing: choose Calendar mode to see them.', 'error');
-      if (visible) feedsView.focusProblem();
-      return;
-    }
+    if (!feedsView.guardSave()) return;
     const restoreFocus = keepFocusAfterSave(saveBtn, stateText);
     saving = true;
     lock.disabled = true;
@@ -400,9 +382,7 @@ function createDisplay(container, ctx) {
       sync.clear();
       ctx.toast('Display settings saved.', 'ok');
     } catch (err) {
-      const calendarText = feedsView.handleSaveError(err);
-      if (calendarText) ctx.toast(calendarText, 'error');
-      else if (!isUnauthorized(err)) ctx.toast(describeError(err), 'error');
+      if (!feedsView.saveError(err) && !isUnauthorized(err)) ctx.toast(describeError(err), 'error');
     } finally {
       saving = false;
       lock.disabled = false;
@@ -419,12 +399,9 @@ function createDisplay(container, ctx) {
   const onPageHide = () => { sync.clear({ unload: true }); };
   const onVisibility = () => {
     if (document.hidden) sync.clear({ unload: true });
-    else {
-      if (dirty()) sync.edit(tvDraft(draft));
-      if (feedsView) feedsView.wake();
-    }
+    else { pushTv(); if (feedsView) feedsView.wake(); }
   };
-  const onPageShow = (event) => { if (event.persisted && dirty()) sync.edit(tvDraft(draft)); };
+  const onPageShow = (event) => { if (event.persisted) pushTv(); };
   window.addEventListener('pagehide', onPageHide);
   window.addEventListener('pageshow', onPageShow);
   document.addEventListener('visibilitychange', onVisibility);
