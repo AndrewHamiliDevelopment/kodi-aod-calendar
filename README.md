@@ -129,6 +129,19 @@ or broken feed never holds up the others or the alarms. A feed that fails keeps 
 very large feed is capped at 5 MB and 5000 events. Repeating events (daily, weekly, monthly, yearly, with exceptions and moved
 instances), all-day and multi-day events and time zones are understood; unusual repeat rules show only their first date.
 
+In the web UI, open Display, choose the Calendar mode and scroll to **Calendars**:
+
+- **View** is Day (today as a timeline, all-day events on top) or Month (a grid with up to three small pills per day and "+N"
+  for more). **Show seconds** adds the seconds to the clock of this mode.
+- Each calendar row has a name, the address, a colour (a sample pill shows how events will look, with black or white text,
+  whichever reads better), an on/off switch, and how often it is checked (15 to 1440 minutes). The same colour on two calendars
+  only gets a warning; the amber `#FFB000` is refused because it marks alarm days. Remove asks first.
+- Under each row you see when it was last updated and how many events it has, when the next check is due, or what went wrong
+  (for example `HTTP 404`). The page looks again every 30 seconds while it is open. **Refresh now** (one calendar) and
+  **Refresh all** ask the clock to download right away; they need the calendar to be saved and turned on.
+- Changes are part of the display draft: they show in the live preview (with clearly marked sample events, since the preview has
+  no real ones) and on the TV preview, and only count after **Save**. **Discard** drops them.
+
 Read the state and ask for an immediate refresh with the API (password as for every route, see "Security"):
 
 ```
