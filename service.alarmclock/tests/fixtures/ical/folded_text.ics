@@ -1,0 +1,40 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//test//folded//EN
+BEGIN:VEVENT
+UID:folded@example.com
+SUMMARY:A very long summary that the producer folded in the middle of a wo
+ rd and again after a space and
+	 then continued with a tab
+DTSTART:20261126T0900
+ 00Z
+DTEND:20261126T100000Z
+ATTENDEE;CN="Doe\, John; Jr.":mailto:user@example.com
+DESCRIPTION:Line one\nLine two\, with a comma\; and a semicolon and a back
+ slash \\ done
+END:VEVENT
+BEGIN:VEVENT
+UID:escapes@example.com
+SUMMARY:Lunch\, then dinner\; bring\\cake\nsecond line
+DTSTART:20261127T120000Z
+DTEND:20261127T130000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:alarm@example.com
+SUMMARY:With an alarm inside
+DTSTART:20261128T120000Z
+DTEND:20261128T130000Z
+BEGIN:VALARM
+ACTION:DISPLAY
+SUMMARY:Alarm text must not win
+DTSTART:19990101T000000Z
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:lowercase@example.com
+summary:lower case names
+dtstart:20261129T120000Z
+dtend:20261129T130000Z
+END:VEVENT
+END:VCALENDAR
