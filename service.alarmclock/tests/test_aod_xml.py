@@ -472,8 +472,16 @@ def test_band_stays_inside_the_strict_safe_area_in_both_text_positions_and_below
 
 
 def test_band_starts_below_the_calendar_grid():
-    grid_bottom = max(rect(c)[1] + rect(c)[3] for c in by_id(9200).iter("control") if c.get("id") != "9200")
+    # 9200/9201/9202 are plain groups without geometry (at 0,0 of their parent), so every leaf holds screen coordinates.
+    controls = [c for c in by_id(9200).iter("control") if c.get("type") != "group"]
+    assert controls and all(c.find(t) is not None for c in controls for t in ("left", "top", "width", "height"))
+    grid_bottom = max(rect(c)[1] + rect(c)[3] for c in controls)
     assert grid_bottom <= music_band.COVER_TOP
+    # Python moves pills and hour lines at runtime: their limits come from the geometry constants
+    g = calendar_geometry
+    assert g.TL_BOTTOM <= g.KEY_TOP
+    assert g.KEY_TOP + g.KEY_HEIGHT <= music_band.COVER_TOP
+    assert g.GRID_TOP + (g.ROWS - 1) * g.ROW_PITCH + g.CELL_HEIGHT <= g.KEY_TOP
 
 
 def band_rects():
