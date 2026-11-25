@@ -82,7 +82,8 @@ export function controlToCss(control, scale) {
   };
   const kind = c.kind;
   if (kind === 'label') {
-    css.fontSize = px(fontPx(c.font) * s);
+    // `size` is a font size in stage pixels (the calendar pills use sizes the skin fonts do not have); `font` names a skin font
+    css.fontSize = px((typeof c.size === 'number' && Number.isFinite(c.size) && c.size > 0 ? c.size : fontPx(c.font)) * s);
     css.color = normColor(c.color) || '#FFFFFF';
     css.textAlign = ALIGN[c.align] || 'left';
     css.lineHeight = px(num(c.h) * s);
@@ -90,6 +91,7 @@ export function controlToCss(control, scale) {
     css.overflow = 'hidden';
   } else if (kind === 'rect') {
     css.backgroundColor = normColor(c.color) || '#FFFFFF';
+    if (typeof c.radius === 'number' && Number.isFinite(c.radius) && c.radius > 0) css.borderRadius = px(c.radius * s);
   } else if (kind === 'image') {
     const url = cssUrl(c.texture);
     if (url) {
@@ -215,13 +217,11 @@ export function analogControls(cfg, now) {
   return list;
 }
 
-// --- calendar -----------------------------------------------------------------------------------------------
+// --- calendar grid helpers (the Month and Day layouts that use them are in calendar_preview.js) ------------------
 
 const LEAD_SHIFT = { mon: 0, sun: 1, sat: 2 };
 const CELLS = 42;
-const COLUMNS = 7;
 const ROWS = 6;
-const GRID = Object.freeze({ left: 170, cellW: 140, top: 270, rowPitch: 110, cellH: 80, headerTop: 200, headerH: 60, todayInset: 10, todayW: 120, markerDx: 64, markerDy: 82, markerSize: 12 });
 
 function shiftFor(firstDay) {
   if (!Object.prototype.hasOwnProperty.call(LEAD_SHIFT, firstDay)) throw new RangeError(`unknown first_day: ${firstDay}`);
@@ -279,48 +279,4 @@ export function alarmDays(alarms, year, month) {
     }
   }
   return marked;
-}
-
-const label = (x, y, w, h, text, font, align, opacity = 1) => ({ kind: 'label', x, y, w, h, text, font, color: '#FFFFFF', align, opacity });
-const alpha = (hex) => round2(parseInt(hex, 16) / 255);
-
-/** The controls of the calendar mode (same geometry as aod.xml group 9200). */
-export function calendarControls(cfg, now, alarms, nextAlarm, snoozeUntilIso) {
-  const c = cfg && typeof cfg === 'object' ? cfg : {};
-  const firstDay = Object.prototype.hasOwnProperty.call(LEAD_SHIFT, c.first_day) ? c.first_day : 'mon';
-  const { year, month, day } = now;
-  const cells = monthGrid(year, month, firstDay);
-  const cellLeft = (col) => GRID.left + GRID.cellW * col;
-  const cellTop = (row) => GRID.top + GRID.rowPitch * row;
-  const list = [label(170, 110, 980, 80, formatMonthTitle(year, month), 'font60', 'left')];
-  weekdayOrder(firstDay).forEach((weekday, col) => {
-    list.push(label(cellLeft(col), GRID.headerTop, GRID.cellW, GRID.headerH, WEEKDAY_SHORT[weekday], 'font37', 'center', alpha('CC')));
-  });
-  cells.forEach((value, index) => {
-    if (value !== null) list.push(label(cellLeft(index % COLUMNS), cellTop(Math.floor(index / COLUMNS)), GRID.cellW, GRID.cellH, String(value), 'font45', 'center'));
-  });
-  if (c.week_numbers && firstDay === 'mon') {
-    const weeks = weekNumbers(year, month);
-    for (let row = 0; row < ROWS; row++) {
-      if (cells.slice(row * COLUMNS, (row + 1) * COLUMNS).some((v) => v !== null)) {
-        list.push(label(96, cellTop(row), 70, GRID.cellH, String(weeks[row]), 'font37', 'right', alpha('88')));
-      }
-    }
-  }
-  const todayIndex = cells.indexOf(day);
-  if (todayIndex >= 0) {
-    list.push({ kind: 'rect', x: cellLeft(todayIndex % COLUMNS) + GRID.todayInset, y: cellTop(Math.floor(todayIndex / COLUMNS)), w: GRID.todayW, h: GRID.cellH, color: '#FFFFFF', opacity: alpha('40') });
-  }
-  if (c.mark_alarm_days) {
-    const marked = alarmDays(alarms, year, month);
-    cells.forEach((value, index) => {
-      if (value !== null && marked.has(value)) {
-        list.push({ kind: 'rect', x: cellLeft(index % COLUMNS) + GRID.markerDx, y: cellTop(Math.floor(index / COLUMNS)) + GRID.markerDy, w: GRID.markerSize, h: GRID.markerSize, color: '#FFB000', opacity: 1 });
-      }
-    });
-  }
-  list.push(label(1260, 340, 564, 110, formatClock(now.hour, now.minute, c.time_format), 'font_clock', 'center'));
-  list.push(label(1260, 470, 564, 70, formatLongDate(year, month, day), 'font45', 'center'));
-  list.push(label(1260, 560, 564, 60, nextAlarmText(nextAlarm, snoozeUntilIso), 'font37', 'center', alpha('CC')));
-  return list;
 }

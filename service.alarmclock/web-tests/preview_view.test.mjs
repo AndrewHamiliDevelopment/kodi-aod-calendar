@@ -98,3 +98,30 @@ test('custom mode with a picture over the band puts the band under the stage and
     assert.equal(covered.hidden, true);
   } finally { r.view.stop(); r.restore(); }
 });
+
+test('calendar mode draws sample events in the feeds colours, in the chosen view, and says they are samples', async () => {
+  const r = await rig();
+  const eventsCaption = r.view.el.childNodes[3];
+  const section = (extra) => ({ calendar: { first_day: 'mon', week_numbers: false, mark_alarm_days: false, time_format: '24h', show_seconds: false, feeds: [{ color: '#4FC3F7', enabled: true }], ...extra } });
+  const texts = () => r.stage.childNodes.map((n) => n.textContent).filter(Boolean);
+  const painted = (color) => r.stage.childNodes.filter((n) => n.style.backgroundColor === color);
+  try {
+    r.view.setDraft(draftFor('calendar', undefined, section({ view: 'month' })));
+    assert.equal(eventsCaption.hidden, false);
+    assert.match(eventsCaption.textContent, /samples/);
+    assert.ok(painted('#4FC3F7').length > 0);
+    assert.ok(texts().includes('November 2026'));
+    assert.ok(texts().includes('06:30'));                               // show_seconds is off
+    r.view.setDraft(draftFor('calendar', undefined, section({ view: 'day', show_seconds: true })));
+    assert.ok(texts().includes('06:30:05'));
+    assert.ok(texts().includes('Sample all-day event'));
+    assert.ok(!texts().includes('November 2026'));
+    r.view.setDraft(draftFor('calendar', undefined, section({ feeds: [{ color: '#4FC3F7', enabled: false }] })));
+    assert.equal(eventsCaption.hidden, true);                           // a feed that is off draws nothing
+    assert.equal(painted('#4FC3F7').length, 0);
+    r.view.setDraft(draftFor('calendar'));                              // a draft from before the feeds: no feeds, day view
+    assert.equal(eventsCaption.hidden, true);
+    r.view.setDraft(draftFor('analog', undefined, section({})));
+    assert.equal(eventsCaption.hidden, true);
+  } finally { r.restore(); }
+});

@@ -63,6 +63,10 @@ class FakeElement extends FakeNode {
       this.childNodes.push(child);
     }
   }
+  removeChild(node) {
+    node.remove();
+    return node;
+  }
   insertBefore(node, ref) {
     node.remove();
     node.parentNode = this;
