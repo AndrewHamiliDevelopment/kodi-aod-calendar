@@ -63,7 +63,7 @@ export function createFeedRow(index, { onEdit, onBlur, onRemove, onRefresh }) {
       const target = inputs[field] || inputs.name;
       target.focus();
     },
-    /** data: {number, feed, problems: {field: text}, rowProblem, warning, status: {text, tone}, canRefresh, busy, canRemove}. */
+    /** data: {number, feed, problems: {field: text}, rowProblem, warning, status: {text, tone}, canRefresh, busy, canRemove, dim}: dim is aod.common.dim_level (the pill text follows the dimmed colour). */
     paint(data) {
       const feed = data.feed;
       const name = typeof feed.name === 'string' ? feed.name.trim() : '';
@@ -74,7 +74,7 @@ export function createFeedRow(index, { onEdit, onBlur, onRemove, onRefresh }) {
       const color = normColor(feed.color);
       if (color && inputs.color.value !== color.toLowerCase()) inputs.color.value = color.toLowerCase();
       readout.textContent = color || '';
-      applyStyle(pill, { backgroundColor: color || '#777777', color: color ? pillTextColor(color) : '#FFFFFF' });
+      applyStyle(pill, { backgroundColor: color || '#777777', color: color ? pillTextColor(color, data.dim) : '#FFFFFF' });
       inputs.enabled.checked = feed.enabled !== false;
       for (const field of FIELDS) {
         const text = data.problems[field] || '';

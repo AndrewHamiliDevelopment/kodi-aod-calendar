@@ -112,7 +112,7 @@ screen is woken automatically when an alarm rings; with `cec_wake` on it also as
 
 ## Calendar feeds
 
-The calendar display shows the events of up to **8 iCal feeds** as colored pills, on a day timeline (the default) or in a month grid. A feed is any `.ics` link: a public
+The calendar display shows the events of up to **8 iCal feeds** as colored pills, on a day timeline (the default), in a week view or in a month grid. A feed is any `.ics` link: a public
 or "secret address" link from Google Calendar, an export from Nextcloud, Radicale, Outlook or iCloud (`webcal://` links work and
 are stored as `https://`). Feeds are set up in the web UI (display settings, calendar) or through `PUT /api/aod`
 (`aod.calendar.feeds`); the settings are not in the Kodi settings dialog.
@@ -125,7 +125,7 @@ are stored as `https://`). Feeds are set up in the web UI (display settings, cal
 | `enabled` | Switch a feed off without deleting it (its events leave the display). |
 | `poll_minutes` | How often the feed is downloaded: 15 to 1440 minutes, default 30. 15 is the floor; the server refuses anything lower. |
 
-`aod.calendar.view` (`day` or `month`) picks the layout. Each feed is downloaded on its own schedule in the background, so a slow
+`aod.calendar.view` (`day`, `week` or `month`) picks the layout. Each feed is downloaded on its own schedule in the background, so a slow
 or broken feed never holds up the others or the alarms. A feed that fails keeps showing its last good events and is retried after
 1, 2, 4 ... minutes (never later than its own interval). Only the days from a month ago to about three months ahead are read; a
 very large feed is capped at 5 MB and 5000 events. Repeating events (daily, weekly, monthly, yearly, with exceptions and moved
@@ -133,10 +133,12 @@ instances), all-day and multi-day events and time zones are understood; unusual 
 
 In the web UI, open Display, choose the Calendar mode and scroll to **Calendars**:
 
-- **View** is Day (today as a timeline, all-day events on top) or Month (a grid with up to three small pills per day and "+N"
-  for more). **Show seconds** adds the seconds to the clock of this mode.
+- **View** is Day (today as a timeline, all-day events on top), Week (seven day columns starting on the weekday you choose,
+  an all-day row, and a time grid with hour and half-hour lines; the live preview sketches it with sample events) or Month
+  (a grid with up to three small pills per day and "+N" for more). **Week starts on**, **Show week numbers** and **Mark days
+  that have an alarm** apply to the Month and Week views. **Show seconds** adds the seconds to the clock of this mode.
 - Each calendar row has a name, the address, a colour (a sample pill shows how events will look, with black or white text,
-  whichever reads better), an on/off switch, and how often it is checked (15 to 1440 minutes). The same colour on two calendars
+  whichever reads better, also when the display is dimmed), an on/off switch, and how often it is checked (15 to 1440 minutes). The same colour on two calendars
   only gets a warning; the amber `#FFB000` is refused because it marks alarm days. Remove asks first.
 - Under each row you see when it was last updated and how many events it has, when the next check is due, or what went wrong
   (for example `HTTP 404`). The page looks again every 30 seconds while it is open. **Refresh now** (one calendar) and

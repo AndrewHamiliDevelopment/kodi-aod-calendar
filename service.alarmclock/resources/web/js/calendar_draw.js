@@ -1,0 +1,73 @@
+// Shared pieces of the calendar sketches in the Display preview (Month, Week, Day): the control builders, the sample feeds,
+// the clock text and the side-by-side layout of overlapping events. Pure; coordinates are 1920x1080 stage pixels.
+import { normColor, pillTextColor, PALETTE } from './calendar_model.js';
+
+export const SAMPLE_CAPTION = 'The coloured events in the preview are samples: the TV shows the real events of your calendars.';
+
+export const FIRST_DAYS = ['mon', 'sun', 'sat'];
+export const pad2 = (value) => String(value).padStart(2, '0');
+export const alpha = (hex) => Math.round((parseInt(hex, 16) / 255) * 100) / 100;
+
+export const WHITE = '#FFFFFF';
+export const NOW_LINE = '#FF5252';
+export const ALARM = '#FFB000';
+
+export const label = (x, y, w, h, text, size, align, opacity = 1, color = WHITE) => ({ kind: 'label', x, y, w, h, text, size, color, align, opacity });
+export const rect = (x, y, w, h, color, opacity = 1, radius = 0) => ({ kind: 'rect', x, y, w, h, color, opacity, radius });
+
+/** The feeds that would show events: enabled ones with a usable colour, as [{color}] (at most 8, as saved). */
+export function sampleFeeds(cfg) {
+  const feeds = cfg && Array.isArray(cfg.feeds) ? cfg.feeds : [];
+  return feeds
+    .filter((feed) => feed && typeof feed === 'object' && feed.enabled !== false)
+    .map((feed, index) => ({ color: normColor(feed.color) || PALETTE[index % PALETTE.length] }));
+}
+
+/** True when the preview draws sample events for this calendar section (it has an enabled feed). */
+export const hasSamples = (cfg) => sampleFeeds(cfg).length > 0;
+
+/** "06:30:05", "6:30 AM": the clock text, with seconds when asked. */
+export function clockText(now, timeFormat, showSeconds) {
+  const seconds = showSeconds ? `:${pad2(now.second || 0)}` : '';
+  if (timeFormat === '12h') return `${now.hour % 12 || 12}:${pad2(now.minute)}${seconds} ${now.hour < 12 ? 'AM' : 'PM'}`;
+  return `${pad2(now.hour)}:${pad2(now.minute)}${seconds}`;
+}
+
+export function pill(x, y, w, h, color, text, size, dim = 0) {
+  const textColor = pillTextColor(color, dim);
+  return [rect(x, y, w, h, color, 1, Math.min(8, h / 2)), label(x + 10, y, w - 20, h, text, size, 'left', 1, textColor)];
+}
+
+/**
+ * Side-by-side columns for events that overlap in time: [{column, columns}] in the order given (greedy, first free column;
+ * `columns` is the widest overlap group the event belongs to).
+ */
+export function layoutColumns(events) {
+  const placed = events.map((event, index) => ({ index, start: event.from, end: event.from + event.hours, column: 0, columns: 1 }));
+  const order = [...placed].sort((a, b) => a.start - b.start || a.end - b.end);
+  const groupEnds = [];
+  let group = [];
+  let groupEnd = -Infinity;
+  const closeGroup = () => {
+    const width = Math.max(1, ...group.map((p) => p.column + 1));
+    for (const p of group) p.columns = width;
+    group = [];
+    groupEnds.length = 0;
+  };
+  for (const p of order) {
+    if (group.length && p.start >= groupEnd) closeGroup();
+    let column = 0;
+    while (groupEnds[column] !== undefined && groupEnds[column] > p.start) column += 1;
+    p.column = column;
+    groupEnds[column] = p.end;
+    groupEnd = group.length ? Math.max(groupEnd, p.end) : p.end;
+    group.push(p);
+  }
+  closeGroup();
+  return placed.map(({ column, columns }) => ({ column, columns }));
+}
+
+export function hourLabel(hour, timeFormat) {
+  if (timeFormat === '12h') return `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
+  return `${pad2(hour)}:00`;
+}

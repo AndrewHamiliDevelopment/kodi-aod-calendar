@@ -116,6 +116,11 @@ test('calendar mode draws sample events in the feeds colours, in the chosen view
     assert.ok(texts().includes('06:30:05'));
     assert.ok(texts().includes('Sample all-day event'));
     assert.ok(!texts().includes('November 2026'));
+    r.view.setDraft(draftFor('calendar', undefined, section({ view: 'week', week_numbers: true })));
+    assert.ok(texts().includes('Week 47'));                             // the week of Monday 16 November 2026
+    assert.ok(texts().includes('16 \u2013 22 November'));
+    assert.ok(texts().includes('All-day'));
+    assert.ok(painted('#4FC3F7').length > 0);
     r.view.setDraft(draftFor('calendar', undefined, section({ feeds: [{ color: '#4FC3F7', enabled: false }] })));
     assert.equal(eventsCaption.hidden, true);                           // a feed that is off draws nothing
     assert.equal(painted('#4FC3F7').length, 0);

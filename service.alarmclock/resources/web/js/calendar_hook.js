@@ -19,12 +19,12 @@ export function createCalendarHook({ ctx, getDraft, getSaved, isSaving, edit }) 
   return Object.assign(view, {
     panelFields({ selectField, checkField }, options) {       // the fields above the feed list, then the list itself
       return [
-        selectField('calendar.view', 'View', options.view, 'Day shows today as a timeline; Month shows the whole month.'),
+        selectField('calendar.view', 'View', options.view, 'Day shows today as a timeline; Week shows the seven days of this week; Month shows the whole month.'),
         selectField('calendar.time_format', 'Time format', options.time_format),
         checkField('calendar.show_seconds', 'Show seconds'),
-        selectField('calendar.first_day', 'Week starts on', options.first_day, 'Used by the Month view.'),
-        checkField('calendar.week_numbers', 'Show week numbers', 'Month view only. Week numbers are shown when the week starts on Monday.'),
-        checkField('calendar.mark_alarm_days', 'Mark days that have an alarm', 'Month view only.'),
+        selectField('calendar.first_day', 'Week starts on', options.first_day, 'Used by the Month and Week views.'),
+        checkField('calendar.week_numbers', 'Show week numbers', 'Month and Week views. Week numbers are shown when the week starts on Monday.'),
+        checkField('calendar.mark_alarm_days', 'Mark days that have an alarm', 'Month and Week views.'),
         view.el,
       ];
     },
