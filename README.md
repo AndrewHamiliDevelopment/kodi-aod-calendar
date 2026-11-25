@@ -23,7 +23,7 @@ playback is never touched except when an alarm fires: the alarm takes over, then
    python service.alarmclock/tools/build_zip.py
    ```
 
-   It writes `dist/service.alarmclock-<version>.zip` (for example `dist/service.alarmclock-1.2.0.zip`) and prints its path, size and file count.
+   It writes `dist/service.alarmclock-<version>.zip` (for example `dist/service.alarmclock-1.2.1.zip`) and prints its path, size and file count.
    It never overwrites an existing zip, so older versions stay in `dist/`.
 2. Copy the zip to the box (or to a USB stick or a network share Kodi can see).
 3. In Kodi: Settings > Add-ons > Install from zip file, pick the zip. If Kodi asks, allow installing from unknown sources
@@ -176,7 +176,7 @@ Settings > Add-ons > My add-ons > Services > Alarm Clock and Always-On Display >
 | Alarm screen | Also wake the TV over HDMI-CEC when an alarm rings (`cec_wake`) | Asks the TV to switch to this device. |
 | Display | Open the clock after this many idle minutes (`auto_open_idle_minutes`) | Idle auto-open, 0 = never. |
 | Music playback | Keep the clock on screen while music plays (`aod_during_music`) | Lets the clock open and stay during audio. |
-| Music playback | Show the song title and artist (`music_show_now_playing`) | Now-playing text at the bottom left. |
+| Music playback | Show the song title and artist (`music_show_now_playing`) | Now-playing text at the bottom left; a title or artist line too long for the band scrolls. |
 | Music playback | Show the cover art (`music_show_cover_art`) | Cover image next to the title. |
 | Troubleshooting | Write debug lines to the Kodi log (`debug_logging`) | Extra DEBUG detail in `kodi.log`; no passwords. |
 
