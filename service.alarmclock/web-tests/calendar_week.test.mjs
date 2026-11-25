@@ -56,7 +56,7 @@ test('the clock respects show_seconds and the 12-hour format', () => {
   assert.equal(texts(weekControls({ ...CFG, show_seconds: false }, NOW, [], null, null))[1], '06:30');
   assert.equal(texts(weekControls({ ...CFG, show_seconds: false, time_format: '12h' }, NOW, [], null, null))[1], '6:30 AM');
   assert.equal(texts(weekControls({ ...CFG, time_format: '12h' }, NOW, [], null, null))[1], '6:30:05 AM');
-  assert.ok(texts(weekControls({ ...CFG, time_format: '12h' }, NOW, [], null, null)).includes('8 AM'));
+  assert.ok(texts(weekControls({ ...CFG, time_format: '12h' }, NOW, [], null, null)).includes('8am'));
 });
 
 test('seven day headings in the order of first_day, today highlighted by a wider backdrop in its own column', () => {
@@ -152,21 +152,21 @@ test('an 8 to 10 hour range labels every half hour too, dimmer than the hour lab
 test('the half-hour labels follow the 12-hour format', () => {
   const list = rangeGrid({ start: 8, end: 16 }, { ...CFG, time_format: '12h' });
   const texts12 = texts(list);
-  assert.ok(texts12.includes('11 AM') && texts12.includes('11:30 AM') && texts12.includes('12:30 PM') && texts12.includes('1:30 PM'));
+  assert.ok(texts12.includes('11am') && texts12.includes('11:30am') && texts12.includes('12:30pm') && texts12.includes('1:30pm'));
 });
 
 test('a 24 hour range drops the :30 labels but keeps the :30 lines', () => {
-  const list = rangeGrid({ start: 0, end: 24 });                                                   // 33 px per hour: 16 px between :30 labels
+  const list = rangeGrid({ start: 0, end: 24 });                                                   // 692 / 1440 min * 30 = 14 TV px
   assert.equal(list.filter((c) => c.kind === 'label' && /:30$/.test(c.text)).length, 0);
   assert.equal(list.filter(LINE).filter((c) => c.opacity === GRID.halfLine).length, 24);
   assert.equal(list.filter(LINE).filter((c) => c.opacity === GRID.hourLine).length, 25);
   assert.ok(list.some((c) => c.kind === 'label' && c.text === '02:00'));                           // hour labels thin out as before
 });
 
-test('the :30 labels are dropped below 28 px apart and kept from there on', () => {
+test('the :30 labels are dropped below 28 TV px apart and kept from there on', () => {
   const at = (hours) => rangeGrid({ start: 0, end: hours }).filter((c) => c.kind === 'label' && /:30$/.test(c.text)).length;
-  assert.equal(at(14), 14);                                                                         // 57 px per hour: 28.5 between :30 labels
-  assert.equal(at(15), 0);                                                                          // 53 px per hour: 26.6
+  assert.equal(at(12), 12);                                                                         // 692 / 720 min * 30 = 28.8 TV px
+  assert.equal(at(12.5), 0);                                                                       // 692 / 750 min * 30 = 27.7 TV px
 });
 
 test('line brightness: hour line brighter than the half-hour line, which is brighter than nothing', () => {

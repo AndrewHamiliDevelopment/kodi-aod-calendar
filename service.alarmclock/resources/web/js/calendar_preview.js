@@ -125,7 +125,7 @@ export function dayControls(cfg, now, nextAlarm, snoozeUntilIso, dim = 0) {
     list.push(gridLine(DAY.gridLeft, y(offset), lineW, false));
   }
   const startH = now.hour + now.minute / 60 + (now.second || 0) / 3600 - DAY.lead;
-  const halfLabels = halfLabelsFit(DAY.hourH);
+  const halfLabels = halfLabelsFit(1);
   for (const offset of halfHourOffsets(hours)) {
     list.push(gridLine(DAY.gridLeft, y(offset), lineW, true));
     if (halfLabels) {

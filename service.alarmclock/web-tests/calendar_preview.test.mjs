@@ -122,7 +122,7 @@ test('day: header, all-day pills, twelve hour labels from one hour before now, a
 
 test('day follows show_seconds and the 12-hour format, and has no samples without feeds', () => {
   assert.equal(texts(dayControls({ ...CFG, show_seconds: false, time_format: '12h' }, NOW, null, null))[1], '6:30 AM');
-  assert.ok(texts(dayControls({ ...CFG, time_format: '12h' }, NOW, null, null)).includes('7 AM'));
+  assert.ok(texts(dayControls({ ...CFG, time_format: '12h' }, NOW, null, null)).includes('7am'));
   const bare = dayControls({ ...CFG, feeds: [] }, NOW, null, null);
   assert.equal(texts(bare).filter((t) => t.startsWith('Sample')).length, 0);
   assert.equal(rects(bare, '#FF5252').length, 2);
@@ -155,9 +155,9 @@ test('day labels every half hour, dimmer than the hour labels, centred on the :3
 test('day half-hour labels follow the 12-hour format and the label before the first full hour', () => {
   const list = dayControls({ ...CFG, time_format: '12h' }, { ...NOW, minute: 15 }, null, null);       // top 05:15:05, first hour 06:00 at 0.75
   const t = texts(list);
-  assert.ok(t.includes('5:30 AM') && t.includes('6:30 AM') && t.includes('11:30 AM') && t.includes('12:30 PM'));
+  assert.ok(t.includes('5:30am') && t.includes('6:30am') && t.includes('11:30am') && t.includes('12:30pm'));
   const late = dayControls({ ...CFG, time_format: '12h' }, { ...NOW, hour: 23, minute: 45 }, null, null);
-  assert.ok(texts(late).includes('11:30 PM') && texts(late).includes('12:30 AM'));
+  assert.ok(texts(late).includes('11:30pm') && texts(late).includes('12:30am'));
 });
 
 test('halfHourOffsets: between the hour lines, plus one before the first when there is room, never past the end', () => {

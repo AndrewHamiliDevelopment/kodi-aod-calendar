@@ -4,7 +4,7 @@
 import { nextAlarmText, firesOn, isoWeek, WEEKDAY_SHORT, MONTH_LONG } from './preview.js';
 import {
   FIRST_DAYS, alpha, WHITE, NOW_LINE, ALARM, label, rect, pill, sampleFeeds, clockText, layoutColumns, hourLabel, halfHourLabel,
-  halfLabelsFit, gridLine, gridLabel,
+  halfLabelsFit, gridLine, gridLabel, GRID,
 } from './calendar_draw.js';
 
 const DAY_MS = 86400000;
@@ -134,7 +134,7 @@ export function timeGrid(cfg, range, y) {
   const every = Math.max(1, Math.ceil(40 / hourH));
   const width = WEEK.right - WEEK.gridLeft;
   const labelW = WEEK.gridLeft - WEEK.left - 10;
-  const halfLabels = every === 1 && halfLabelsFit(hourH);
+  const halfLabels = every === 1 && halfLabelsFit(GRID.tvGridH / ((range.end - range.start) * 60));
   for (let t = range.start; t <= range.end; t += RANGE.step) {
     const whole = Number.isInteger(t);
     list.push(gridLine(WEEK.gridLeft, y(t), width, !whole));

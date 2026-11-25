@@ -68,27 +68,28 @@ export function layoutColumns(events) {
 }
 
 export function hourLabel(hour, timeFormat) {
-  if (timeFormat === '12h') return `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
+  if (timeFormat === '12h') return `${hour % 12 || 12}${hour < 12 ? 'am' : 'pm'}`;
   return `${pad2(hour)}:00`;
 }
 
-/** "09:30", "9:30 AM": the label of a half hour, in the same format as `hourLabel`. */
+/** "09:30", "9:30am": the label of a half hour, in the same format as `hourLabel`. */
 export function halfHourLabel(hour, timeFormat) {
-  if (timeFormat === '12h') return `${hour % 12 || 12}:30 ${hour < 12 ? 'AM' : 'PM'}`;
+  if (timeFormat === '12h') return `${hour % 12 || 12}:30${hour < 12 ? 'am' : 'pm'}`;
   return `${pad2(hour)}:30`;
 }
 
 // The time grid of the Week and Day views ("label + clear line"). Opacities of white; keep in step with the TV skin's tints.
 export const GRID = Object.freeze({
-  hourLine: 0.25,       // :00 line
-  halfLine: 0.15,       // :30 line: clearly visible, but below the hour line
+  hourLine: 0.314,      // :00 line
+  halfLine: 0.188,      // :30 line: clearly visible, but below the hour line
   hourLabel: 0.8,       // :00 label
-  halfLabel: 0.53,      // :30 label: a little dimmer than the hour label
-  minHalfLabelGap: 28,  // stage (1920x1080) px between :30 labels; closer than this and only the :30 labels go, the lines stay
+  halfLabel: 0.627,     // :30 label: a little dimmer than the hour label
+  minHalfLabelPx: 28,   // TV px a half hour must span for its :30 label; below this only the labels go, the lines stay
+  tvGridH: 692,         // the TV week grid's height in px: ranges are judged at this scale, not the sketch's stage scale
 });
 
-/** True when the :30 labels fit: `hourH` stage pixels per hour leaves at least GRID.minHalfLabelGap between half-hour labels. */
-export const halfLabelsFit = (hourH) => hourH / 2 >= GRID.minHalfLabelGap;
+/** True when the :30 labels fit, as on the TV: `pxPerMinute` (TV pixels) x 30 >= 28. Week: 692 / range minutes (12 h yes, 12.5 h no); day: 1. */
+export const halfLabelsFit = (pxPerMinute) => pxPerMinute * 30 >= GRID.minHalfLabelPx - 1e-9;
 
 /** A grid line across the time grid: the hour line, or the dimmer half-hour line. */
 export const gridLine = (x, y, w, half) => rect(x, y, w, 2, WHITE, half ? GRID.halfLine : GRID.hourLine);
