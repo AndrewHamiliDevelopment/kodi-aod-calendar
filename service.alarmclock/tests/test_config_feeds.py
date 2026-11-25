@@ -18,11 +18,11 @@ def feed(**over):
     return base
 
 
-def cfg_with_feeds(*feeds, view=None):
+def cfg_with_feeds(*feeds, **calendar):
+    """The default config with these feeds (and any other aod.calendar keys, e.g. view=...) set."""
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     cfg["aod"]["calendar"]["feeds"] = list(feeds)
-    if view is not None:
-        cfg["aod"]["calendar"]["view"] = view
+    cfg["aod"]["calendar"].update(calendar)
     return cfg
 
 

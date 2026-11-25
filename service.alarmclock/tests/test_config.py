@@ -77,7 +77,7 @@ def write_cfg(path, cfg):
 
 def test_defaults_match_spec():
     c = DEFAULT_CONFIG
-    assert c["version"] == 1 and c["alarms"] == [] and c["aod"]["mode"] == "digital"
+    assert c["version"] == config_mod.CURRENT_VERSION and c["alarms"] == [] and c["aod"]["mode"] == "digital"
     assert c["playback"] == {"resume_after_alarm": True, "restore_volume": True, "override_mute": True,
                              "yield_aod_to_playback": True, "grace_minutes": 5}
     assert validate(c) == c
@@ -520,7 +520,7 @@ def test_load_existing_valid_file_does_not_rewrite_even_if_migrated(tmp_path):
     st_before = os.stat(path)
     s = ConfigStore(str(path))
     got = s.load()
-    assert got["version"] == 1 and len(got["alarms"]) == 1 and got["aod"] == DEFAULT_CONFIG["aod"]
+    assert got["version"] == config_mod.CURRENT_VERSION and len(got["alarms"]) == 1 and got["aod"] == DEFAULT_CONFIG["aod"]
     assert path.read_text() == text and os.stat(path).st_mtime_ns == st_before.st_mtime_ns
     assert not list(tmp_path.glob("*.tmp")) and s.last_error is None
 

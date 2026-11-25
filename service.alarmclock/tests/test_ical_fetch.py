@@ -326,7 +326,7 @@ def test_abort_is_honoured_before_the_request_and_between_chunks(server):
 # --- masking -----------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("url,expected", [
-    ("https://calendar.google.com/calendar/ical/a%40b/private-%s/basic.ics" % SECRET, "https://calendar.google.com"),
+    ("https://calendar.google.com/calendar/ical/a%40b/private-" + SECRET + "/basic.ics", "https://calendar.google.com"),
     ("http://user:%s@192.168.1.20:5232/dav/cal.ics?x=%s" % (SECRET, SECRET), "http://192.168.1.20"),
     ("HTTPS://Example.COM:8443/a", "https://example.com"),
     ("http://[fe80::1]:80/x", "http://[fe80::1]"),
