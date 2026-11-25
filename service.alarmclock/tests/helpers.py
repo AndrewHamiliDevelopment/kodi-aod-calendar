@@ -60,6 +60,7 @@ def make_cfg(alarms=None, **playback_overrides) -> dict:
                        "hand_color": "#FFFFFF", "show_date": True},
             "calendar": {"first_day": "mon", "week_numbers": False,
                          "mark_alarm_days": True, "time_format": "24h",
+                         "show_seconds": True,
                          "view": "day", "feeds": []},
             "custom": {"template": "split", "params": {}, "layers": []},
         },

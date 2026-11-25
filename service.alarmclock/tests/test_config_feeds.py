@@ -303,3 +303,22 @@ def test_store_update_round_trips_feeds_and_assigns_ids_once(tmp_path):
     on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))["aod"]["calendar"]["feeds"]
     assert on_disk == saved and saved[0]["id"]
     assert read_config(str(tmp_path / "config.json"))["aod"]["calendar"]["feeds"] == saved
+
+
+# --- aod.calendar.show_seconds ---------------------------------------------------------------
+
+def test_calendar_show_seconds_defaults_true():
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    del cfg["aod"]["calendar"]["show_seconds"]
+    assert validate(cfg)["aod"]["calendar"]["show_seconds"] is True
+    assert DEFAULT_CONFIG["aod"]["calendar"]["show_seconds"] is True
+
+
+def test_calendar_show_seconds_accepts_false():
+    assert validate(cfg_with_feeds(show_seconds=False))["aod"]["calendar"]["show_seconds"] is False
+
+
+@pytest.mark.parametrize("bad", ["false", 0, 1, None])
+def test_calendar_show_seconds_rejects_non_bool(bad):
+    with pytest.raises(ConfigError):
+        validate(cfg_with_feeds(show_seconds=bad))

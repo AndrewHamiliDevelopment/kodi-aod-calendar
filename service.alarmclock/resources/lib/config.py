@@ -59,7 +59,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "analog": {"face": "classic", "show_seconds": True, "smooth_seconds": False,
                    "hand_color": "#FFFFFF", "show_date": True},
         "calendar": {"first_day": "mon", "week_numbers": False, "mark_alarm_days": True, "time_format": "24h",
-                     "view": "day", "feeds": []},
+                     "show_seconds": True, "view": "day", "feeds": []},
         "custom": {"template": "split", "params": {}, "layers": []},
     },
 }
@@ -443,7 +443,8 @@ def _aod(src, path):
         "analog": {"face": _enum("classic", "minimal", "bold"), "show_seconds": _bool, "smooth_seconds": _bool,
                    "hand_color": _color, "show_date": _bool},
         "calendar": {"first_day": _enum("mon", "sun", "sat"), "week_numbers": _bool, "mark_alarm_days": _bool,
-                     "time_format": _FORMAT_24_12, "view": _enum("day", "month"), "feeds": _feeds},
+                     "time_format": _FORMAT_24_12, "show_seconds": _bool, "view": _enum("day", "month"),
+                     "feeds": _feeds},
         "custom": {"template": _enum(*(TEMPLATE_NAMES + ("freeform",))), "params": _params, "layers": _layers},
     }
     for name, fields in sections.items():

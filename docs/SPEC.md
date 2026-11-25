@@ -154,7 +154,7 @@ service.alarmclock/
     "analog":   { "face": "classic", "show_seconds": true, "smooth_seconds": false,
                   "hand_color": "#FFFFFF", "show_date": true },
     "calendar": { "first_day": "mon", "week_numbers": false,
-                  "mark_alarm_days": true, "time_format": "24h" },
+                  "mark_alarm_days": true, "time_format": "24h" },  // v2 adds show_seconds, view, feeds (section 15)
     "custom":   { "template": "split", "params": {}, "layers": [] }
   }
 }
@@ -428,11 +428,11 @@ background and writes the result to one cache file; the display (a different pro
 
 ### 15.1 Config (`config.json`, version 2)
 
-`CURRENT_VERSION` is now `2`. The v1 to v2 migration adds the two keys below to `aod.calendar` and keeps everything else.
+`CURRENT_VERSION` is now `2`. The v1 to v2 migration adds `view` and `feeds` (and `show_seconds` joins them in the same version, default `true`) to `aod.calendar` and keeps everything else.
 
 ```json
 "calendar": {
-  "first_day": "mon", "week_numbers": false, "mark_alarm_days": true, "time_format": "24h",
+  "first_day": "mon", "week_numbers": false, "mark_alarm_days": true, "time_format": "24h", "show_seconds": true,
   "view": "day",
   "feeds": [
     { "id": "6f1c2c1e-6a3b-4a79-9d0e-0a8f4d6d2b11", "name": "Work",
@@ -444,6 +444,7 @@ background and writes the result to one cache file; the display (a different pro
 
 | Key | Rule |
 |---|---|
+| `show_seconds` | Boolean, default `true`: show the seconds in the calendar mode clock (like `digital.show_seconds`). Not kept when a `PUT /api/aod` body omits it: validation fills the default, as for `week_numbers`. |
 | `view` | `"day"` (default) or `"month"`: which calendar layout the TV shows. |
 | `feeds` | List of at most **8**. Errors name the entry, for example `aod.calendar.feeds[1].poll_minutes: must be between 15 and 1440`. |
 | `feeds[].id` | 1 to 64 letters, digits, `-` or `_`. The server assigns a UUID when the key is missing; a client keeps the ids it got back. Unique. |
