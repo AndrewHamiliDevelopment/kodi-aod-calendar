@@ -34,6 +34,7 @@ FONT_INFO = "font37"           # date, next alarm
 CHAR_PX = 11                   # assumed average advance of FONT_SMALL (a conservative estimate used to truncate text)
 PAD_X = 8                      # text inset inside a pill, each side
 LINE_H = 24                    # height of a one-line label of FONT_SMALL
+TEXT_NUDGE_Y = 2               # a pill's label sits this many px higher than centred: room under descenders (y, g, p)
 
 SAFE_LEFT, SAFE_TOP, SAFE_RIGHT, SAFE_BOTTOM = 96, 54, 1824, 1026
 
@@ -50,8 +51,13 @@ INVISIBLE = "00FFFFFF"         # the XML default of every pill image: nothing is
 BOX_TINT = "14FFFFFF"          # a day box of the month view
 HIGHLIGHT_TINT = "40FFFFFF"    # today's box
 MARKER_TINT = "FFFFB000"       # the alarm-day marker (amber, reserved: no calendar color may be this)
-LINE_TINT = "26FFFFFF"         # an hour line of the day and week views
-HALF_LINE_TINT = "1AFFFFFF"    # the fainter half-hour line (:30) of the day and week views
+# Lines and labels of the day and week time grid. Everything sits under the AOD dim overlay (a black image of alpha
+# `dim`), so what reaches the eye is `alpha * 255 * (1 - dim)` per channel on a black background (calendar_layout.shown_level):
+# at dim 0.6 the hour line 50FFFFFF shows as RGB 32, the half-hour line 30FFFFFF as RGB 19 (1.2.0: 15 and 10, which the
+# device screenshot proved too faint), the hour label CCFFFFFF as 82 and the :30 label A0FFFFFF as 64.
+LINE_TINT = "50FFFFFF"         # an hour line (:00) of the day and week views
+HALF_LINE_TINT = "30FFFFFF"    # the half-hour line (:30): clearly visible, but fainter than the hour line
+HALF_LABEL_COLOR = "A0FFFFFF"  # the :30 label: about 78 % of the hour label's brightness (SOFT, CC)
 NOW_TINT = "FFFF5252"          # the "now" line of the day view
 
 # --- ids -----------------------------------------------------------------------------------------------------------------
@@ -81,18 +87,19 @@ D_MORE_FIRST = 9304                                    # 13
 D_PILL_IMG_FIRST, D_PILL_LBL_FIRST = 9320, 9350        # DAY_POOL each (at most 30)
 D_KEY_IMG_FIRST, D_KEY_LBL_FIRST = 9380, 9388          # 8 each
 D_HALF_FIRST = 9700                                    # 12 half-hour lines (9400-9403 belong to the music band)
+D_HALF_LBL_FIRST = 9720                                # 12 half-hour labels (HALF_LABELS)
 
 # --- the month view --------------------------------------------------------------------------------------------------------
 COLUMNS, ROWS = 7, 6
 CELLS = COLUMNS * ROWS
 MONTH_CAP = 3                           # pills shown per day, more events become "+N" (1..5)
 GRID_LEFT, CELL_WIDTH = 144, 240        # 144 + 7 * 240 = 1824, the right edge of the safe area
-GRID_TOP, ROW_PITCH, CELL_HEIGHT = 184, 116, 112
+GRID_TOP, ROW_PITCH, CELL_HEIGHT = 182, 118, 114
 BOX_INSET = 2                           # the box is CELL_WIDTH - 2 * BOX_INSET wide
-NUM_HEIGHT = 22                         # the day number / "+N" line at the top of a cell
+NUM_HEIGHT = 20                         # the day number / "+N" line at the top of a cell
 PILL_GAP = 2
 PILL_INSET_X = 4
-MONTH_PILL_H = (CELL_HEIGHT - NUM_HEIGHT) // MONTH_CAP - PILL_GAP            # 28 for a cap of 3: room for descenders
+MONTH_PILL_H = (CELL_HEIGHT - NUM_HEIGHT + PILL_GAP) // MONTH_CAP - PILL_GAP  # 30 for a cap of 3 (gaps only between pills)
 WEEK_LEFT, WEEK_WIDTH = 96, 44
 WEEKDAY_TOP, WEEKDAY_HEIGHT = 148, 30
 MARKER_DX, MARKER_DY, MARKER_SIZE = 40, 8, 10
@@ -108,7 +115,7 @@ D_TIME_RECT = Rect(96, 54, 330, 52)
 D_DATE_RECT = Rect(440, 54, 780, 52)
 D_NEXT_RECT = Rect(1224, 54, 600, 52)
 
-ALLDAY_TOP, ALLDAY_HEIGHT = 116, 26
+ALLDAY_TOP, ALLDAY_HEIGHT = 112, 30
 ALLDAY_LEFT, ALLDAY_WIDTH = 96, 1728
 ALLDAY_MAX = 8                          # pills in the row, more become "+N"
 ALLDAY_MORE_WIDTH = 70
@@ -122,6 +129,8 @@ TL_TOP = 156
 TL_BOTTOM = TL_TOP + WINDOW_MINUTES * PX_PER_MINUTE
 HOUR_LABELS = 12                        # hour marks in a 12 hour window (13 would need a mark at both ends)
 HALF_LINES = 12                         # half-hour marks (:30) in a 12 hour window
+HALF_LABELS = HALF_LINES                # their labels (the day view always has 30 px per half hour, see HALF_LABEL_MIN_PX)
+HALF_LABEL_MIN_PX = 28                  # :30 labels are shown only when a half hour is at least this tall (px)
 HOUR_LABEL_LEFT, HOUR_LABEL_WIDTH = 96, 80
 LINE_LEFT = 184
 PILLS_LEFT = 192
@@ -131,8 +140,9 @@ PILLS_WIDTH = PILLS_RIGHT - PILLS_LEFT
 MORE_LABELS = 13                        # one per hour band the window touches
 DAY_COLUMNS = 3                         # overlapping events side by side, more become "+N"
 COLUMN_GAP = 4
-PILL_MIN_H = 28                         # the shortest pill (every view): one line of FONT_SMALL plus its descenders
-MIN_EXTENT_PX = PILL_MIN_H + 2          # what a timed pill takes on the timeline (a 1 px gap above and below)
+PILL_MIN_H = 30                         # the shortest pill (every view): one line of FONT_SMALL plus 2+ px under descenders
+MIN_EXTENT_PX = PILL_MIN_H              # what the shortest timed pill takes on the timeline: back-to-back 30 minute events
+                                        # still share one column (a pill that short fills its extent, with no gap)
 MIN_PILL_MINUTES = MIN_EXTENT_PX // PX_PER_MINUTE      # the day view's shortest pill, in minutes (30)
 DAY_POOL = 30                           # timed pills drawn at most (extra ones count into "+N")
 NOW_HEIGHT = 3
@@ -144,6 +154,7 @@ W_HEAD_FIRST = 11010                    # 7 day header labels ("Mon 23")
 W_MARK_FIRST = 11020                    # 7 alarm-day markers
 W_ALLDAY_IMG_FIRST, W_ALLDAY_LBL_FIRST, W_ALLDAY_MORE_FIRST = 11030, 11040, 11050      # 7 each
 W_LINE_FIRST, W_HOUR_FIRST, W_HALF_FIRST = 11060, 11090, 11120    # 25, 25 and 24
+W_HALF_LBL_FIRST = 11150                # 13 half-hour labels (WEEK_HALF_LABELS)
 W_PILL_IMG_FIRST, W_PILL_LBL_FIRST = 11200, 11300       # WEEK_DAYS * WEEK_DAY_POOL each (56)
 W_MORE_FIRST = 11400                    # WEEK_DAYS * WEEK_MORE_PER_DAY (28)
 W_KEY_IMG_FIRST, W_KEY_LBL_FIRST = 11440, 11450         # 8 each
@@ -154,9 +165,10 @@ WEEK_DAY_POOL = 8                       # timed pills per day (extra ones count 
 WEEK_MORE_PER_DAY = 4                   # "+N" labels per day (hour bands beyond that merge into the last one)
 WEEK_HOUR_MARKS = 25                    # a 24 hour range has a line at both ends
 WEEK_HALF_MARKS = 24
+WEEK_HALF_LABELS = 13                   # at most 13 half hours in a range that still shows :30 labels (12 h, from a :30)
 WEEK_GRID_LEFT, WEEK_COL_W = 186, 234   # 186 + 7 * 234 = 1824
 WEEK_HEAD_TOP, WEEK_HEAD_H = 114, 30
-WEEK_ALLDAY_TOP, WEEK_ALLDAY_H = 148, 28
+WEEK_ALLDAY_TOP, WEEK_ALLDAY_H = 148, 30
 WEEK_ALLDAY_MAX_CHARS = 24
 WEEK_GRID_TOP, WEEK_GRID_BOTTOM = 184, 876       # the grid ends above the color key (890) and the music band (930)
 WEEK_GRID_H = WEEK_GRID_BOTTOM - WEEK_GRID_TOP
@@ -172,12 +184,14 @@ W_NEXT_RECT = Rect(1224, 54, 600, 52)
 WEEK_MARKER_SIZE = 10
 
 # --- the color key (all views) ------------------------------------------------------------------------------------------------
-KEY_TOP, KEY_HEIGHT = 890, 26
+KEY_TOP, KEY_HEIGHT = 890, 30
 KEY_LEFT, KEY_WIDTH = 96, 1728
 KEY_MAX = 8                             # config.MAX_FEEDS
 KEY_MAX_CHARS = 24
 
-assert 1 <= MONTH_CAP <= 5 and PILL_MIN_H >= 28 and MONTH_PILL_H >= PILL_MIN_H
+assert 1 <= MONTH_CAP <= 5 and PILL_MIN_H >= 30 and MONTH_PILL_H >= PILL_MIN_H
+assert NUM_HEIGHT + MONTH_CAP * MONTH_PILL_H + (MONTH_CAP - 1) * PILL_GAP <= CELL_HEIGHT       # 3 pills fit a cell
+assert ALLDAY_HEIGHT >= PILL_MIN_H and WEEK_ALLDAY_H >= PILL_MIN_H and KEY_HEIGHT >= PILL_MIN_H
 assert DAY_POOL <= 30 and HOUR_LABELS <= 12 and MORE_LABELS <= 13
 assert GRID_LEFT + COLUMNS * CELL_WIDTH <= SAFE_RIGHT
 assert GRID_TOP + (ROWS - 1) * ROW_PITCH + CELL_HEIGHT < KEY_TOP
@@ -190,4 +204,6 @@ assert W_PILL_IMG_FIRST + WEEK_DAYS * WEEK_DAY_POOL <= W_PILL_LBL_FIRST
 assert W_PILL_LBL_FIRST + WEEK_DAYS * WEEK_DAY_POOL <= W_MORE_FIRST
 assert W_MORE_FIRST + WEEK_DAYS * WEEK_MORE_PER_DAY <= W_KEY_IMG_FIRST and W_KEY_IMG_FIRST + KEY_MAX <= W_KEY_LBL_FIRST
 assert D_HALF_FIRST + HALF_LINES <= M_PILL_IMG_FIRST and D_HALF_FIRST >= M_MARK_FIRST + CELLS
+assert D_HALF_FIRST + HALF_LINES <= D_HALF_LBL_FIRST and D_HALF_LBL_FIRST + HALF_LABELS <= M_PILL_IMG_FIRST
+assert W_HALF_FIRST + WEEK_HALF_MARKS <= W_HALF_LBL_FIRST and W_HALF_LBL_FIRST + WEEK_HALF_LABELS <= W_PILL_IMG_FIRST
 assert WEEK_MIN_MINUTES % WEEK_STEP == 0 and WEEK_GRID_H >= 24 * LINE_H

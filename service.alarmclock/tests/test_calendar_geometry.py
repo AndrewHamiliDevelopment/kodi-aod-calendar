@@ -8,6 +8,7 @@ from PIL import Image
 
 from resources.lib import config
 from resources.lib.aod import calendar_geometry as g
+from resources.lib.aod import calendar_layout as lay
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "generate_pill.py"
@@ -41,6 +42,7 @@ def pools():
     yield "day key img", g.D_KEY_IMG_FIRST, g.KEY_MAX
     yield "day key lbl", g.D_KEY_LBL_FIRST, g.KEY_MAX
     yield "day half lines", g.D_HALF_FIRST, g.HALF_LINES
+    yield "day half labels", g.D_HALF_LBL_FIRST, g.HALF_LABELS
     yield "week heads", g.W_HEAD_FIRST, g.WEEK_DAYS
     yield "week markers", g.W_MARK_FIRST, g.WEEK_DAYS
     yield "week allday img", g.W_ALLDAY_IMG_FIRST, g.WEEK_DAYS
@@ -49,6 +51,7 @@ def pools():
     yield "week lines", g.W_LINE_FIRST, g.WEEK_HOUR_MARKS
     yield "week hours", g.W_HOUR_FIRST, g.WEEK_HOUR_MARKS
     yield "week half lines", g.W_HALF_FIRST, g.WEEK_HALF_MARKS
+    yield "week half labels", g.W_HALF_LBL_FIRST, g.WEEK_HALF_LABELS
     yield "week pill img", g.W_PILL_IMG_FIRST, g.WEEK_DAYS * g.WEEK_DAY_POOL
     yield "week pill lbl", g.W_PILL_LBL_FIRST, g.WEEK_DAYS * g.WEEK_DAY_POOL
     yield "week more", g.W_MORE_FIRST, g.WEEK_DAYS * g.WEEK_MORE_PER_DAY
@@ -83,6 +86,7 @@ def test_the_week_pools_have_the_sizes_the_brief_asks_for():
     assert (g.WEEK_DAYS, g.WEEK_DAY_COLUMNS, g.WEEK_DAY_POOL) == (7, 2, 8)
     assert g.WEEK_DAYS * g.WEEK_DAY_POOL == 56 and g.WEEK_HOUR_MARKS == 25 and g.WEEK_HALF_MARKS == 24
     assert g.HALF_LINES == 12                                                      # a 12 hour day window
+    assert g.HALF_LABELS == 12 and g.WEEK_HALF_LABELS == 13                         # :30 labels only up to a 12 h range
 
 
 def test_the_week_ids_are_a_block_of_their_own_clear_of_every_other_view():
@@ -104,19 +108,40 @@ def test_a_24_hour_week_still_has_a_readable_hour_spacing():
 
 
 def test_every_pill_is_tall_enough_for_descenders():
-    assert g.PILL_MIN_H >= 28 and g.MONTH_PILL_H >= g.PILL_MIN_H
+    assert g.PILL_MIN_H >= 30 and g.MONTH_PILL_H >= g.PILL_MIN_H
+    assert g.ALLDAY_HEIGHT >= g.PILL_MIN_H and g.WEEK_ALLDAY_H >= g.PILL_MIN_H and g.KEY_HEIGHT >= g.PILL_MIN_H
+    assert g.TEXT_NUDGE_Y >= 1                                                    # the label sits higher than centred
     assert g.MIN_EXTENT_PX == g.PILL_MIN_H + 2 and g.MIN_PILL_MINUTES * g.PX_PER_MINUTE == g.MIN_EXTENT_PX
 
 
 def test_three_month_pills_and_the_number_line_fit_a_cell():
-    used = g.NUM_HEIGHT + g.MONTH_CAP * (g.MONTH_PILL_H + g.PILL_GAP)
+    assert g.MONTH_CAP == 3 and g.MONTH_PILL_H == 30
+    used = g.NUM_HEIGHT + g.MONTH_CAP * g.MONTH_PILL_H + (g.MONTH_CAP - 1) * g.PILL_GAP
     assert used <= g.CELL_HEIGHT
     assert g.GRID_TOP + 5 * g.ROW_PITCH + g.CELL_HEIGHT < g.KEY_TOP
+    assert g.ROW_PITCH > g.CELL_HEIGHT                                                # rows do not touch
 
 
 def test_the_half_hour_line_is_fainter_than_the_hour_line():
     assert int(g.HALF_LINE_TINT[:2], 16) < int(g.LINE_TINT[:2], 16)
-    assert g.HALF_LINE_TINT[2:] == g.LINE_TINT[2:] == "FFFFFF"
+    assert g.HALF_LINE_TINT[2:] == g.LINE_TINT[2:] == g.HALF_LABEL_COLOR[2:] == "FFFFFF"
+
+
+def test_the_grid_tints_survive_the_dim_overlay():
+    """Under dim 0.6 a channel is multiplied by 0.4: 1.2.0's lines (1A, 26) reached RGB 10 and 15, which the device
+    showed as invisible. The new values must stay readable and keep the hour line apart from the half-hour line."""
+    shown = lambda tint: lay.shown_level(tint, 0.6)                                   # noqa: E731
+    assert (shown(g.LINE_TINT), shown(g.HALF_LINE_TINT)) == (32, 19)
+    assert shown(g.HALF_LINE_TINT) > shown("26FFFFFF")                                 # clearer than 1.2.0's hour line
+    assert shown(g.LINE_TINT) >= 1.5 * shown(g.HALF_LINE_TINT) - 1                      # :00 stays distinguishable
+    assert shown(g.LINE_TINT) >= 2 * shown("1AFFFFFF")                                 # and far above 1.2.0's half line
+
+
+def test_the_half_hour_label_is_a_little_dimmer_than_the_hour_label():
+    hour, half = lay.shown_level(g.SOFT, 0.6), lay.shown_level(g.HALF_LABEL_COLOR, 0.6)
+    assert (hour, half) == (82, 64)
+    assert 0.7 <= half / float(hour) < 1.0
+    assert half > lay.shown_level(g.GREY, 0.6)                                          # brighter than the week numbers
 
 
 def test_the_color_key_has_room_for_every_feed():

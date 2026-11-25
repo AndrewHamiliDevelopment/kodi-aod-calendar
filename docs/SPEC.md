@@ -575,7 +575,10 @@ start time and the title, `09:30 Standup` (12h: `9:30am Standup`); an all-day ev
 Text is cleaned of control characters, truncated with an ellipsis to what the pill's width holds (`CHAR_PX` pixels per character, a
 conservative estimate: the time is never cut, the title is) and has `[` and `]` replaced by `(` and `)` (`formats.neutralise_label`).
 The font is the smallest the active skin offers: `FONT_SMALL = "font10"` (Estuary; about 20 px, **assumed**, see the device checks).
-No pill is shorter than `PILL_MIN_H = 28` px (one text line plus its descenders, the label is vertically centred in its pill).
+No pill is shorter than `PILL_MIN_H = 30` px (one text line plus at least 2 px under the descenders). The label is vertically centred in its
+pill and then moved `TEXT_NUDGE_Y = 2` px up (`calendar_layout.text_rect`; the label has no background, so it may reach above the pill). On the
+device 1.2.0's 28 px pills had 0 px under the "y" of "Busy"; the model used by the tests is "glyphs fill a 28 px box centred in the label", which
+gives 3 px for a 30 px pill. The all-day pills, the week's all-day pills and the color key are 30 px as well.
 
 **Text color under the dim overlay (the exact rule; the web preview mirrors it).** The AOD dims everything with a black image drawn over
 the whole window (control 9004) whose alpha is the common `dim_level` *d* (0.0 to 1.0, default 0.6), so every channel on screen is
@@ -601,18 +604,19 @@ config default (0.6).
 
 **Month view** (`view: "month"`). Header row: the month name left; next alarm, date and time right (`font45`/`font37`, smaller than the old
 right pane). Weekday names, then a full-width grid of 7 columns of 240 px (x 144 to 1824; week numbers use the gutter at x 96 to 140) and
-6 rows (y 184 to 876, always 42 cells; padding cells have no box). Each day box: the day number small at the top left, a small `+N`
-right-aligned on the same line when there are more events than the cap, and up to `MONTH_CAP = 3` pills of 28 px (the number line is 22 px; all-day events first,
+6 rows (y 182 to 886 with a 118 px pitch, always 42 cells; padding cells have no box). Each day box: the day number small at the top left, a small `+N`
+right-aligned on the same line when there are more events than the cap, and up to `MONTH_CAP = 3` pills of 30 px (the number line is 20 px, the pill gap 2 px, the cell 114 px: 20 + 3 x 30 + 2 x 2 = 114; all-day events first,
 then by start time; with more events than the cap, `+N` counts the ones not shown). A multi-day event is a pill on every day it covers.
 Today's box is highlighted (`40FFFFFF`), `mark_alarm_days` puts a small amber (`#FFB000`, reserved) square after the day number,
 `week_numbers` (Monday-first only) and `first_day` work as before. Redrawn when the date, the config, the alarms or the cache change.
 
 **Day view** (`view: "day"`, the default). Header: time, date, next alarm. A row of small all-day pills (today's all-day events, at most
-8, `+N` after the last one that fits) at y 116. The timeline (y 156 to 876, 1 px per minute) covers **12 hours starting 1 hour before the
+8, `+N` after the last one that fits) at y 112 (30 px). The timeline (y 156 to 876, 1 px per minute) covers **12 hours starting 1 hour before the
 current minute**, so the window slides up one pixel a minute and "now" is always at y 216 (a 3 px red line, `NOW_TINT`). Hour lines and
-labels on the left (`09:00`, 12h `9am`) move with the window; a fainter line (`HALF_LINE_TINT`) marks every :30 between them (up to 12). A
-timed event is a pill from its start for its duration (height in
-proportion, never shorter than 30 minutes = a 28 px pill), clipped to the window; when the window reaches past midnight it shows the
+labels on the left (`09:00`, 12h `9am`) move with the window; between them every :30 has its own line (`HALF_LINE_TINT`, fainter than the
+hour line) and its own label (`09:30`, 12h `9:30am`, in `HALF_LABEL_COLOR`, dimmer than the hour labels; up to 12 of each; see "Half-hour grid"
+below). A timed event is a pill from its start for its duration (height in
+proportion, never shorter than 30 minutes = a 30 px pill with no gap, so back-to-back 30 minute events still share one column), clipped to the window; when the window reaches past midnight it shows the
 next day's events too (the all-day row and the date roll over at midnight). Events whose drawn extents overlap form a cluster and sit
 side by side in up to `DAY_COLUMNS = 3` columns (first free column in start order; a cluster's pills share the full width); events that
 would need a fourth column, and any beyond the pool of `DAY_POOL = 30` pills, are not drawn but counted: a `+N` per hour band at the right
@@ -624,15 +628,16 @@ the range is `23 – 29 November` inside a month and `30 Nov – 6 Dec` across t
 `  ·  Week 48` (ISO week) when `week_numbers` is on and `first_day` is `mon`. *Day header row* (y 114): `Mon 23` over each column of 234 px
 (x 186 to 1824; the hour labels use x 96 to 176); today's column is tinted from its header down to the bottom of the grid (`40FFFFFF`),
 and with `mark_alarm_days` a day on which an enabled alarm fires gets the amber (`#FFB000`) square at the right end of its header
-(`calendar_grid.alarm_dates`, which also feeds the month markers). *All-day row* (y 148, 28 px): one pill per day with that day's first
+(`calendar_grid.alarm_dates`, which also feeds the month markers). *All-day row* (y 148, 30 px): one pill per day with that day's first
 all-day event (the cache order); with more, the pill gets narrower and a right-aligned `+N` sits in the same column. A multi-day event
 is a pill on every day it covers. *Time grid* (y 184 to 876, so it ends above the color key at 890 and the music band at 930): an hour
-line and label (`08:00`, 12h `8am`) on every hour and a fainter line (`HALF_LINE_TINT`) at every :30, up to 25 and 24 of them.
+line and label (`08:00`, 12h `8am`) on every hour (up to 25) and a fainter line (`HALF_LINE_TINT`) at every :30 (up to 24), with a :30 label
+(`08:30`, 12h `8:30am`) next to each line **when the range is 12 hours or shorter** (up to 13 labels; see "Half-hour grid").
 **The visible range is fitted to the week's timed events** (`calendar_layout.week_range`): from the earliest start to the latest end of
 the week, each event clipped to its own day (an event over midnight counts to 24:00 on the first day and from 00:00 on the next),
 rounded out to the half hour; at least 8 hours (a shorter span is widened around the events, centred, then moved inside 00:00 to 24:00),
 at most 24, and 08:00 to 18:00 for a week without timed events. The scale is the grid's 692 px over the range (1.15 px a minute for
-10 hours, 0.48 for 24). *Pills* are placed by start with a height in proportion to the duration but never below 28 px
+10 hours, 0.48 for 24). *Pills* are placed by start with a height in proportion to the duration but never below 30 px
 (`MIN_EXTENT_PX` = 30 px on the axis; at 0.48 px a minute that is 62 minutes); the same `plan_timed` as the day view decides the columns,
 with each day planned on its own: up to `WEEK_DAY_COLUMNS = 2` overlapping events side by side, up to `WEEK_DAY_POOL = 8` pills a day;
 what does not fit becomes a `+N` at its hour in that day's column (up to 4 hour bands a day, the rest merge into the last), and a column
@@ -640,6 +645,26 @@ with a `+N` keeps a strip of 40 px free for it. The text is `09:30 Busy`, shorte
 the title would fit (two side by side), just the time. *Now line*: red, 3 px, in today's column only and only while now is inside the
 range, moved once a minute. The color key works as in the other views. Redrawn when the minute, the date (and so the week), the config,
 the alarms or the cache change; the header date text is written by the mode every tick.
+
+**Half-hour grid (tints and the label rule; the web preview mirrors both).** The lines and labels are under the dim overlay like everything
+else, so what reaches the eye on a black background is `alpha * 255 * (1 - dim)` per channel (`calendar_layout.shown_level`). At the default
+dim 0.6 (factor 0.4):
+
+| Element | Tint | Shown as RGB at dim 0.6 | 1.2.0 |
+|---|---|---|---|
+| hour line (`LINE_TINT`) | `50FFFFFF` | 32 | `26FFFFFF` = 15 |
+| half-hour line (`HALF_LINE_TINT`) | `30FFFFFF` | 19 | `1AFFFFFF` = 10 (invisible on the device) |
+| hour label (`SOFT`) | `CCFFFFFF` | 82 | unchanged |
+| :30 label (`HALF_LABEL_COLOR`) | `A0FFFFFF` | 64 (78 % of the hour label) | none |
+
+The :30 line is now clearer than 1.2.0's hour line (19 against 15) and the hour line stays clearly apart from it (32 against 19; labels differ
+too). The :30 label is `half_label(when, time_format)`: `09:30`, 12h `9:30am` (the hour label's style with the minutes). It sits in the hour
+label column (x 96 to 176, right-aligned, 24 px tall, centred on its line). **Density rule:** `:30` labels are drawn only when a half hour is at
+least `HALF_LABEL_MIN_PX = 28` px tall on the axis (`calendar_layout.half_labels_shown(px_per_minute)`: `px_per_minute * 30 >= 28`); otherwise
+only the :30 labels are hidden and the :30 lines stay. The day view (1 px a minute = 30 px) always shows them; the week view shows them for
+ranges up to 12 hours (692 / 720 x 30 = 28.8 px) and hides them from 12.5 hours (27.7 px), so 24 h ranges keep just the 25 hour labels.
+The pools hold the most that can be shown: 12 day labels (9720-9731, one per :30 mark of a 12 h window) and 13 week labels (11150-11162, a 12 h
+range that starts on a :30).
 
 **Color key.** With two or more enabled feeds a row under the grid or timeline (y 890, above the music band at 930) shows each calendar's
 name in a pill of its color, left to right (names are shortened step by step until all fit). The key is built from the config's enabled
@@ -658,8 +683,9 @@ control call is guarded, a failure is logged once per control until it works aga
 | 9250 - 9395 | | time, date, next 9250-9252, now line 9253, all-day pill images 9260-9267, labels 9270-9277, all-day `+N` 9278, hour lines 9280-9291, hour labels 9292-9303, hour-band `+N` 9304-9316, timed pill images 9320-9349 and labels 9350-9379, color key images 9380-9387 and labels 9388-9395 | |
 | 9500 - 9691 | day boxes 9500-9541, day numbers 9550-9591, `+N` 9600-9641, alarm markers 9650-9691 | | |
 | 9700 - 9711 | | half-hour lines (`:30`) | |
+| 9720 - 9731 | | half-hour (`:30`) labels | |
 | 10100 - 10609 | pill images 10100+ and labels 10400+ (`cell * MONTH_CAP + slot`; room for a cap of 5) | | |
-| 11000 - 11459 | | | time, date, next 11000-11002, now line 11003, today highlight 11004, day headers 11010-11016, alarm markers 11020-11026, all-day pill images 11030-11036, labels 11040-11046, all-day `+N` 11050-11056, hour lines 11060-11084, hour labels 11090-11114, half-hour lines 11120-11143, timed pill images 11200-11255 and labels 11300-11355 (`day * 8 + slot`), per-day `+N` 11400-11427 (`day * 4 + n`), color key images 11440-11447 and labels 11450-11457 |
+| 11000 - 11459 | | | time, date, next 11000-11002, now line 11003, today highlight 11004, day headers 11010-11016, alarm markers 11020-11026, all-day pill images 11030-11036, labels 11040-11046, all-day `+N` 11050-11056, hour lines 11060-11084, hour labels 11090-11114, half-hour lines 11120-11143, `:30` labels 11150-11162, timed pill images 11200-11255 and labels 11300-11355 (`day * 8 + slot`), per-day `+N` 11400-11427 (`day * 4 + n`), color key images 11440-11447 and labels 11450-11457 |
 
 Device checks needed (none of this could be seen on a real screen when it was written):
 
@@ -674,11 +700,15 @@ Device checks needed (none of this could be seen on a real screen when it was wr
    and of a day pill never spills out; three pills and a `+N` fit a day box; 12h strings (`12:15pm Title`) fit.
 5. **Timeline.** The pills move once a minute without flicker; a window across midnight; three overlapping events; the `+N` at an hour; the 1 px hour lines.
 6. **Layout.** The grid and the color key stay above the music band (930) and inside the safe area with the burn-in shift (up to 8 px); the dim level.
-7. **Descenders.** A "y" or "g" must clear the bottom edge of a 28 px pill in all three views (month pills used to be 26 px). If the skin's
-   `FONT_SMALL` is taller than assumed, raise `PILL_MIN_H` (and `NUM_HEIGHT` / `PILL_GAP` for the month cell, 3 pills must still fit in 112 px).
+7. **Descenders.** A "y" or "g" must clear the bottom edge of a 30 px pill by at least 2 px in all three views, key and all-day rows included
+   (1.2.0's 28 px pills had 0 px). If it does not, raise `TEXT_NUDGE_Y` or `PILL_MIN_H` (the month cell is 114 px and holds 3 pills of 30 px
+   exactly: more height needs a smaller `NUM_HEIGHT` or `PILL_GAP`, or a taller `CELL_HEIGHT` / `ROW_PITCH` with the grid still ending above 890)
+   and look at the top of capital letters (the nudge moves the text up).
 8. **Dim-aware text.** At the device's dim level (0.6) check the black/white choice per palette color against the table in this section, and that
    the AOD window passes `dim_level` (an unchanged `window.py` falls back to the default 0.6 whatever the user set).
-9. **Half-hour lines.** Visible but clearly fainter than the hour lines at the device's dim level (`HALF_LINE_TINT` `1AFFFFFF` against `26FFFFFF`).
+9. **Half-hour grid.** At the device's dim level (0.6) measure on a screenshot: hour lines about RGB 32, :30 lines about 19 (1.2.0 measured 15
+   and 10 and was unreadable), hour labels about 82, :30 labels about 64; the :30 labels of the day view (30 px apart) and of a week range of up
+   to 12 h are readable and do not touch the hour labels, and a week with a range over 12 h shows the :30 lines without labels.
 10. **Week view.** The 7 columns of 234 px (headers, today's tint, the amber markers), the all-day row, pills of the minimum height on a 24 h range,
     two side by side with only the time, the `+N` strip, the red now line once a minute, the hour labels of a 24 h range (25 lines, 29 px apart) and
     the last label clear of the color key.
@@ -703,4 +733,5 @@ The text above is the original plan and is kept as written. Where the shipped ad
 - **Playback reason "recovery":** rule 3's reason set `{"scheduled", "test"}` gained a third reason, `recovery`, accepted for restore and stop only (never for starting a sound or raising the volume): after a Kodi crash or service stop during an alarm, the service puts back the volume and mute state at the next start and stops a leftover alarm sound.
 - **Calendar feeds (config version 2):** `aod.calendar` gained `view` and `feeds`, `CURRENT_VERSION` is 2 (the migration fills the new keys), `config.atomic_write_json` takes an `indent` (the cache is compact), and three routes were added (`GET /api/calendar/status`, `POST /api/calendar/refresh`, `POST /api/calendar/feeds/{id}/refresh`). The service owns a background poller and a cache file, `calendar_cache.json`; section 15 describes all of it. The original table in section 4 shows the v1 calendar block.
 - **Calendar TV views (day and month):** `aod.calendar.view` selects a day timeline (default) or a redesigned full-width month grid, both drawn from the feed cache as colored pills in fixed XML control pools (section 15.6); the window property `calendar_view` shows one of two groups. The old right pane and the 9201-9332 control ids are gone; `modes_calendar.py` keeps the Kodi class and re-exports the pure grid functions that moved to `calendar_grid.py`. New files: `calendar_geometry.py`, `calendar_layout.py`, `calendar_views.py`, `tools/generate_pill.py` and `resources/skins/Default/media/pill.png`.
+- **Half-hour labels and descender room (1.2.1):** the Day and Week views label every :30 (`HALF_LABEL_COLOR`, dimmer than the hour labels; week ranges over 12 h keep the lines and drop the labels), the grid tints are brighter (hour `50FFFFFF`, :30 `30FFFFFF`; 1.2.0's were 15 and 10 on screen at dim 0.6 and unreadable), pills are at least 30 px with their text 2 px higher (`TEXT_NUDGE_Y`), and the month grid is `GRID_TOP` 182, pitch 118, cell 114 (number line 20 px). New ids: 9720-9731 and 11150-11162. See 15.6.
 - **Calendar week view and readability (after 1.1.0):** `aod.calendar.view` also accepts `week` (a third group 9203 with its own id block 11000-11459, a time grid fitted to the week's events, hour and half-hour lines), the day view gained half-hour lines (9700-9711), pill text colors are chosen as seen under the dim overlay (formula in 15.6; `text_color_for(fill, dim=0.0)`), and pills are never shorter than 28 px (month pills were 26 px). New code: `calendar_grid.week_dates`/`alarm_dates`, the week functions of `calendar_layout.py`, `WeekView`.

@@ -209,8 +209,8 @@ def test_cell_rects_are_inset_and_never_touch():
 
 
 def test_today_position_is_the_boxes_top_left():
-    assert modes_calendar.today_position(0) == (146, 184)
-    assert modes_calendar.today_position(19) == (144 + 5 * 240 + 2, 184 + 2 * 116)
+    assert modes_calendar.today_position(0) == (146, g.GRID_TOP)
+    assert modes_calendar.today_position(19) == (144 + 5 * 240 + 2, g.GRID_TOP + 2 * g.ROW_PITCH)
 
 
 def test_week_number_gutter_is_left_of_the_grid():

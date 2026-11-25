@@ -1,6 +1,8 @@
 v1.2.1 (2026-11-26)
 - The now-playing text scrolls instead of being cut off
 - A connection slot of the web server is released before the connection closes
+- Week and Day views label every half hour and show the half-hour lines clearly
+- Event pills leave room for letters like y and g
 
 v1.2.0 (2026-11-26)
 - Calendar Week view: the current week as seven day columns, with the hours fitted to the events, half-hour lines and 2 pills side by side
