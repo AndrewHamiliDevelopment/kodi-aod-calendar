@@ -420,6 +420,136 @@ Small SPA built to static files committed under `resources/web/` (vanilla JS or 
 
 ---
 
+## 15. Calendar feeds (iCal)
+
+The calendar display mode can show the events of up to eight iCal feeds (a public Google Calendar link, a private
+"secret address", a Nextcloud or Radicale export, any `.ics` URL). The service downloads and expands the feeds in the
+background and writes the result to one cache file; the display (a different process) only reads that file.
+
+### 15.1 Config (`config.json`, version 2)
+
+`CURRENT_VERSION` is now `2`. The v1 to v2 migration adds the two keys below to `aod.calendar` and keeps everything else.
+
+```json
+"calendar": {
+  "first_day": "mon", "week_numbers": false, "mark_alarm_days": true, "time_format": "24h",
+  "view": "day",
+  "feeds": [
+    { "id": "6f1c2c1e-6a3b-4a79-9d0e-0a8f4d6d2b11", "name": "Work",
+      "url": "https://calendar.example.com/ical/work/basic.ics", "color": "#4FC3F7",
+      "enabled": true, "poll_minutes": 30 }
+  ]
+}
+```
+
+| Key | Rule |
+|---|---|
+| `view` | `"day"` (default) or `"month"`: which calendar layout the TV shows. |
+| `feeds` | List of at most **8**. Errors name the entry, for example `aod.calendar.feeds[1].poll_minutes: must be between 15 and 1440`. |
+| `feeds[].id` | 1 to 64 letters, digits, `-` or `_`. The server assigns a UUID when the key is missing; a client keeps the ids it got back. Unique. |
+| `feeds[].name` | Required, trimmed, 1 to 60 characters. |
+| `feeds[].url` | Required, at most 2048 ASCII characters, `http://`, `https://` or `webcal://`. `webcal://` is stored as `https://`. LAN addresses are allowed. Error messages never contain the URL. |
+| `feeds[].color` | `#RRGGBB` (stored upper case). Any value except the alarm-marker amber `#FFB000`, which is reserved. Omitted: the next unused palette color. Two feeds may share a color (the web UI only warns). |
+| `feeds[].enabled` | Boolean, default `true`. |
+| `feeds[].poll_minutes` | Integer, **15 to 1440**, default `30`. The minimum is enforced by the server, not only by the UI. |
+
+Palette (all readable on black, none close to the amber): `#4FC3F7 #81C784 #F06292 #BA68C8 #FF8A65 #DCE775 #4DB6AC #9FA8DA`.
+`config.next_palette_color(used)` returns the first one not in `used` (the least-used when all eight are taken).
+
+Feeds are edited through `PUT /api/aod` like every other display setting. A body whose `calendar` section leaves out `view`
+or `feeds` keeps the stored values, so an editor written before the feeds existed cannot erase them. A feed URL is a
+secret (private calendar links carry a token): it is stored in `config.json` (and `config.json.last_good`) as plain text,
+like the web password, it is returned to the authenticated web UI, and it never appears in a log line, an error
+message, the status route, the cache file or the preview sent to the TV.
+
+### 15.2 Parser (`resources/lib/ical.py`)
+
+Pure, standard library only, never raises; a malformed VEVENT is skipped and counted. Input handling: line unfolding
+(CRLF, LF, CR), text unescaping, parameters with quoted values, case-insensitive names, VALARM contents ignored.
+
+- Times: UTC (`Z`), floating (kept as local wall time), `TZID=` (the `zoneinfo` database when the interpreter has it,
+  else the file's own VTIMEZONE with its DST rules, else treated as local time with a warning), `VALUE=DATE` (all-day).
+  No DTEND: all-day lasts one day, a timed event has zero length; DURATION is honoured.
+- RRULE: `FREQ` DAILY, WEEKLY, MONTHLY, YEARLY with `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY` (also `1MO`, `-1FR` for monthly and
+  for yearly with `BYMONTH`), `BYMONTHDAY`, `BYMONTH`, `WKST`; `RDATE`. Recurrence is computed on the event's own wall clock
+  (a 09:00 New York series stays at 09:00 across DST) and then converted. Anything else (`BYSETPOS`, `BYHOUR`, `FREQ=HOURLY`
+  ...) keeps only the first instance and adds a warning (logged once per feed).
+- `EXDATE`, `RECURRENCE-ID` overrides (the override replaces the instance it names; one without a master is shown as it is),
+  `STATUS:CANCELLED` (event, series or one instance).
+- Only the window **today - 31 days to today + 92 days** (local dates) is expanded. At most 5000 events per feed, 6000
+  instances and 20000 periods per rule, 20000 VEVENT blocks per file, 64 KiB per content line.
+- Output events are plain dicts in device local time: `{"title", "start", "end", "all_day"}`.
+
+### 15.3 Fetcher and poller (`ical_fetch.py`, `ical_poller.py`)
+
+- One scheduler thread (`alarmclock-calendar`, daemon) keeps a due time per feed; each fetch runs in its own short-lived
+  daemon worker, so a slow or failing feed only delays itself.
+- A feed is fetched at start, when it is added or enabled, and then every `poll_minutes`. Changing a feed's interval
+  reschedules only that feed; changing its URL starts it over (old events dropped); removing or disabling it drops its
+  events from the cache. The service tells the poller about config changes when the config revision changes (web edits and
+  hand edits of `config.json`), at most one second late.
+- A failing feed is retried after 60 s, 120 s, 240 s ... never later than its own interval, and keeps its last good events.
+  A 304 counts as success. A manual refresh (`POST /api/calendar/...`) makes a feed due now, at least 10 s after its previous
+  fetch.
+- HTTP: connect/read timeout 10 s per socket operation, 30 s in total, 5 MB body at most, 3 redirects at most, only
+  `http` and `https` (also for redirects), `User-Agent: service.alarmclock-ical/1 (Kodi add-on; iCalendar feed reader)`,
+  `If-None-Match` / `If-Modified-Since` from the previous answer. The body must contain `BEGIN:VCALENDAR`.
+- Logging: only the feed name and `scheme://host`; each distinct problem once until the feed recovers. Errors shown to
+  people are short fixed phrases (`HTTP 404`, `timed out`, `DNS lookup failed`, `TLS error`, `feed too large`, `not an
+  iCalendar feed` ...).
+- Shutdown: `service.run()` stops the engine first, then the poller (its thread is told to stop and joined for at most
+  2 s; running fetches see an abort flag between 64 KiB chunks; workers are daemon threads), then the web server.
+
+### 15.4 Cache file (`<profile>/calendar_cache.json`)
+
+Written atomically (temp file, fsync, rename) as compact JSON; rewritten when the events, the feed list, a name or color or
+an error changed, and at most once an hour when only `last_ok` moved. Read at start, so the display has data before the
+first fetch ends (after a reboot too). Only enabled feeds appear.
+
+```json
+{
+  "version": 1,
+  "generated_at": "2026-11-26T09:30:00",
+  "feeds": [
+    {"id": "6f1c2c1e-...", "name": "Work", "color": "#4FC3F7",
+     "last_ok": "2026-11-26T09:29:58", "last_error": null, "event_count": 12}
+  ],
+  "events": [
+    {"feed_id": "6f1c2c1e-...", "color": "#4FC3F7", "title": "Standup",
+     "start": "2026-11-26T10:00:00", "end": "2026-11-26T10:15:00", "all_day": false},
+    {"feed_id": "6f1c2c1e-...", "color": "#4FC3F7", "title": "Holiday",
+     "start": "2026-11-26T00:00:00", "end": "2026-11-27T00:00:00", "all_day": true}
+  ]
+}
+```
+
+All times are naive device-local ISO 8601 strings (no offset). An all-day event starts at 00:00 of its first day and its
+`end` is 00:00 of the day after its last day (exclusive). `title` may be empty and may contain `[` and `]`, which the display
+must neutralise like other user text. Events are sorted by `start`.
+
+Helpers for the display (`resources/lib/calendar_cache.py`, pure, never raise):
+
+| Function | Use |
+|---|---|
+| `cache_path(data_dir)` | `<profile>/calendar_cache.json`. |
+| `read_cache(path)` | The cleaned cache, or `None` (missing, damaged, newer version). |
+| `CacheReader(path)` | Holds the last good cache; `poll()` is one `stat` and returns `True` when the file was replaced since the last call (the first call returns `True`); `.cache` is the data (an empty cache when there is no file); a damaged file keeps the last good data. |
+| `events_for_day(cache, date)` | Events touching that local date, all-day first, then by start, end, title. A multi-day event is in every day it covers. |
+| `month_summary(cache, year, month, max_colors=3)` | `{day_of_month: [colors]}` for the days that have events, each feed color once, in feed order. |
+
+### 15.5 API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/calendar/status` | `{"feeds": [{id, name, color, enabled, poll_minutes, last_ok, last_error, event_count, next_poll, fetching}]}` for every configured feed, in config order. `last_error` is a short phrase without the URL; `next_poll` is a local ISO time or `null` (disabled, or fetching now). |
+| POST | `/api/calendar/refresh` | Make every enabled feed due now. 202 `{"ok": true, "queued": N}`. |
+| POST | `/api/calendar/feeds/{id}/refresh` | Make one feed due now. 202 `{"ok": true, "queued": 0|1}`; 404 `not_found` for an unknown id; 409 `feed_disabled` for a disabled feed. |
+
+All three need auth like every route and answer 503 `unavailable` when the service has no poller. Refresh never waits for the
+fetch. Feed validation errors on `PUT /api/aod` are the existing 422 `invalid` answers.
+
+---
+
 ## Deviations and corrections (as built, v1.0.0)
 
 The text above is the original plan and is kept as written. Where the shipped add-on differs, this section is the authority.
@@ -435,3 +565,4 @@ The text above is the original plan and is kept as written. Where the shipped ad
 - **Phases 5c and 5d (drag-and-drop, resize handles, layer ordering) are deferred**: they were optional and are not built; the template-first editor ships instead.
 - **Extra add-on settings:** `cec_wake` (also ask the TV to switch input), `debug_logging`, `web_ui_allowed_hosts`, and the music options (`aod_during_music`, `music_show_now_playing`, `music_show_cover_art`); they were not in the original settings list.
 - **Playback reason "recovery":** rule 3's reason set `{"scheduled", "test"}` gained a third reason, `recovery`, accepted for restore and stop only (never for starting a sound or raising the volume): after a Kodi crash or service stop during an alarm, the service puts back the volume and mute state at the next start and stops a leftover alarm sound.
+- **Calendar feeds (config version 2):** `aod.calendar` gained `view` and `feeds`, `CURRENT_VERSION` is 2 (the migration fills the new keys), `config.atomic_write_json` takes an `indent` (the cache is compact), and three routes were added (`GET /api/calendar/status`, `POST /api/calendar/refresh`, `POST /api/calendar/feeds/{id}/refresh`). The service owns a background poller and a cache file, `calendar_cache.json`; section 15 describes all of it. The original table in section 4 shows the v1 calendar block.
