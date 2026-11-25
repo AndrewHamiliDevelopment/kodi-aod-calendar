@@ -107,7 +107,7 @@ def test_put_aod_keeps_the_ids_the_client_sends(rig):
 ])
 def test_invalid_feeds_are_422_with_the_field_path_and_nothing_is_saved(rig, cal, over, path):
     before = rig.store.get()
-    r = rig.put("/api/aod", aod_with_feeds(feed(), feed(name="Second", **over)))
+    r = rig.put("/api/aod", aod_with_feeds(feed(), feed(**dict(over, name=over.get("name", "Second")))))
     assert r.status == 422 and r.code() == "invalid" and r.message().startswith(path + ":")
     assert SECRET not in r.text and len(r.message()) <= 200
     assert rig.store.get() == before
