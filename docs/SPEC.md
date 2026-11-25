@@ -553,36 +553,56 @@ Helpers for the display (`resources/lib/calendar_cache.py`, pure, never raise):
 All three need auth like every route and answer 503 `unavailable` when the service has no poller. Refresh never waits for the
 fetch. Feed validation errors on `PUT /api/aod` are the existing 422 `invalid` answers.
 
-### 15.6 The TV views (day and month)
+### 15.6 The TV views (day, month and week)
 
-`aod.calendar.view` picks one of two sibling groups inside the calendar group (9200, visible in calendar mode). The window
-property `calendar_view` (`day` or `month`; anything else shows `day`) is set by `CalendarMode.apply`. Everything is a **fixed pool of
+`aod.calendar.view` picks one of three sibling groups inside the calendar group (9200, visible in calendar mode). The window
+property `calendar_view` (`day`, `month` or `week`; anything else shows `day`) is set by `CalendarMode.apply`. Everything is a **fixed pool of
 generated controls** (`tools/generate_calendar_xml.py`, never edited by hand) that Python repositions, resizes, tints and fills with
 `setPosition`/`setWidth`/`setHeight`/`setColorDiffuse`/`setLabel`. Why not `addControl` like the layer renderer: XML controls live
 inside the root group, so the burn-in shift and the dim overlay (9004) apply with no extra code, and they stay under the ringing UI
-(9003); the pools are bounded (about 610 controls in total, 134 of them for the day view) and nothing is created at run time.
+(9003); the pools are bounded (about 870 controls in total: 146 for the day view, 270 for the week view) and nothing is created at run time.
 
 Code: `aod/calendar_geometry.py` (ids, fonts, geometry: constants only), `aod/calendar_layout.py` (all decisions, pure and tested without
-Kodi), `aod/calendar_grid.py` (the month grid maths), `aod/calendar_views.py` (the control drivers; `Surface` guards every call) and
-`aod/modes_calendar.py` (`CalendarMode`: the 1 Hz header, polling `calendar_cache.CacheReader`, and when to redraw).
+Kodi), `aod/calendar_grid.py` (the month grid and the week's dates), `aod/calendar_views.py` (the control drivers `MonthView`, `DayView`
+and `WeekView`; `Surface` guards every call) and `aod/modes_calendar.py` (`CalendarMode`: the 1 Hz header, polling
+`calendar_cache.CacheReader`, and when to redraw).
 
 **Pill.** Every event is a rounded shape filled with its calendar's color (`feeds[].color`, taken from the cache event) with its text
-written in it, in black or white, whichever has the better WCAG contrast on that color (`calendar_layout.text_color_for`; every palette
-color gets black). A pill is an image control (texture `resources/skins/Default/media/pill.png`, declared `<texture border="10">` so
+written in it, in black or white, whichever has the better WCAG contrast **as it appears under the AOD dim overlay** (formula below). A pill is an image control (texture `resources/skins/Default/media/pill.png`, declared `<texture border="10">` so
 the 10 px rounded corners are not stretched, tinted with `setColorDiffuse`; made by `tools/generate_pill.py`) plus a label above it
 (`setLabel(text, font=..., textColor=...)`). Pill images start fully transparent in the XML (`colordiffuse 00FFFFFF`). The text is the
 start time and the title, `09:30 Standup` (12h: `9:30am Standup`); an all-day event is the title alone; an empty title is `(no title)`.
 Text is cleaned of control characters, truncated with an ellipsis to what the pill's width holds (`CHAR_PX` pixels per character, a
 conservative estimate: the time is never cut, the title is) and has `[` and `]` replaced by `(` and `)` (`formats.neutralise_label`).
 The font is the smallest the active skin offers: `FONT_SMALL = "font10"` (Estuary; about 20 px, **assumed**, see the device checks).
+No pill is shorter than `PILL_MIN_H = 28` px (one text line plus its descenders, the label is vertically centred in its pill).
 
-**Clock (both views).** `time_format` as before; seconds are shown when `show_seconds` is true (`18:30:05`, 12h `6:30:05 PM`), otherwise
+**Text color under the dim overlay (the exact rule; the web preview mirrors it).** The AOD dims everything with a black image drawn over
+the whole window (control 9004) whose alpha is the common `dim_level` *d* (0.0 to 1.0, default 0.6), so every channel on screen is
+multiplied by *k = 1 - d*, the pill and its text alike (Kodi blends in sRGB-encoded values; no gamma correction). With the fill `#RRGGBB`
+and `lum` the WCAG relative luminance (sRGB to linear: `c/12.92` for `c <= 0.04045`, else `((c+0.055)/1.055)^2.4`, then
+`0.2126 R + 0.7152 G + 0.0722 B`) and `ratio(a, b) = (max(a, b) + 0.05) / (min(a, b) + 0.05)`:
+
+```
+pill  = lum(R*k, G*k, B*k)          # channels as 0..255 floats, no rounding
+white = lum(255*k, 255*k, 255*k)    # white text as seen; black text stays 0
+text  = black  if ratio(pill, 0) >= ratio(white, pill)  else white      # ties: black
+```
+
+`d` is clamped to 0..1 and anything that is not a number counts as 0 (`text_color_for(fill, dim=0.0)`; with no dim this is the plain rule
+and every palette color gets black). Limits of the rule: with only black and white to choose from, the overlay caps what is readable. At
+`d = 0.6` the best black text on the default blue `#4FC3F7` is 2.3:1 (white would be 1.6:1) and the others of the palette reach 2.0 to 3.0:1;
+only the mid-tones pink `#F06292` and purple `#BA68C8` flip to white. A lower `dim_level` is the real remedy. `CalendarMode` takes `d` from
+`apply(cfg, alarms, dim_level=...)` / the constructor (the AOD window's `view["dim_level"]`), else from `cfg["dim_level"]`, else from the
+config default (0.6).
+
+**Clock (all views).** `time_format` as before; seconds are shown when `show_seconds` is true (`18:30:05`, 12h `6:30:05 PM`), otherwise
 `18:30`. The header is rewritten every tick; the body only when something it shows changed.
 
 **Month view** (`view: "month"`). Header row: the month name left; next alarm, date and time right (`font45`/`font37`, smaller than the old
 right pane). Weekday names, then a full-width grid of 7 columns of 240 px (x 144 to 1824; week numbers use the gutter at x 96 to 140) and
 6 rows (y 184 to 876, always 42 cells; padding cells have no box). Each day box: the day number small at the top left, a small `+N`
-right-aligned on the same line when there are more events than the cap, and up to `MONTH_CAP = 3` pills of 26 px (all-day events first,
+right-aligned on the same line when there are more events than the cap, and up to `MONTH_CAP = 3` pills of 28 px (the number line is 22 px; all-day events first,
 then by start time; with more events than the cap, `+N` counts the ones not shown). A multi-day event is a pill on every day it covers.
 Today's box is highlighted (`40FFFFFF`), `mark_alarm_days` puts a small amber (`#FFB000`, reserved) square after the day number,
 `week_numbers` (Monday-first only) and `first_day` work as before. Redrawn when the date, the config, the alarms or the cache change.
@@ -590,12 +610,36 @@ Today's box is highlighted (`40FFFFFF`), `mark_alarm_days` puts a small amber (`
 **Day view** (`view: "day"`, the default). Header: time, date, next alarm. A row of small all-day pills (today's all-day events, at most
 8, `+N` after the last one that fits) at y 116. The timeline (y 156 to 876, 1 px per minute) covers **12 hours starting 1 hour before the
 current minute**, so the window slides up one pixel a minute and "now" is always at y 216 (a 3 px red line, `NOW_TINT`). Hour lines and
-labels on the left (`09:00`, 12h `9am`) move with the window. A timed event is a pill from its start for its duration (height in
-proportion, never shorter than 28 minutes = one line of text), clipped to the window; when the window reaches past midnight it shows the
+labels on the left (`09:00`, 12h `9am`) move with the window; a fainter line (`HALF_LINE_TINT`) marks every :30 between them (up to 12). A
+timed event is a pill from its start for its duration (height in
+proportion, never shorter than 30 minutes = a 28 px pill), clipped to the window; when the window reaches past midnight it shows the
 next day's events too (the all-day row and the date roll over at midnight). Events whose drawn extents overlap form a cluster and sit
 side by side in up to `DAY_COLUMNS = 3` columns (first free column in start order; a cluster's pills share the full width); events that
 would need a fourth column, and any beyond the pool of `DAY_POOL = 30` pills, are not drawn but counted: a `+N` per hour band at the right
 end of the timeline. Redrawn when the minute, the date, the config or the cache change.
+
+**Week view** (`view: "week"`). Seven day columns for the calendar week that contains today, starting on `first_day` (mon, sun or sat); the
+view shows the next week from the moment the week has ended. *Header* (y 54): the clock (as above), the date range and the next alarm;
+the range is `23 – 29 November` inside a month and `30 Nov – 6 Dec` across two (the localized names of `formats.Names`), followed by
+`  ·  Week 48` (ISO week) when `week_numbers` is on and `first_day` is `mon`. *Day header row* (y 114): `Mon 23` over each column of 234 px
+(x 186 to 1824; the hour labels use x 96 to 176); today's column is tinted from its header down to the bottom of the grid (`40FFFFFF`),
+and with `mark_alarm_days` a day on which an enabled alarm fires gets the amber (`#FFB000`) square at the right end of its header
+(`calendar_grid.alarm_dates`, which also feeds the month markers). *All-day row* (y 148, 28 px): one pill per day with that day's first
+all-day event (the cache order); with more, the pill gets narrower and a right-aligned `+N` sits in the same column. A multi-day event
+is a pill on every day it covers. *Time grid* (y 184 to 876, so it ends above the color key at 890 and the music band at 930): an hour
+line and label (`08:00`, 12h `8am`) on every hour and a fainter line (`HALF_LINE_TINT`) at every :30, up to 25 and 24 of them.
+**The visible range is fitted to the week's timed events** (`calendar_layout.week_range`): from the earliest start to the latest end of
+the week, each event clipped to its own day (an event over midnight counts to 24:00 on the first day and from 00:00 on the next),
+rounded out to the half hour; at least 8 hours (a shorter span is widened around the events, centred, then moved inside 00:00 to 24:00),
+at most 24, and 08:00 to 18:00 for a week without timed events. The scale is the grid's 692 px over the range (1.15 px a minute for
+10 hours, 0.48 for 24). *Pills* are placed by start with a height in proportion to the duration but never below 28 px
+(`MIN_EXTENT_PX` = 30 px on the axis; at 0.48 px a minute that is 62 minutes); the same `plan_timed` as the day view decides the columns,
+with each day planned on its own: up to `WEEK_DAY_COLUMNS = 2` overlapping events side by side, up to `WEEK_DAY_POOL = 8` pills a day;
+what does not fit becomes a `+N` at its hour in that day's column (up to 4 hour bands a day, the rest merge into the last), and a column
+with a `+N` keeps a strip of 40 px free for it. The text is `09:30 Busy`, shortened to the column and, when fewer than 3 characters of
+the title would fit (two side by side), just the time. *Now line*: red, 3 px, in today's column only and only while now is inside the
+range, moved once a minute. The color key works as in the other views. Redrawn when the minute, the date (and so the week), the config,
+the alarms or the cache change; the header date text is written by the mode every tick.
 
 **Color key.** With two or more enabled feeds a row under the grid or timeline (y 890, above the music band at 930) shows each calendar's
 name in a pill of its color, left to right (names are shortened step by step until all fit). The key is built from the config's enabled
@@ -605,19 +649,22 @@ feeds (name, color); a feed URL is never read.
 reports a replaced file; a missing file is an empty calendar and both views render cleanly without events. Nothing here raises: every
 control call is guarded, a failure is logged once per control until it works again, and a failed redraw is retried on the next tick.
 
-**Control ids** (group 9200 holds the month group 9201 and the day group 9202; the rest are in `calendar_geometry.py`):
+**Control ids** (group 9200 holds the month group 9201, the day group 9202 and the week group 9203; the rest are in `calendar_geometry.py`;
+9000 - 9199 and 9400 - 9403 belong to the window, the analog clock, the ringing UI and the music band):
 
-| Range | Month view | Day view |
-|---|---|---|
-| 9210 - 9247 | title, time, date, next (9210-9213), weekday names 9214-9220, week numbers 9221-9226, today 9227, color key images 9230-9237 and labels 9240-9247 | |
-| 9250 - 9395 | | time, date, next 9250-9252, now line 9253, all-day pill images 9260-9267, labels 9270-9277, all-day `+N` 9278, hour lines 9280-9291, hour labels 9292-9303, hour-band `+N` 9304-9316, timed pill images 9320-9349 and labels 9350-9379, color key images 9380-9387 and labels 9388-9395 |
-| 9500 - 9691 | day boxes 9500-9541, day numbers 9550-9591, `+N` 9600-9641, alarm markers 9650-9691 | |
-| 10100 - 10609 | pill images 10100+ and labels 10400+ (`cell * MONTH_CAP + slot`; room for a cap of 5) | |
+| Range | Month view | Day view | Week view |
+|---|---|---|---|
+| 9210 - 9247 | title, time, date, next (9210-9213), weekday names 9214-9220, week numbers 9221-9226, today 9227, color key images 9230-9237 and labels 9240-9247 | | |
+| 9250 - 9395 | | time, date, next 9250-9252, now line 9253, all-day pill images 9260-9267, labels 9270-9277, all-day `+N` 9278, hour lines 9280-9291, hour labels 9292-9303, hour-band `+N` 9304-9316, timed pill images 9320-9349 and labels 9350-9379, color key images 9380-9387 and labels 9388-9395 | |
+| 9500 - 9691 | day boxes 9500-9541, day numbers 9550-9591, `+N` 9600-9641, alarm markers 9650-9691 | | |
+| 9700 - 9711 | | half-hour lines (`:30`) | |
+| 10100 - 10609 | pill images 10100+ and labels 10400+ (`cell * MONTH_CAP + slot`; room for a cap of 5) | | |
+| 11000 - 11459 | | | time, date, next 11000-11002, now line 11003, today highlight 11004, day headers 11010-11016, alarm markers 11020-11026, all-day pill images 11030-11036, labels 11040-11046, all-day `+N` 11050-11056, hour lines 11060-11084, hour labels 11090-11114, half-hour lines 11120-11143, timed pill images 11200-11255 and labels 11300-11355 (`day * 8 + slot`), per-day `+N` 11400-11427 (`day * 4 + n`), color key images 11440-11447 and labels 11450-11457 |
 
 Device checks needed (none of this could be seen on a real screen when it was written):
 
 1. **Font.** Does the skin have `font10`, and how big is it? A skin without it falls back silently to its default font (about 28 px), which makes
-   the pills too tight. If so, change `FONT_SMALL` (try `font12`) and, if needed, `CHAR_PX`, `MONTH_PILL_H` or `MIN_PILL_MINUTES` in
+   the pills too tight. If so, change `FONT_SMALL` (try `font12`) and, if needed, `CHAR_PX`, `PILL_MIN_H` or `NUM_HEIGHT` in
    `calendar_geometry.py`, then regenerate the XML.
 2. **Pill texture.** The rounded ends must not distort: this relies on `<texture border="10">pill.png</texture>` resolving from
    `resources/skins/Default/media/` (Python also calls `setImage` with the absolute path as a safety net) and on Kodi keeping the border
@@ -627,6 +674,14 @@ Device checks needed (none of this could be seen on a real screen when it was wr
    and of a day pill never spills out; three pills and a `+N` fit a day box; 12h strings (`12:15pm Title`) fit.
 5. **Timeline.** The pills move once a minute without flicker; a window across midnight; three overlapping events; the `+N` at an hour; the 1 px hour lines.
 6. **Layout.** The grid and the color key stay above the music band (930) and inside the safe area with the burn-in shift (up to 8 px); the dim level.
+7. **Descenders.** A "y" or "g" must clear the bottom edge of a 28 px pill in all three views (month pills used to be 26 px). If the skin's
+   `FONT_SMALL` is taller than assumed, raise `PILL_MIN_H` (and `NUM_HEIGHT` / `PILL_GAP` for the month cell, 3 pills must still fit in 112 px).
+8. **Dim-aware text.** At the device's dim level (0.6) check the black/white choice per palette color against the table in this section, and that
+   the AOD window passes `dim_level` (an unchanged `window.py` falls back to the default 0.6 whatever the user set).
+9. **Half-hour lines.** Visible but clearly fainter than the hour lines at the device's dim level (`HALF_LINE_TINT` `1AFFFFFF` against `26FFFFFF`).
+10. **Week view.** The 7 columns of 234 px (headers, today's tint, the amber markers), the all-day row, pills of the minimum height on a 24 h range,
+    two side by side with only the time, the `+N` strip, the red now line once a minute, the hour labels of a 24 h range (25 lines, 29 px apart) and
+    the last label clear of the color key.
 
 ---
 
@@ -647,3 +702,4 @@ The text above is the original plan and is kept as written. Where the shipped ad
 - **Playback reason "recovery":** rule 3's reason set `{"scheduled", "test"}` gained a third reason, `recovery`, accepted for restore and stop only (never for starting a sound or raising the volume): after a Kodi crash or service stop during an alarm, the service puts back the volume and mute state at the next start and stops a leftover alarm sound.
 - **Calendar feeds (config version 2):** `aod.calendar` gained `view` and `feeds`, `CURRENT_VERSION` is 2 (the migration fills the new keys), `config.atomic_write_json` takes an `indent` (the cache is compact), and three routes were added (`GET /api/calendar/status`, `POST /api/calendar/refresh`, `POST /api/calendar/feeds/{id}/refresh`). The service owns a background poller and a cache file, `calendar_cache.json`; section 15 describes all of it. The original table in section 4 shows the v1 calendar block.
 - **Calendar TV views (day and month):** `aod.calendar.view` selects a day timeline (default) or a redesigned full-width month grid, both drawn from the feed cache as colored pills in fixed XML control pools (section 15.6); the window property `calendar_view` shows one of two groups. The old right pane and the 9201-9332 control ids are gone; `modes_calendar.py` keeps the Kodi class and re-exports the pure grid functions that moved to `calendar_grid.py`. New files: `calendar_geometry.py`, `calendar_layout.py`, `calendar_views.py`, `tools/generate_pill.py` and `resources/skins/Default/media/pill.png`.
+- **Calendar week view and readability (after 1.1.0):** `aod.calendar.view` also accepts `week` (a third group 9203 with its own id block 11000-11459, a time grid fitted to the week's events, hour and half-hour lines), the day view gained half-hour lines (9700-9711), pill text colors are chosen as seen under the dim overlay (formula in 15.6; `text_color_for(fill, dim=0.0)`), and pills are never shorter than 28 px (month pills were 26 px). New code: `calendar_grid.week_dates`/`alarm_dates`, the week functions of `calendar_layout.py`, `WeekView`.
