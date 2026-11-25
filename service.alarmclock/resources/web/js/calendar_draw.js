@@ -71,3 +71,31 @@ export function hourLabel(hour, timeFormat) {
   if (timeFormat === '12h') return `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
   return `${pad2(hour)}:00`;
 }
+
+/** "09:30", "9:30 AM": the label of a half hour, in the same format as `hourLabel`. */
+export function halfHourLabel(hour, timeFormat) {
+  if (timeFormat === '12h') return `${hour % 12 || 12}:30 ${hour < 12 ? 'AM' : 'PM'}`;
+  return `${pad2(hour)}:30`;
+}
+
+// The time grid of the Week and Day views ("label + clear line"). Opacities of white; keep in step with the TV skin's tints.
+export const GRID = Object.freeze({
+  hourLine: 0.25,       // :00 line
+  halfLine: 0.15,       // :30 line: clearly visible, but below the hour line
+  hourLabel: 0.8,       // :00 label
+  halfLabel: 0.53,      // :30 label: a little dimmer than the hour label
+  minHalfLabelGap: 28,  // stage (1920x1080) px between :30 labels; closer than this and only the :30 labels go, the lines stay
+});
+
+/** True when the :30 labels fit: `hourH` stage pixels per hour leaves at least GRID.minHalfLabelGap between half-hour labels. */
+export const halfLabelsFit = (hourH) => hourH / 2 >= GRID.minHalfLabelGap;
+
+/** A grid line across the time grid: the hour line, or the dimmer half-hour line. */
+export const gridLine = (x, y, w, half) => rect(x, y, w, 2, WHITE, half ? GRID.halfLine : GRID.hourLine);
+
+/** A right-aligned label of the time grid, centred on `y`; `half` picks the dimmer, smaller :30 label. */
+export function gridLabel(x, y, w, text, size, half) {
+  return half
+    ? label(x, y - 15, w, 30, text, size - 4, 'right', GRID.halfLabel)
+    : label(x, y - (size + 14) / 2, w, size + 14, text, size, 'right', GRID.hourLabel);
+}
