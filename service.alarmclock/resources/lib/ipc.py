@@ -26,6 +26,8 @@ PROP_RINGING = "alarmclock.ringing"
 PROP_PREVIEW = "alarmclock.preview"
 PROP_SNOOZE_UNTIL = "alarmclock.snooze_until"
 PROP_AOD_OPEN = "alarmclock.aod_open"
+PROP_AOD_BEAT = "alarmclock.aod_beat"    # epoch seconds of the last sign of life of the open AOD window
+AOD_BEAT_FRESH_SECONDS = 6.0             # the window beats every ~1 s (its tick); this tolerates a stalled tick
 
 _HOME_WINDOW = 10000
 
@@ -172,12 +174,35 @@ def read_snooze() -> Optional[datetime]:
         return None
 
 
-def publish_aod_open(is_open: bool) -> None:
+def publish_aod_open(is_open: bool, now: Callable[[], float] = time.time) -> None:
+    """Set or clear the flag the openers look at. Opening also stamps the heartbeat, closing clears both."""
     if is_open:
         _window().setProperty(PROP_AOD_OPEN, "true")
+        publish_aod_beat(now)
     else:
         _window().clearProperty(PROP_AOD_OPEN)
+        _window().clearProperty(PROP_AOD_BEAT)
+
+
+def publish_aod_beat(now: Callable[[], float] = time.time) -> None:
+    """Stamp "this AOD window is alive right now" (called by the window's tick thread every second)."""
+    _window().setProperty(PROP_AOD_BEAT, repr(float(now())))
 
 
 def is_aod_open() -> bool:
     return _window().getProperty(PROP_AOD_OPEN) == "true"
+
+
+def is_aod_window_alive(now: Callable[[], float] = time.time) -> bool:
+    """An AOD window is up AND beating: the flag is set and its heartbeat is at most AOD_BEAT_FRESH_SECONDS old.
+
+    Stricter than `is_aod_open` (a window of an older version sets the flag but never beats, and a killed script leaves
+    a flag behind), so it is used only where a wrong "no" is harmless to keep: the service start decides whether the
+    flag it finds is stale, and a new window refuses to stack on a live one. Never raises."""
+    try:
+        if not is_aod_open():
+            return False
+        age = now() - float(_window().getProperty(PROP_AOD_BEAT))
+        return math.isfinite(age) and 0 <= age <= AOD_BEAT_FRESH_SECONDS
+    except (ValueError, TypeError, OverflowError):
+        return False

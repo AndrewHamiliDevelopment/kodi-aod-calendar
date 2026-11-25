@@ -2118,3 +2118,166 @@ def test_a_stale_not_ringing_value_never_leaves_a_ringing_ui_covered_by_the_cloc
     monkeypatch.setattr(LayerRenderer, "set_suspended", racing)
     lwin.apply_view()
     assert lwin._ringing is True and lwin._layers._suspended is True
+
+
+# --- upgrade lifecycle: the window leaves when its add-on is gone, and never stacks -------------------------------
+
+_REAL_PUBLISH_AOD_OPEN = ipc.publish_aod_open          # taken at import, before any fixture patches it
+
+def test_addon_available_is_false_only_for_the_unknown_addon_runtime_error(monkeypatch):
+    def unknown(*a):
+        raise RuntimeError("Unknown addon id 'service.alarmclock'")
+
+    def other(*a):
+        raise OSError("disk")
+
+    monkeypatch.setattr(window.xbmcaddon, "Addon", unknown)
+    assert window.addon_available() is False
+    monkeypatch.setattr(window.xbmcaddon, "Addon", other)
+    assert window.addon_available() is True              # not evidence that the add-on is gone
+    monkeypatch.setattr(window.xbmcaddon, "Addon", lambda *a: object())
+    assert window.addon_available() is True
+
+
+@pytest.fixture
+def lines(monkeypatch):
+    out = []
+    for name in ("info", "warning", "error"):
+        monkeypatch.setattr(window.log, name,
+                            lambda msg, *a, _n=name: out.append((_n, msg % a if a else msg)))
+    return out
+
+
+def test_the_window_closes_itself_when_the_addon_is_gone(win, published, fake_monitor, monkeypatch, lines):
+    win._addon_probe = lambda: False
+    ticks = []
+    monkeypatch.setattr(win, "_tick_once", lambda: ticks.append(1))
+    fake_monitor.script = [False]                          # Kodi itself keeps running
+    win._run()
+    assert win._native_close == ["close"]                  # the native window is closed once
+    assert published == [False]                            # and the flag cleared
+    assert win._stop.is_set()
+    assert len(ticks) == 1                                 # one forgiven tick, then gone (ADDON_GONE_TICKS == 2)
+    assert [kind for kind, _ in lines] == ["info"]         # exactly one line, no traceback
+    assert "no longer available" in lines[0][1]
+
+
+def test_the_window_closes_with_one_line_and_no_traceback_when_addon_construction_raises(
+        win, published, fake_monitor, monkeypatch, lines):
+    """The device case: old code, add-on disabled, every xbmcaddon.Addon() raises RuntimeError."""
+    def unknown(*a):
+        raise RuntimeError("Unknown addon id 'service.alarmclock'")
+
+    monkeypatch.setattr(window.xbmcaddon, "Addon", unknown)
+    monkeypatch.setattr(win, "_tick_once", lambda: None)
+    fake_monitor.script = [False]
+    win._run()
+    assert win._native_close == ["close"] and published == [False]
+    assert all(kind != "error" for kind, _ in lines)
+    assert [kind for kind, _ in lines] == ["info"]
+
+
+def test_a_screensaver_window_leaves_too_and_says_so(win, published, fake_monitor, monkeypatch, lines):
+    win._screensaver = True
+    win._addon_probe = lambda: False
+    monkeypatch.setattr(win, "_tick_once", lambda: None)
+    fake_monitor.script = [False]
+    win._run()
+    assert win._native_close == ["close"] and published == [False]
+    assert "screensaver" in lines[0][1]
+
+
+def test_one_failed_probe_is_forgiven(win, published, fake_monitor, monkeypatch):
+    answers = iter([False, True, False, True])
+    win._addon_probe = lambda: next(answers)
+    results = [win._addon_is_gone() for _ in range(4)]
+    assert results == [False, False, False, False]
+    assert win._native_close == [] and published == [] and not win._stop.is_set()
+
+
+def test_two_failed_probes_in_a_row_close(win, published):
+    win._addon_probe = lambda: False
+    assert win._addon_is_gone() is False
+    assert win._addon_is_gone() is True
+    assert win._native_close == ["close"] and published == [False]
+
+
+def test_a_probe_that_raises_counts_as_available(win, published):
+    def boom():
+        raise ValueError("odd")
+
+    win._addon_probe = boom
+    assert [win._addon_is_gone() for _ in range(3)] == [False, False, False]
+    assert win._native_close == []
+
+
+def test_a_window_with_its_addon_keeps_ticking_and_beats_every_tick(win, published, fake_monitor, monkeypatch):
+    beats, ticks = [], []
+    monkeypatch.setattr(window.ipc, "publish_aod_beat", lambda: beats.append(1))
+    monkeypatch.setattr(win, "_tick_once", lambda: ticks.append(1))
+    fake_monitor.script = [False, False, False, True]
+    win._run()
+    assert len(beats) == len(ticks) == 3
+    assert win._addon_missing == 0
+
+
+def test_a_failing_heartbeat_never_stops_the_tick(win, published, fake_monitor, monkeypatch, lines):
+    def boom():
+        raise RuntimeError("no window")
+
+    ticks = []
+    monkeypatch.setattr(window.ipc, "publish_aod_beat", boom)
+    monkeypatch.setattr(win, "_tick_once", lambda: ticks.append(1))
+    fake_monitor.script = [False, False, True]
+    win._run()
+    assert len(ticks) == 2
+    assert len([1 for kind, _ in lines if kind == "error"]) == 1     # logged once until it recovers
+
+
+def test_reading_the_ringing_settings_of_a_gone_addon_is_one_warning_line(win, monkeypatch, lines):
+    def unknown(*a):
+        raise RuntimeError("Unknown addon id 'service.alarmclock'")
+
+    monkeypatch.setattr(window.xbmcaddon, "Addon", unknown)
+    assert win._read_actions() == ringing_rules.normalize_actions(None, None)
+    assert [kind for kind, _ in lines] == ["warning"]
+
+
+def test_run_aod_does_not_open_a_second_window_on_a_live_one(recording, monkeypatch, lines):
+    monkeypatch.setattr(window.ipc, "is_aod_window_alive", lambda: True)
+    window.run_aod(auto_opened=True)
+    window.run_aod(auto_opened=False, screensaver=True)
+    assert recording.instances == []
+    assert [kind for kind, _ in lines] == ["info", "info"]
+
+
+def test_run_aod_opens_when_no_window_is_beating(recording, monkeypatch):
+    monkeypatch.setattr(window.ipc, "is_aod_window_alive", lambda: False)
+    window.run_aod()
+    assert len(recording.instances) == 1
+
+
+def test_the_flag_is_kept_by_a_live_window_and_cleared_when_it_closes(win, monkeypatch):
+    """ipc end to end with a dict-backed Home window: open -> a service start finds it alive -> close clears it."""
+    store = {}
+
+    class DictWindow:
+        def __init__(self, window_id=0):
+            pass
+
+        def setProperty(self, key, value):
+            store[key] = value
+
+        def getProperty(self, key):
+            return store.get(key, "")
+
+        def clearProperty(self, key):
+            store.pop(key, None)
+
+    monkeypatch.setattr(xbmcgui, "Window", DictWindow)
+    monkeypatch.setattr(ipc, "publish_aod_open", _REAL_PUBLISH_AOD_OPEN)   # the `published` fixture replaced it
+    win.onInit()                                    # publishes the flag and the first heartbeat
+    assert ipc.is_aod_open() and ipc.is_aod_window_alive()
+    win._shutdown()                                 # what close() / run_aod's finally do
+    assert not ipc.is_aod_open() and not ipc.is_aod_window_alive()
+    assert ipc.PROP_AOD_OPEN not in store and ipc.PROP_AOD_BEAT not in store

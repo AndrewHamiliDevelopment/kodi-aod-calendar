@@ -356,3 +356,43 @@ def test_the_size_cap_applies_to_the_aod_section_not_the_envelope(window):
     assert ipc.read_preview() is not None
     with pytest.raises(ValueError):
         ipc.publish_preview({"x": "y" * ipc.MAX_PREVIEW_BYTES})
+
+
+# --- the AOD window's heartbeat (upgrade lifecycle) ---------------------------------------------------------------
+
+def test_publish_aod_open_stamps_the_heartbeat_and_closing_clears_both(window):
+    ipc.publish_aod_open(True, now=lambda: 1000.0)
+    assert window["alarmclock.aod_open"] == "true" and float(window["alarmclock.aod_beat"]) == 1000.0
+    ipc.publish_aod_open(False)
+    assert window == {}
+
+
+def test_a_window_is_alive_while_its_heartbeat_is_fresh(window):
+    ipc.publish_aod_open(True, now=lambda: 1000.0)
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0) is True
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0 + ipc.AOD_BEAT_FRESH_SECONDS) is True
+    assert ipc.is_aod_window_alive(now=lambda: 1000.1 + ipc.AOD_BEAT_FRESH_SECONDS) is False
+    ipc.publish_aod_beat(now=lambda: 1010.0)                    # the tick thread beats again
+    assert ipc.is_aod_window_alive(now=lambda: 1012.0) is True
+
+
+def test_a_flag_without_a_heartbeat_is_not_a_live_window(window):
+    window["alarmclock.aod_open"] = "true"                      # what a window of an older version, or a killed script, leaves
+    assert ipc.is_aod_open() is True and ipc.is_aod_window_alive() is False
+
+
+@pytest.mark.parametrize("beat", ["", "soon", "nan", "inf", "-inf", "1e999"])
+def test_a_garbage_heartbeat_is_not_alive_and_never_raises(window, beat):
+    window["alarmclock.aod_open"] = "true"
+    window["alarmclock.aod_beat"] = beat
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0) is False
+
+
+def test_a_heartbeat_from_the_future_is_not_alive(window):
+    ipc.publish_aod_open(True, now=lambda: 5000.0)              # the clock stepped back since
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0) is False
+
+
+def test_a_heartbeat_without_the_flag_is_not_alive(window):
+    ipc.publish_aod_beat(now=lambda: 1000.0)
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0) is False

@@ -99,7 +99,7 @@ def test_an_addon_that_cannot_be_made_keeps_the_last_values_and_never_raises(mon
 
     def factory():
         if not ok["on"]:
-            raise RuntimeError("addon gone")
+            raise OSError("addon store unreadable")      # an unexpected failure: logged with its traceback
         return Addon(values)
 
     r = MusicSettingsReader(addon_factory=factory, clock=clock)
@@ -116,6 +116,39 @@ def test_an_addon_that_cannot_be_made_keeps_the_last_values_and_never_raises(mon
     clock.t += 3
     r.read()
     assert len(errors) == 2
+
+
+def test_an_unknown_addon_id_is_one_warning_line_without_a_traceback(monkeypatch):
+    """Kodi raises RuntimeError("Unknown addon id") while the add-on is disabled or replaced (an upgrade)."""
+    errors, warnings = [], []
+    monkeypatch.setattr(music_settings.log, "error", lambda *a: errors.append(a))
+    monkeypatch.setattr(music_settings.log, "warning", lambda msg, *a: warnings.append(msg % a if a else msg))
+    clock = Clock()
+
+    def factory():
+        raise RuntimeError("Unknown addon id 'service.alarmclock'")
+
+    r = MusicSettingsReader(addon_factory=factory, clock=clock)
+    for _ in range(4):
+        assert r.read() == MusicSettings()
+        clock.t += 3
+    assert errors == []                                   # no traceback line
+    assert len(warnings) == 1                             # once until it recovers
+    assert "Unknown addon id" in warnings[0] and "Traceback" not in warnings[0]
+
+
+def test_the_default_factory_failing_with_unknown_addon_id_does_not_raise_or_trace(monkeypatch):
+    import xbmcaddon
+    errors = []
+    monkeypatch.setattr(music_settings.log, "error", lambda *a: errors.append(a))
+    monkeypatch.setattr(music_settings.log, "warning", lambda *a: None)
+
+    def boom(*a):
+        raise RuntimeError("Unknown addon id 'service.alarmclock'")
+
+    monkeypatch.setattr(xbmcaddon, "Addon", boom)
+    assert MusicSettingsReader(clock=Clock()).read() == MusicSettings()
+    assert errors == []
 
 
 def test_first_read_failure_gives_the_defaults():
