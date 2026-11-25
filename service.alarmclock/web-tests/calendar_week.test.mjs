@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  weekControls, weekDates, rangeText, weekLabel, weekRange, sampleWeekEvents, WEEK, MAX_SIDE_BY_SIDE,
+  weekControls, weekDates, rangeText, weekLabel, weekRange, sampleWeekEvents, timeGrid, WEEK, MAX_SIDE_BY_SIDE,
 } from '../resources/web/js/calendar_week.js';
+import { GRID } from '../resources/web/js/calendar_draw.js';
 
 // Wednesday 25 November 2026, 06:30:05. Its week is 23 - 29 November (ISO week 48) when it starts on Monday.
 const NOW = { year: 2026, month: 11, day: 25, hour: 6, minute: 30, second: 5, ms: 0 };
@@ -113,12 +114,12 @@ test('weekRange: fitted to the events, rounded outwards to 30 minutes, at least 
   }
 });
 
-test('the grid labels each hour of the fitted range, with hour lines and fainter half-hour lines', () => {
+test('the grid labels each hour of the fitted range, with hour lines and dimmer but clear half-hour lines', () => {
   const list = weekControls(CFG, NOW, [], null, null);                                              // events around 06:30: 05:00 - 13:00
   assert.deepEqual(texts(list).filter((t) => /^\d\d:00$/.test(t)), ['05:00', '06:00', '07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00']);
   const lines = (opacity) => list.filter((c) => c.kind === 'rect' && c.color === '#FFFFFF' && c.h === 2 && c.w === 1640 && c.opacity === opacity);
-  const hour = lines(0.19);
-  const half = lines(0.08);
+  const hour = lines(GRID.hourLine);
+  const half = lines(GRID.halfLine);
   assert.equal(hour.length, 9);
   assert.equal(half.length, 8);                                                                     // :30 between the nine hours
   assert.ok(half[0].opacity < hour[0].opacity);
@@ -126,6 +127,53 @@ test('the grid labels each hour of the fitted range, with hour lines and fainter
   half.forEach((line, i) => assert.ok(Math.abs(line.y - hour[i].y - step) < 1e-6));
   assert.equal(hour[0].y, WEEK.gridTop);
   assert.ok(Math.abs(hour[8].y - WEEK.gridBottom) < 1e-6);
+});
+
+const LINE = (c) => c.kind === 'rect' && c.color === '#FFFFFF' && c.h === 2 && c.w === 1640;
+const rangeGrid = (range, cfg = CFG) => {
+  const hourH = (WEEK.gridBottom - WEEK.gridTop) / (range.end - range.start);
+  return timeGrid(cfg, range, (t) => WEEK.gridTop + (t - range.start) * hourH);
+};
+
+test('an 8 to 10 hour range labels every half hour too, dimmer than the hour labels, on the half-hour lines', () => {
+  const list = weekControls(CFG, NOW, [], null, null);                                              // 05:00 - 13:00
+  const halves = labels(list).filter((c) => /^\d\d:30$/.test(c.text));
+  assert.deepEqual(halves.map((c) => c.text), ['05:30', '06:30', '07:30', '08:30', '09:30', '10:30', '11:30', '12:30']);
+  const hour = labels(list).find((c) => c.text === '06:00');
+  assert.ok(halves[0].opacity === GRID.halfLabel && hour.opacity === GRID.hourLabel && halves[0].opacity < hour.opacity);
+  const half = list.filter(LINE).filter((c) => c.opacity === GRID.halfLine);
+  halves.forEach((c, i) => assert.ok(Math.abs(c.y + c.h / 2 - half[i].y) < 1e-6, 'the label is centred on its line'));
+  const all = labels(list).filter((c) => /^\d\d:\d0$/.test(c.text)).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < all.length; i++) assert.ok(all[i].y + all[i].h / 2 - all[i - 1].y - all[i - 1].h / 2 >= 28, 'label centres are at least 28 px apart');
+  const ten = rangeGrid({ start: 8, end: 18 });
+  assert.equal(ten.filter((c) => c.kind === 'label' && /:30$/.test(c.text)).length, 10);
+});
+
+test('the half-hour labels follow the 12-hour format', () => {
+  const list = rangeGrid({ start: 8, end: 16 }, { ...CFG, time_format: '12h' });
+  const texts12 = texts(list);
+  assert.ok(texts12.includes('11 AM') && texts12.includes('11:30 AM') && texts12.includes('12:30 PM') && texts12.includes('1:30 PM'));
+});
+
+test('a 24 hour range drops the :30 labels but keeps the :30 lines', () => {
+  const list = rangeGrid({ start: 0, end: 24 });                                                   // 33 px per hour: 16 px between :30 labels
+  assert.equal(list.filter((c) => c.kind === 'label' && /:30$/.test(c.text)).length, 0);
+  assert.equal(list.filter(LINE).filter((c) => c.opacity === GRID.halfLine).length, 24);
+  assert.equal(list.filter(LINE).filter((c) => c.opacity === GRID.hourLine).length, 25);
+  assert.ok(list.some((c) => c.kind === 'label' && c.text === '02:00'));                           // hour labels thin out as before
+});
+
+test('the :30 labels are dropped below 28 px apart and kept from there on', () => {
+  const at = (hours) => rangeGrid({ start: 0, end: hours }).filter((c) => c.kind === 'label' && /:30$/.test(c.text)).length;
+  assert.equal(at(14), 14);                                                                         // 57 px per hour: 28.5 between :30 labels
+  assert.equal(at(15), 0);                                                                          // 53 px per hour: 26.6
+});
+
+test('line brightness: hour line brighter than the half-hour line, which is brighter than nothing', () => {
+  assert.ok(GRID.hourLine > GRID.halfLine && GRID.halfLine > 0);
+  assert.ok(GRID.hourLabel > GRID.halfLabel && GRID.halfLabel > 0);
+  const list = weekControls(CFG, NOW, [], null, null).filter(LINE);
+  assert.deepEqual([...new Set(list.map((c) => c.opacity))].sort((a, b) => b - a), [GRID.hourLine, GRID.halfLine]);
 });
 
 test('without feeds the range is 08:00 - 18:00 with no events, but the lines and now line stay', () => {

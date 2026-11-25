@@ -5,6 +5,7 @@ import {
   SAMPLE_TIMED, MAX_PILLS,
 } from '../resources/web/js/calendar_preview.js';
 import { pillTextColor } from '../resources/web/js/calendar_model.js';
+import { GRID } from '../resources/web/js/calendar_draw.js';
 
 const NOW = { year: 2026, month: 11, day: 16, hour: 6, minute: 30, second: 5, ms: 0 };
 const FEEDS = [{ color: '#4FC3F7', enabled: true }, { color: '#81C784', enabled: true }, { color: '#F06292', enabled: false }];
@@ -127,15 +128,36 @@ test('day follows show_seconds and the 12-hour format, and has no samples withou
   assert.equal(rects(bare, '#FF5252').length, 2);
 });
 
-test('day draws a fainter line at :30 in the middle of every hour', () => {
+test('day draws a clear but dimmer line at :30 in the middle of every hour', () => {
   const list = dayControls(CFG, NOW, null, null);
   const lines = (opacity) => list.filter((c) => c.kind === 'rect' && c.color === '#FFFFFF' && c.opacity === opacity);
-  const full = lines(0.19);
-  const half = lines(0.08);
+  const full = lines(GRID.hourLine);
+  const half = lines(GRID.halfLine);
   assert.equal(full.length, 12);
   assert.equal(half.length, 12);
-  assert.ok(half[0].opacity < full[0].opacity);
+  assert.ok(GRID.halfLine < GRID.hourLine && GRID.halfLine > 0);
   full.forEach((line, i) => assert.ok(Math.abs(half[i].y - line.y - 32.5) < 1e-6, 'each fainter line is half an hour (32.5 px) below an hour line'));
+});
+
+test('day labels every half hour, dimmer than the hour labels, centred on the :30 lines', () => {
+  const list = dayControls(CFG, NOW, null, null);                                                   // 06:30:05 now: the top is 05:30:05
+  const halves = labels(list).filter((c) => /^\d\d:30$/.test(c.text));
+  assert.deepEqual(halves.map((c) => c.text), ['06:30', '07:30', '08:30', '09:30', '10:30', '11:30', '12:30', '13:30', '14:30', '15:30', '16:30', '17:30']);
+  const hour = labels(list).find((c) => c.text === '07:00');
+  assert.equal(hour.opacity, GRID.hourLabel);
+  assert.ok(halves.every((c) => c.opacity === GRID.halfLabel && c.opacity < hour.opacity));
+  const lines = list.filter((c) => c.kind === 'rect' && c.color === '#FFFFFF' && c.opacity === GRID.halfLine);
+  halves.forEach((c) => assert.ok(lines.some((line) => Math.abs(line.y - (c.y + c.h / 2)) < 1e-6)));
+  const all = labels(list).filter((c) => /^\d\d:\d0$/.test(c.text)).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < all.length; i++) assert.ok(all[i].y + all[i].h / 2 - all[i - 1].y - all[i - 1].h / 2 >= 28, 'label centres are at least 28 px apart');
+});
+
+test('day half-hour labels follow the 12-hour format and the label before the first full hour', () => {
+  const list = dayControls({ ...CFG, time_format: '12h' }, { ...NOW, minute: 15 }, null, null);       // top 05:15:05, first hour 06:00 at 0.75
+  const t = texts(list);
+  assert.ok(t.includes('5:30 AM') && t.includes('6:30 AM') && t.includes('11:30 AM') && t.includes('12:30 PM'));
+  const late = dayControls({ ...CFG, time_format: '12h' }, { ...NOW, hour: 23, minute: 45 }, null, null);
+  assert.ok(texts(late).includes('11:30 PM') && texts(late).includes('12:30 AM'));
 });
 
 test('halfHourOffsets: between the hour lines, plus one before the first when there is room, never past the end', () => {

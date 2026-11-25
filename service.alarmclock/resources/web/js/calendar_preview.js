@@ -6,7 +6,8 @@ import {
   monthGrid, weekdayOrder, weekNumbers, alarmDays, formatLongDate, formatMonthTitle, nextAlarmText, WEEKDAY_SHORT,
 } from './preview.js';
 import {
-  SAMPLE_CAPTION, FIRST_DAYS, alpha, WHITE, NOW_LINE, ALARM, label, rect, pill, sampleFeeds, hasSamples, clockText, layoutColumns, hourLabel,
+  SAMPLE_CAPTION, FIRST_DAYS, alpha, WHITE, NOW_LINE, ALARM, label, rect, pill, sampleFeeds, hasSamples, clockText, layoutColumns, hourLabel, halfHourLabel,
+  halfLabelsFit, gridLine, gridLabel,
 } from './calendar_draw.js';
 import { weekControls } from './calendar_week.js';
 
@@ -118,11 +119,20 @@ export function dayControls(cfg, now, nextAlarm, snoozeUntilIso, dim = 0) {
 
   const y = (offset) => DAY.timeTop + offset * DAY.hourH;
   const hours = timelineHours(now);
+  const lineW = DAY.right - DAY.gridLeft;
   for (const { hour, offset } of hours) {
-    list.push(label(DAY.left, y(offset) - 20, DAY.labelW, 40, hourLabel(hour, cfg.time_format), 26, 'right', alpha('99')));
-    list.push(rect(DAY.gridLeft, y(offset), DAY.right - DAY.gridLeft, 2, WHITE, alpha('30')));
+    list.push(gridLabel(DAY.left, y(offset), DAY.labelW, hourLabel(hour, cfg.time_format), 26, false));
+    list.push(gridLine(DAY.gridLeft, y(offset), lineW, false));
   }
-  for (const offset of halfHourOffsets(hours)) list.push(rect(DAY.gridLeft, y(offset), DAY.right - DAY.gridLeft, 2, WHITE, alpha('14')));
+  const startH = now.hour + now.minute / 60 + (now.second || 0) / 3600 - DAY.lead;
+  const halfLabels = halfLabelsFit(DAY.hourH);
+  for (const offset of halfHourOffsets(hours)) {
+    list.push(gridLine(DAY.gridLeft, y(offset), lineW, true));
+    if (halfLabels) {
+      const hour = ((Math.floor(Math.round((startH + offset) * 2) / 2) % 24) + 24) % 24;
+      list.push(gridLabel(DAY.left, y(offset), DAY.labelW, halfHourLabel(hour, cfg.time_format), 26, true));
+    }
+  }
   if (feeds.length) {
     const layout = layoutColumns(SAMPLE_TIMED);
     const gridW = DAY.right - DAY.gridLeft - 10;
