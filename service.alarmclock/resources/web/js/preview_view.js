@@ -1,7 +1,8 @@
 // The live preview box: a 16:9 stage drawn from the 1920x1080 skin space, scaled to the box width.
 //  - digital and custom: the controls planned by the server (POST /api/aod/controls), re-fetched every second, so
 //    layout and digit metrics live only in Python;
-//  - analog and calendar: drawn here from handAngles / monthGrid (preview.js), the way the device draws them.
+//  - analog and calendar: drawn here from handAngles (preview.js) and the Month / Day layouts (calendar_preview.js), the way the
+//    device draws them; the calendar's events are samples in the feeds' colours (a caption under the box says so).
 // Background and dim are drawn like on the device: the background fills the box under everything, the black dim overlay
 // goes on top. The sample music band sits above the stage, except in Custom mode when a picture covers its corner: the TV
 // draws the band in XML under the layer controls, so there it goes between the background and the stage (bandPlacement).
@@ -9,8 +10,9 @@ import { h, applyStyle } from './dom.js';
 import { createMusicSample } from './music_sample.js';
 import { SAMPLE_CAPTION, bandPlacement } from './music_preview.js';
 import {
-  scaleFor, controlToCss, cssUrl, mediaUrl, normColor, localNaiveIso, nowParts, analogControls, calendarControls,
+  scaleFor, controlToCss, cssUrl, mediaUrl, normColor, localNaiveIso, nowParts, analogControls,
 } from './preview.js';
+import { calendarViewControls, hasSamples, SAMPLE_CAPTION as EVENTS_CAPTION } from './calendar_preview.js';
 
 export const TICK_MS = 1000;
 export const SMOOTH_TICK_MS = 100;
@@ -26,7 +28,8 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   const box = h('div', { class: 'preview-box', role: 'img', 'aria-label': 'Preview of the display' }, bg, stage, band.el, dim);
   const caption = h('p', { class: 'hint music-caption', hidden: true }, SAMPLE_CAPTION);   // under the box, never over it
   const coveredCaption = h('p', { class: 'hint music-caption', hidden: true });
-  const el = h('div', { class: 'preview-wrap' }, box, caption, coveredCaption);
+  const eventsCaption = h('p', { class: 'hint music-caption', hidden: true }, EVENTS_CAPTION);   // the calendar's sample events
+  const el = h('div', { class: 'preview-wrap' }, box, caption, coveredCaption, eventsCaption);
 
   let draft = null;
   let controls = [];
@@ -122,7 +125,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       controls = analogControls(section('analog'), now);
       render();
     } else if (current === 'calendar') {
-      controls = calendarControls(section('calendar'), now, getAlarms(), getNextAlarm(), getSnoozeUntil());
+      controls = calendarViewControls(section('calendar'), now, getAlarms(), getNextAlarm(), getSnoozeUntil());
       render();
     } else if (!document.hidden) {
       refetch();
@@ -164,6 +167,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       version += 1;
       onProblem(null);
       paintBackground();
+      eventsCaption.hidden = !(mode() === 'calendar' && hasSamples(section('calendar')));
       if (mode() === 'digital' || mode() === 'custom') {
         // keep the last frame while the next one loads; analog and calendar replace it synchronously
         if (inFlight) again = true;

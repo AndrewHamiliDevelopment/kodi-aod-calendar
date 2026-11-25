@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   STAGE, scaleFor, controlToCss, cssUrl, mediaUrl, fontPx, handAngles, monthGrid, weekNumbers, firesOn, alarmDays,
-  weekdayOrder, localNaiveIso, parseNaiveIso, formatClock, formatLongDate, nextAlarmText, analogControls, calendarControls,
+  weekdayOrder, localNaiveIso, parseNaiveIso, formatClock, formatLongDate, nextAlarmText, analogControls,
 } from '../resources/web/js/preview.js';
 
 const round2 = (list) => list.map((v) => Math.round(v * 100) / 100);
@@ -201,38 +201,13 @@ test('analogControls falls back to the classic face for an unknown face', () => 
   assert.equal(list[1].color, '#FFFFFF');
 });
 
-test('calendarControls mirrors the device layout', () => {
-  const cfg = { first_day: 'mon', week_numbers: true, mark_alarm_days: true, time_format: '24h' };
-  const alarms = [{ enabled: true, days: [], one_shot_date: '2026-11-20' }];
-  const now = { year: 2026, month: 11, day: 16, hour: 6, minute: 5, second: 9, ms: 0 };
-  const list = calendarControls(cfg, now, alarms, { id: 'x', fire_at: '2026-11-20T07:00:00' }, null);
-  const labels = list.filter((c) => c.kind === 'label');
-  const text = (t) => labels.filter((c) => c.text === t);
-  assert.equal(text('November 2026').length, 1);
-  assert.equal(text('16').length, 1);
-  assert.equal(text('06:05').length, 1);
-  assert.equal(text('Monday, 16 November').length, 1);
-  assert.equal(text('Alarm Fri 07:00').length, 1);
-  assert.equal(text('Mon').length, 1);
-  assert.deepEqual(['44', '45', '46', '47', '48', '49'].map((t) => text(t).length), [1, 1, 1, 1, 1, 1]);
-  const sixteen = text('16')[0];
-  // Monday 16 Nov 2026 is index 6 + 15 = 21 -> row 3, column 0
-  assert.deepEqual([sixteen.x, sixteen.y, sixteen.w, sixteen.h], [170, 600, 140, 80]);
-  const rects = list.filter((c) => c.kind === 'rect');
-  assert.equal(rects.length, 2);                         // today highlight + one alarm marker (20 Nov)
-  const today = rects.find((c) => c.w === 120);
-  assert.deepEqual([today.x, today.y, today.h], [180, 600, 80]);
-  const marker = rects.find((c) => c.w === 12);
-  assert.deepEqual([marker.x, marker.y, marker.color], [170 + 140 * 4 + 64, 270 + 110 * 3 + 82, '#FFB000']);
-});
-
-test('calendarControls leaves out week numbers unless Monday-first, markers unless asked, and shows the snooze', () => {
-  const now = { year: 2026, month: 11, day: 16, hour: 18, minute: 5, second: 9, ms: 0 };
-  const cfg = { first_day: 'sun', week_numbers: true, mark_alarm_days: false, time_format: '12h' };
-  const list = calendarControls(cfg, now, [{ days: [1, 2, 3, 4, 5, 6, 7] }], null, '2026-11-16T18:14:00');
-  assert.equal(list.filter((c) => c.kind === 'rect').length, 1);   // only the today highlight
-  assert.equal(list.filter((c) => c.kind === 'label' && c.text === '46').length, 0);
-  assert.ok(list.some((c) => c.text === '6:05 PM'));
-  assert.ok(list.some((c) => c.text === 'Snoozed until 18:14'));
-  assert.deepEqual(list.filter((c) => c.y === 200).map((c) => c.text), ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+test('controlToCss takes a label size in stage pixels and a rect radius, and ignores junk for both', () => {
+  const label = controlToCss({ kind: 'label', x: 0, y: 0, w: 100, h: 40, text: 'x', font: 'font37', size: 20, color: '#000000', align: 'left' }, 0.5);
+  assert.equal(label.fontSize, '10px');
+  assert.equal(label.color, '#000000');
+  assert.equal(controlToCss({ kind: 'label', x: 0, y: 0, w: 1, h: 1, font: 'font45', size: -3 }, 1).fontSize, '45px');
+  assert.equal(controlToCss({ kind: 'label', x: 0, y: 0, w: 1, h: 1, font: 'font45', size: 'big' }, 1).fontSize, '45px');
+  assert.equal(controlToCss({ kind: 'rect', x: 0, y: 0, w: 10, h: 10, color: '#112233', radius: 8 }, 0.5).borderRadius, '4px');
+  assert.equal(controlToCss({ kind: 'rect', x: 0, y: 0, w: 10, h: 10, color: '#112233' }, 0.5).borderRadius, undefined);
+  assert.equal(controlToCss({ kind: 'rect', x: 0, y: 0, w: 10, h: 10, color: '#112233', radius: NaN }, 0.5).borderRadius, undefined);
 });
