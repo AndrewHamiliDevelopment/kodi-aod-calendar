@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Generate the calendar control group (id 9200) of the AOD skin and write it into aod.xml.
 
-The group has ~140 near-identical controls (42 day labels, 42 alarm markers, headers, week numbers, the
-right pane), so it is rendered from the geometry in resources/lib/aod/modes_calendar.py. The region of
-aod.xml between the marker comments below is replaced; tests assert the committed XML contains
-render_group() verbatim, so the file cannot drift from this generator.
+The group is ~600 near-identical controls: the month view (42 day boxes with a number, a "+N" label, an alarm marker
+and MONTH_CAP pills each) and the day view (hour lines and labels, all-day pills, the timed-pill pool, "+N" labels),
+all as fixed pools that Python only repositions, tints and fills. It is rendered from the ids and geometry in
+resources/lib/aod/calendar_geometry.py (and calendar_layout.month_pill_rect), so the pill cap, the day view's pool and
+the font are one-line changes there. The region of aod.xml between the marker comments below is replaced; tests
+assert the committed XML contains render_group() verbatim, so the file cannot drift from this generator.
+
+Every pill image declares the rounded texture with `border`, so Kodi keeps the corners unscaled and stretches only the
+middle (tools/generate_pill.py makes the texture), and starts fully transparent (`colordiffuse` 00FFFFFF): nothing is
+drawn until Python tints it with its calendar's color.
 
 Usage (needs the dev environment, the add-on package imports the Kodi stubs):
     python tools/generate_calendar_xml.py [path/to/aod.xml]
@@ -19,66 +25,136 @@ from typing import List
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from resources.lib.aod import modes_calendar as m  # noqa: E402
+from resources.lib.aod import calendar_geometry as g  # noqa: E402
+from resources.lib.aod import calendar_grid as grid  # noqa: E402
+from resources.lib.aod import calendar_layout as lay  # noqa: E402
+from resources.lib.aod.calendar_geometry import Rect  # noqa: E402
 
 DEFAULT_XML = ROOT / "resources" / "skins" / "Default" / "1080i" / "aod.xml"
 BEGIN = "<!-- calendar:begin -->"
 END = "<!-- calendar:end -->"
 INDENT = "      "                      # the group is a child of the root group 9000
 
-WHITE = "FFFFFFFF"
-GREY = "88FFFFFF"
-SOFT = "CCFFFFFF"
-
-PANE_LEFT, PANE_WIDTH = 1260, 564     # right pane, right edge 1824
-WEEK_LEFT, WEEK_WIDTH = 96, 70
-MONTH_LEFT, MONTH_TOP, MONTH_WIDTH, MONTH_HEIGHT = 170, 110, 980, 80
+MODE_CONDITION = "String.IsEqual(Window.Property(mode),calendar)"
+MONTH_CONDITION = "String.IsEqual(Window.Property(calendar_view),month)"
+DAY_CONDITION = "!String.IsEqual(Window.Property(calendar_view),month)"       # the default view when unset
 
 
-def _control(kind: str, cid: int, rect, fields: List[str], depth: int = 1) -> List[str]:
-    left, top, width, height = rect
-    pad = INDENT + "  " * depth
+def _pad(depth: int) -> str:
+    return INDENT + "  " * depth
+
+
+def _control(kind: str, cid: int, rect: Rect, fields: List[str], depth: int) -> List[str]:
+    pad = _pad(depth)
     lines = [pad + '<control type="%s" id="%d">' % (kind, cid)]
-    for tag, value in (("left", left), ("top", top), ("width", width), ("height", height)):
+    for tag, value in zip(("left", "top", "width", "height"), rect):
         lines.append(pad + "  <%s>%d</%s>" % (tag, value, tag))
     lines += [pad + "  " + f for f in fields]
     lines.append(pad + "</control>")
     return lines
 
 
-def _label(cid: int, rect, font: str, color: str, align: str) -> List[str]:
+def _label(cid: int, rect: Rect, font: str, color: str, align: str, depth: int) -> List[str]:
     return _control("label", cid, rect, [
         "<align>%s</align>" % align, "<aligny>center</aligny>", "<font>%s</font>" % font,
-        "<textcolor>%s</textcolor>" % color, "<label></label>"])
+        "<textcolor>%s</textcolor>" % color, "<label></label>"], depth)
 
 
-def _image(cid: int, rect) -> List[str]:
-    return _control("image", cid, rect, ["<aspectratio>stretch</aspectratio>"])
+def _image(cid: int, rect: Rect, depth: int, rounded: bool = False) -> List[str]:
+    """An image control. `rounded`: the pill texture with its unscaled corners, transparent until tinted."""
+    fields = ["<aspectratio>stretch</aspectratio>"]
+    if rounded:
+        fields += ['<texture border="%d">%s</texture>' % (g.PILL_RADIUS, g.PILL_FILE),
+                   "<colordiffuse>%s</colordiffuse>" % g.INVISIBLE]
+    return _control("image", cid, rect, fields, depth)
+
+
+def _group(cid: int, condition: str, body: List[str], depth: int) -> List[str]:
+    pad = _pad(depth)
+    return ([pad + '<control type="group" id="%d">' % cid, pad + "  <visible>%s</visible>" % condition]
+            + body + [pad + "</control>"])
+
+
+def _pill_pool(img_first: int, lbl_first: int, rects: List[Rect], depth: int) -> List[str]:
+    """Pill images (all of them first) and then their labels, so every label is drawn above every image."""
+    lines = []              # type: List[str]
+    for i, rect in enumerate(rects):
+        lines += _image(img_first + i, rect, depth, rounded=True)
+    for i, rect in enumerate(rects):
+        lines += _label(lbl_first + i, lay.text_rect(rect), g.FONT_SMALL, "FF000000", "left", depth)
+    return lines
+
+
+def _key_pool(img_first: int, lbl_first: int, depth: int) -> List[str]:
+    return _pill_pool(img_first, lbl_first, [Rect(g.KEY_LEFT, g.KEY_TOP, 120, g.KEY_HEIGHT)] * g.KEY_MAX, depth)
+
+
+# --- month view ------------------------------------------------------------------------------------------------------------
+
+def month_body(depth: int) -> List[str]:
+    lines = []              # type: List[str]
+    for i in range(g.CELLS):
+        lines += _image(g.M_BOX_FIRST + i, grid.cell_rect(i), depth, rounded=True)
+    lines += _image(g.M_TODAY, grid.cell_rect(0), depth, rounded=True)
+    for i in range(g.CELLS):
+        row, column = divmod(i, g.COLUMNS)
+        left, top = grid.cell_left(column), grid.cell_top(row)
+        lines += _label(g.M_NUM_FIRST + i, Rect(left + 10, top, 64, g.NUM_HEIGHT), g.FONT_SMALL, g.WHITE, "left", depth)
+        lines += _label(g.M_PLUS_FIRST + i,
+                        Rect(left + g.CELL_WIDTH - g.PILL_INSET_X - g.PLUS_WIDTH - 6, top, g.PLUS_WIDTH, g.NUM_HEIGHT),
+                        g.FONT_SMALL, g.SOFT, "right", depth)
+        lines += _image(g.M_MARK_FIRST + i, Rect(left + g.MARKER_DX, top + g.MARKER_DY, g.MARKER_SIZE, g.MARKER_SIZE),
+                        depth)
+    for row in range(g.ROWS):
+        lines += _label(g.M_WEEK_FIRST + row, Rect(g.WEEK_LEFT, grid.cell_top(row), g.WEEK_WIDTH, g.NUM_HEIGHT),
+                        g.FONT_SMALL, g.GREY, "right", depth)
+    for column in range(g.COLUMNS):
+        lines += _label(g.M_WEEKDAY_FIRST + column,
+                        Rect(grid.cell_left(column), g.WEEKDAY_TOP, g.CELL_WIDTH, g.WEEKDAY_HEIGHT),
+                        g.FONT_SMALL, g.SOFT, "center", depth)
+    lines += _label(g.M_TITLE, g.M_TITLE_RECT, g.FONT_TITLE, g.WHITE, "left", depth)
+    lines += _label(g.M_TIME, g.M_TIME_RECT, g.FONT_TIME, g.WHITE, "right", depth)
+    lines += _label(g.M_DATE, g.M_DATE_RECT, g.FONT_INFO, g.WHITE, "right", depth)
+    lines += _label(g.M_NEXT, g.M_NEXT_RECT, g.FONT_INFO, g.SOFT, "right", depth)
+    cells = [lay.month_pill_rect(i, slot) for i in range(g.CELLS) for slot in range(g.MONTH_CAP)]
+    lines += _pill_pool(g.M_PILL_IMG_FIRST, g.M_PILL_LBL_FIRST, cells, depth)
+    lines += _key_pool(g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST, depth)
+    return lines
+
+
+# --- day view ----------------------------------------------------------------------------------------------------------------
+
+def day_body(depth: int) -> List[str]:
+    lines = []              # type: List[str]
+    lines += _label(g.D_TIME, g.D_TIME_RECT, g.FONT_TIME, g.WHITE, "left", depth)
+    lines += _label(g.D_DATE, g.D_DATE_RECT, g.FONT_INFO, g.WHITE, "left", depth)
+    lines += _label(g.D_NEXT, g.D_NEXT_RECT, g.FONT_INFO, g.SOFT, "right", depth)
+    for i in range(g.HOUR_LABELS):
+        lines += _image(g.D_LINE_FIRST + i, Rect(g.LINE_LEFT, g.TL_TOP, g.SAFE_RIGHT - g.LINE_LEFT, 1), depth)
+    for i in range(g.HOUR_LABELS):
+        lines += _label(g.D_HOUR_FIRST + i,
+                        Rect(g.HOUR_LABEL_LEFT, g.TL_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
+                        g.FONT_SMALL, g.SOFT, "right", depth)
+    allday = [Rect(g.ALLDAY_LEFT, g.ALLDAY_TOP, 120, g.ALLDAY_HEIGHT)] * g.ALLDAY_MAX
+    lines += _pill_pool(g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST, allday, depth)
+    lines += _label(g.D_ALLDAY_MORE, Rect(g.ALLDAY_LEFT, g.ALLDAY_TOP, g.ALLDAY_MORE_WIDTH, g.ALLDAY_HEIGHT),
+                    g.FONT_SMALL, g.SOFT, "left", depth)
+    timed = [Rect(g.PILLS_LEFT, g.TL_TOP, g.PILLS_WIDTH, g.MIN_PILL_MINUTES - 2)] * g.DAY_POOL
+    lines += _pill_pool(g.D_PILL_IMG_FIRST, g.D_PILL_LBL_FIRST, timed, depth)
+    lines += _image(g.D_NOW, Rect(g.LINE_LEFT, lay.line_y(g.WINDOW_BEFORE) - g.NOW_HEIGHT // 2,
+                                  g.SAFE_RIGHT - g.LINE_LEFT, g.NOW_HEIGHT), depth)
+    for i in range(g.MORE_LABELS):
+        lines += _label(g.D_MORE_FIRST + i, Rect(g.PILLS_RIGHT, g.TL_TOP, g.MORE_WIDTH, g.LINE_H), g.FONT_SMALL,
+                        g.SOFT, "right", depth)
+    lines += _key_pool(g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST, depth)
+    return lines
 
 
 def render_group() -> str:
-    lines = [INDENT + '<control type="group" id="%d">' % m.ID_GROUP,
-             INDENT + "  <visible>String.IsEqual(Window.Property(mode),calendar)</visible>"]
-    lines += _label(m.ID_MONTH, (MONTH_LEFT, MONTH_TOP, MONTH_WIDTH, MONTH_HEIGHT), "font60", WHITE, "left")
-    for column in range(m.COLUMNS):
-        lines += _label(m.ID_WEEKDAY_FIRST + column,
-                        (m.cell_left(column), m.HEADER_TOP, m.CELL_WIDTH, m.HEADER_HEIGHT),
-                        "font37", SOFT, "center")
-    for i in range(m.CELLS):
-        row, column = divmod(i, m.COLUMNS)
-        lines += _label(m.ID_DAY_FIRST + i, (m.cell_left(column), m.cell_top(row), m.CELL_WIDTH, m.CELL_HEIGHT),
-                        "font45", WHITE, "center")
-    for row in range(m.ROWS):
-        lines += _label(m.ID_WEEK_FIRST + row, (WEEK_LEFT, m.cell_top(row), WEEK_WIDTH, m.CELL_HEIGHT),
-                        "font37", GREY, "right")
-    lines += _image(m.ID_TODAY, (m.cell_left(0) + m.TODAY_INSET, m.cell_top(0), m.TODAY_WIDTH, m.CELL_HEIGHT))
-    for i in range(m.CELLS):
-        row, column = divmod(i, m.COLUMNS)
-        lines += _image(m.ID_MARKER_FIRST + i, (m.cell_left(column) + m.MARKER_DX, m.cell_top(row) + m.MARKER_DY,
-                                                m.MARKER_SIZE, m.MARKER_SIZE))
-    lines += _label(m.ID_TIME, (PANE_LEFT, 340, PANE_WIDTH, 110), "font_clock", WHITE, "center")
-    lines += _label(m.ID_DATE, (PANE_LEFT, 470, PANE_WIDTH, 70), "font45", WHITE, "center")
-    lines += _label(m.ID_NEXT, (PANE_LEFT, 560, PANE_WIDTH, 60), "font37", SOFT, "center")
+    lines = [INDENT + '<control type="group" id="%d">' % g.ID_GROUP,
+             INDENT + "  <visible>%s</visible>" % MODE_CONDITION]
+    lines += _group(g.ID_MONTH_GROUP, MONTH_CONDITION, month_body(2), 1)
+    lines += _group(g.ID_DAY_GROUP, DAY_CONDITION, day_body(2), 1)
     lines.append(INDENT + "</control>")
     return "\n".join(lines)
 

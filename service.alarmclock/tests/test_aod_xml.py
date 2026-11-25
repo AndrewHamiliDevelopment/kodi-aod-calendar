@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from resources.lib.aod import modes_calendar, window
+from resources.lib.aod import calendar_geometry, calendar_layout, modes_calendar, window
 
 ROOT = Path(__file__).resolve().parents[1]
 XML = ROOT / "resources" / "skins" / "Default" / "1080i" / "aod.xml"
@@ -173,8 +173,33 @@ def calendar_ids():
     return [c.get("id") for c in by_id(9200).iter("control") if c.get("id")]
 
 
+def expected_calendar_ids():
+    g = calendar_geometry
+    ids = {g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP}
+    ids |= {g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT, g.M_TODAY}
+    ids |= set(range(g.M_WEEKDAY_FIRST, g.M_WEEKDAY_FIRST + 7)) | set(range(g.M_WEEK_FIRST, g.M_WEEK_FIRST + 6))
+    for first in (g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST):
+        ids |= set(range(first, first + g.KEY_MAX))
+    for first in (g.M_BOX_FIRST, g.M_NUM_FIRST, g.M_PLUS_FIRST, g.M_MARK_FIRST):
+        ids |= set(range(first, first + g.CELLS))
+    for first in (g.M_PILL_IMG_FIRST, g.M_PILL_LBL_FIRST):
+        ids |= set(range(first, first + g.CELLS * g.MONTH_CAP))
+    ids |= {g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE}
+    for first in (g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST):
+        ids |= set(range(first, first + g.ALLDAY_MAX))
+    for first in (g.D_LINE_FIRST, g.D_HOUR_FIRST):
+        ids |= set(range(first, first + g.HOUR_LABELS))
+    ids |= set(range(g.D_MORE_FIRST, g.D_MORE_FIRST + g.MORE_LABELS))
+    for first in (g.D_PILL_IMG_FIRST, g.D_PILL_LBL_FIRST):
+        ids |= set(range(first, first + g.DAY_POOL))
+    for first in (g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST):
+        ids |= set(range(first, first + g.KEY_MAX))
+    return ids
+
+
 def test_calendar_group_sits_after_analog_and_before_the_dim_overlay_inside_the_root():
-    assert order(9100) < order(9106) < order(9200) < order(9201) < order(9332) < order(9004)
+    last = calendar_ids()[-1]
+    assert order(9100) < order(9106) < order(9200) < order(9201) < order(last) < order(9004)
     assert "9200" in [c.get("id") for c in by_id(9000).findall("control")]
 
 
@@ -184,70 +209,142 @@ def test_calendar_group_is_conditional_on_the_calendar_mode():
     assert group.find("visible").text == "String.IsEqual(Window.Property(mode),calendar)"
 
 
+def test_the_two_views_are_sibling_groups_chosen_by_the_calendar_view_property():
+    group = by_id(9200)
+    assert [c.get("id") for c in group.findall("control")] == ["9201", "9202"]
+    assert by_id(9201).find("visible").text == "String.IsEqual(Window.Property(calendar_view),month)"
+    assert by_id(9202).find("visible").text == "!String.IsEqual(Window.Property(calendar_view),month)"      # day is the default
+
+
 def test_calendar_group_holds_exactly_the_expected_ids():
-    expected = ({9200, 9201, 9270, 9330, 9331, 9332} | set(range(9202, 9209)) | set(range(9210, 9252))
-                | set(range(9260, 9266)) | set(range(9280, 9322)))
     ids = calendar_ids()
     assert len(ids) == len(set(ids))
-    assert {int(i) for i in ids} == expected
+    assert {int(i) for i in ids} == expected_calendar_ids()
 
 
-def test_calendar_id_constants_match_the_xml_and_window():
-    m = modes_calendar
-    assert (window.ID_CALENDAR, window.ID_CALENDAR_MONTH, window.ID_CALENDAR_WEEKDAY_FIRST,
-            window.ID_CALENDAR_DAY_FIRST, window.ID_CALENDAR_WEEK_FIRST, window.ID_CALENDAR_TODAY,
-            window.ID_CALENDAR_MARKER_FIRST, window.ID_CALENDAR_TIME, window.ID_CALENDAR_DATE,
-            window.ID_CALENDAR_NEXT) == (m.ID_GROUP, m.ID_MONTH, m.ID_WEEKDAY_FIRST, m.ID_DAY_FIRST,
-                                         m.ID_WEEK_FIRST, m.ID_TODAY, m.ID_MARKER_FIRST, m.ID_TIME, m.ID_DATE,
-                                         m.ID_NEXT)
-    for cid in (m.ID_GROUP, m.ID_MONTH, m.ID_WEEKDAY_FIRST, m.ID_WEEKDAY_FIRST + 6, m.ID_DAY_FIRST,
-                m.ID_DAY_FIRST + 41, m.ID_WEEK_FIRST, m.ID_WEEK_FIRST + 5, m.ID_TODAY, m.ID_MARKER_FIRST,
-                m.ID_MARKER_FIRST + 41, m.ID_TIME, m.ID_DATE, m.ID_NEXT):
-        by_id(cid)
+def test_the_calendar_pools_are_bounded():
+    assert len(calendar_ids()) < 700
+    g = calendar_geometry
+    assert len([c for c in by_id(9202).iter("control") if c.get("id")]) < 200                          # the day view
+    assert g.MONTH_CAP * g.CELLS * 2 <= 420
 
 
-def test_calendar_headers_and_fonts():
-    month = by_id(9201)
-    assert month.get("type") == "label" and rect(month) == (170, 110, 980, 80)
-    assert month.find("font").text == "font60" and month.find("align").text == "left"
+def test_calendar_ids_do_not_clash_with_the_other_groups():
+    everything = [c.get("id") for c in controls() if c.get("id")]
+    assert len(everything) == len(set(everything))
+    assert {"9001", "9003", "9004", "9100", "9400", "9401", "9402", "9403"} <= set(everything) - set(calendar_ids())
+
+
+def test_calendar_id_constants_match_the_window_and_the_mode():
+    assert window.ID_CALENDAR == modes_calendar.ID_GROUP == calendar_geometry.ID_GROUP == 9200
+
+
+def pill_pairs():
+    g = calendar_geometry
+    yield from ((g.M_PILL_IMG_FIRST + i, g.M_PILL_LBL_FIRST + i) for i in range(g.CELLS * g.MONTH_CAP))
+    yield from ((g.D_PILL_IMG_FIRST + i, g.D_PILL_LBL_FIRST + i) for i in range(g.DAY_POOL))
+    yield from ((g.D_ALLDAY_IMG_FIRST + i, g.D_ALLDAY_LBL_FIRST + i) for i in range(g.ALLDAY_MAX))
+    yield from ((first_i + i, first_l + i) for first_i, first_l in
+                ((g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST), (g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST))
+                for i in range(g.KEY_MAX))
+
+
+def test_every_pill_image_uses_the_rounded_texture_with_an_unscaled_border_and_starts_transparent():
+    g = calendar_geometry
+    for img_id, _ in pill_pairs():
+        c = by_id(img_id)
+        assert c.get("type") == "image" and c.find("aspectratio").text == "stretch"
+        texture = c.find("texture")
+        assert texture.text == g.PILL_FILE and texture.get("border") == str(g.PILL_RADIUS)
+        assert c.find("colordiffuse").text == g.INVISIBLE
+
+
+def test_every_pill_label_is_the_small_font_in_black_by_default_and_clipped_to_its_pill():
+    g = calendar_geometry
+    for img_id, lbl_id in pill_pairs():
+        label, img = by_id(lbl_id), by_id(img_id)
+        assert label.get("type") == "label" and label.find("font").text == g.FONT_SMALL
+        assert label.find("textcolor").text == "FF000000" and label.find("align").text == "left"
+        l, t, w, h = rect(img)
+        assert rect(label) == (l + g.PAD_X, t, w - 2 * g.PAD_X, h)
+
+
+def test_pill_labels_are_drawn_above_their_pill_images():
+    g = calendar_geometry
+    for img_first, lbl_first, count in ((g.M_PILL_IMG_FIRST, g.M_PILL_LBL_FIRST, g.CELLS * g.MONTH_CAP),
+                                        (g.D_PILL_IMG_FIRST, g.D_PILL_LBL_FIRST, g.DAY_POOL),
+                                        (g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST, g.ALLDAY_MAX)):
+        assert order(img_first + count - 1) < order(lbl_first)
+
+
+def test_the_now_line_and_the_counts_are_drawn_above_the_timed_pills():
+    g = calendar_geometry
+    assert order(g.D_PILL_LBL_FIRST + g.DAY_POOL - 1) < order(g.D_NOW) < order(g.D_MORE_FIRST)
+    assert order(g.D_LINE_FIRST + g.HOUR_LABELS - 1) < order(g.D_PILL_IMG_FIRST)
+
+
+def test_month_cells_match_the_geometry():
+    g = calendar_geometry
+    for i in range(g.CELLS):
+        row, col = divmod(i, g.COLUMNS)
+        left, top = 144 + 240 * col, 184 + 116 * row
+        assert rect(by_id(g.M_BOX_FIRST + i)) == (left + 2, top, 236, 112)
+        assert rect(by_id(g.M_NUM_FIRST + i))[:2] == (left + 10, top)
+        assert by_id(g.M_NUM_FIRST + i).find("font").text == g.FONT_SMALL
+        plus = by_id(g.M_PLUS_FIRST + i)
+        assert plus.find("align").text == "right" and rect(plus)[0] + rect(plus)[2] <= left + 240
+        assert rect(by_id(g.M_MARK_FIRST + i)) == (left + g.MARKER_DX, top + g.MARKER_DY, 10, 10)
+        for slot in range(g.MONTH_CAP):
+            pill = rect(by_id(g.M_PILL_IMG_FIRST + i * g.MONTH_CAP + slot))
+            assert pill == calendar_layout.month_pill_rect(i, slot)
+            assert pill[0] >= left + 2 and pill[0] + pill[2] <= left + 238
+            assert pill[1] + pill[3] <= top + 112
+    assert rect(by_id(g.M_TODAY))[2:] == (236, 112)
+
+
+def test_month_headers_and_week_numbers():
+    g = calendar_geometry
+    assert rect(by_id(g.M_TITLE)) == tuple(g.M_TITLE_RECT) and by_id(g.M_TITLE).find("align").text == "left"
+    assert by_id(g.M_TITLE).find("font").text == g.FONT_TITLE
+    for cid, font in ((g.M_TIME, g.FONT_TIME), (g.M_DATE, g.FONT_INFO), (g.M_NEXT, g.FONT_INFO)):
+        assert by_id(cid).find("font").text == font and by_id(cid).find("align").text == "right"
     for i in range(7):
-        c = by_id(9202 + i)
-        assert c.get("type") == "label" and rect(c) == (170 + 140 * i, 200, 140, 60)
-    for cid, font in ((9330, "font_clock"), (9331, "font45"), (9332, "font37")):
-        assert by_id(cid).find("font").text == font and by_id(cid).find("align").text == "center"
-    assert rect(by_id(9330)) == (1260, 340, 564, 110)
-    assert rect(by_id(9331)) == (1260, 470, 564, 70)
-    assert rect(by_id(9332)) == (1260, 560, 564, 60)
-
-
-def test_calendar_grid_geometry():
-    for i in range(42):
-        row, col = divmod(i, 7)
-        left, top = 170 + 140 * col, 270 + 110 * row
-        day = by_id(9210 + i)
-        assert day.get("type") == "label" and rect(day) == (left, top, 140, 80)
-        assert day.find("align").text == "center" and day.find("aligny").text == "center"
-        assert day.find("font").text == "font45" and day.find("textcolor").text == "FFFFFFFF"
-        marker = by_id(9280 + i)
-        assert marker.get("type") == "image" and rect(marker) == (left + 64, top + 82, 12, 12)
-        assert modes_calendar.today_position(i) == (left + 10, top)
+        assert rect(by_id(g.M_WEEKDAY_FIRST + i)) == (144 + 240 * i, g.WEEKDAY_TOP, 240, g.WEEKDAY_HEIGHT)
     for r in range(6):
-        week = by_id(9260 + r)
-        assert rect(week) == (96, 270 + 110 * r, 70, 80)
-        assert week.find("font").text == "font37" and week.find("align").text == "right"
+        week = by_id(g.M_WEEK_FIRST + r)
+        assert rect(week)[:2] == (g.WEEK_LEFT, 184 + 116 * r) and week.find("align").text == "right"
         assert week.find("textcolor").text == "88FFFFFF"
-    today = by_id(9270)
-    assert today.get("type") == "image" and rect(today)[2:] == (120, 80)
 
 
-def test_calendar_controls_stay_inside_the_strict_safe_area():
-    # Safe area x 96..1824, y 54..1026 in 1920x1080 coordinates, no burn-in tolerance.
+def test_day_header_hours_and_rows():
+    g = calendar_geometry
+    assert rect(by_id(g.D_TIME)) == tuple(g.D_TIME_RECT) and by_id(g.D_TIME).find("align").text == "left"
+    assert by_id(g.D_NEXT).find("align").text == "right"
+    for i in range(g.HOUR_LABELS):
+        line, label = by_id(g.D_LINE_FIRST + i), by_id(g.D_HOUR_FIRST + i)
+        assert rect(line)[2:] == (g.SAFE_RIGHT - g.LINE_LEFT, 1) and label.find("align").text == "right"
+        assert label.find("font").text == g.FONT_SMALL
+    assert rect(by_id(g.D_NOW))[2:] == (g.SAFE_RIGHT - g.LINE_LEFT, g.NOW_HEIGHT)
+    for i in range(g.MORE_LABELS):
+        assert rect(by_id(g.D_MORE_FIRST + i))[0] == g.PILLS_RIGHT
+
+
+def test_the_texture_is_shipped_in_the_skin_media_folder():
+    texture = ROOT / "resources" / "skins" / "Default" / "media" / calendar_geometry.PILL_FILE
+    assert texture.is_file()
+    with Image.open(texture) as raw:
+        assert raw.size == (calendar_geometry.PILL_SIZE, calendar_geometry.PILL_SIZE)
+
+
+def test_calendar_controls_stay_inside_the_strict_safe_area_and_above_the_music_band():
+    # Safe area x 96..1824, y 54..1026 in 1920x1080 coordinates, no burn-in tolerance; the band group 9400 starts at 930.
     for c in by_id(9200).iter("control"):
-        if c.get("id") == "9200":
+        if c.get("type") == "group":
             continue
         left, top, width, height = rect(c)
         assert left >= 96 and top >= 54, c.get("id")
         assert left + width <= 1824 and top + height <= 1026, c.get("id")
+        assert top + height <= 930, c.get("id")
 
 
 def test_generator_output_is_embedded_verbatim_and_between_the_markers():
