@@ -16,11 +16,12 @@ import tempfile
 import threading
 import uuid
 from datetime import date
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from resources.lib import log
 
-CURRENT_VERSION = 1
+CURRENT_VERSION = 2
 TEMPLATE_NAMES = ("clock", "clock_date", "image_clock", "ascii_clock", "split", "corner")
 MAX_LAYERS = 20
 SCREEN_W, SCREEN_H = 1920, 1080
@@ -33,9 +34,19 @@ MAX_RAMP_SECONDS = 3600
 MAX_GRACE_MINUTES = 1440
 MAX_PARAMS = 32            # keys in aod.custom.params
 MAX_PARAM_TEXT = 200       # characters in a string value of aod.custom.params
+# iCal feeds of the calendar display (aod.calendar.feeds)
+MAX_FEEDS = 8
+MIN_POLL_MINUTES = 15      # enforced here, server side: a feed is never polled more often than this
+MAX_POLL_MINUTES = 1440
+DEFAULT_POLL_MINUTES = 30
+MAX_FEED_NAME = 60
+MAX_FEED_URL = 2048
+RESERVED_COLOR = "#FFB000"  # the alarm marker amber of the calendar display: no feed may use it
+FEED_PALETTE = ("#4FC3F7", "#81C784", "#F06292", "#BA68C8", "#FF8A65", "#DCE775", "#4DB6AC", "#9FA8DA")
+FEED_SCHEMES = ("http", "https", "webcal")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "version": 1,
+    "version": CURRENT_VERSION,
     "playback": {"resume_after_alarm": True, "restore_volume": True, "override_mute": True,
                  "yield_aod_to_playback": True, "grace_minutes": 5},
     "alarms": [],
@@ -47,7 +58,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                     "date_format": "dddd, d MMMM", "style": "thin", "size": "xl", "color": "#FFFFFF"},
         "analog": {"face": "classic", "show_seconds": True, "smooth_seconds": False,
                    "hand_color": "#FFFFFF", "show_date": True},
-        "calendar": {"first_day": "mon", "week_numbers": False, "mark_alarm_days": True, "time_format": "24h"},
+        "calendar": {"first_day": "mon", "week_numbers": False, "mark_alarm_days": True, "time_format": "24h",
+                     "show_seconds": True, "view": "day", "feeds": []},
         "custom": {"template": "split", "params": {}, "layers": []},
     },
 }
@@ -272,6 +284,108 @@ def validate_layers(layers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return _layers(layers, "layers")
 
 
+# --- calendar feeds --------------------------------------------------------------------
+
+_FEED_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def next_palette_color(used: Iterable[str]) -> str:
+    """The palette color for a new feed: the first one not in `used` (case-insensitive). When every color is taken,
+    the least-used one (the first of those), so the colors spread evenly. Pure; `used` may hold any strings."""
+    counts = {color: 0 for color in FEED_PALETTE}
+    for color in used:
+        key = color.upper() if isinstance(color, str) else None
+        if key in counts:
+            counts[key] += 1
+    fewest = min(counts.values())
+    return next(color for color in FEED_PALETTE if counts[color] == fewest)
+
+
+def normalize_feed_url(value: Any) -> str:
+    """The stored form of a feed URL: `webcal://` becomes `https://`, the scheme is lowercased. Raises ValueError with a
+    message that never contains the URL (feed URLs often carry a secret token)."""
+    if not isinstance(value, str):
+        raise ValueError("must be a string")
+    text = value.strip()
+    if not text:
+        raise ValueError("must not be empty")
+    if len(text) > MAX_FEED_URL:
+        raise ValueError("must be at most %d characters" % MAX_FEED_URL)
+    if any(not 33 <= ord(c) <= 126 for c in text):
+        raise ValueError("must not contain spaces, control or non-ASCII characters (percent-encode them)")
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname
+        parts.port  # noqa: B018  (raises ValueError for a bad port)
+    except ValueError:
+        raise ValueError("must be a valid URL") from None
+    scheme = parts.scheme.lower()
+    if scheme not in FEED_SCHEMES:
+        raise ValueError("must start with http://, https:// or webcal://")
+    if not host:
+        raise ValueError("must include a host name")
+    if scheme == "webcal":
+        scheme = "https"
+    return scheme + text[len(parts.scheme):]
+
+
+def _feed_url(v, path):
+    try:
+        return normalize_feed_url(v)
+    except ValueError as exc:
+        _fail(path, str(exc))
+
+
+def _feed_color(v, path):
+    out = _color(v, path)
+    if out == RESERVED_COLOR:
+        _fail(path, "must not be %s (reserved for the alarm markers)" % RESERVED_COLOR)
+    return out
+
+
+def _feed_id(v, path):
+    if not isinstance(v, str) or not _FEED_ID_RE.fullmatch(v):
+        _fail(path, "must be 1-64 letters, digits, '-' or '_'")
+    return v
+
+
+def _feed(src, path):
+    """One feed, normalized. A missing `id` is generated; a missing `color` is left None for `_feeds` to assign."""
+    src = _obj(src, path)
+    out = {"id": _feed_id(src["id"], _join(path, "id")) if src.get("id") not in (None, "") else str(uuid.uuid4())}
+    if "name" not in src:
+        _fail(_join(path, "name"), "is required")
+    name = src["name"].strip() if isinstance(src["name"], str) else src["name"]
+    out["name"] = _str(name, _join(path, "name"), nonempty=True, maxlen=MAX_FEED_NAME)
+    if "url" not in src:
+        _fail(_join(path, "url"), "is required")
+    out["url"] = _feed_url(src["url"], _join(path, "url"))
+    out["color"] = _feed_color(src["color"], _join(path, "color")) if src.get("color") is not None else None
+    out["enabled"] = _bool(src.get("enabled", True), _join(path, "enabled"))
+    out["poll_minutes"] = _int(MIN_POLL_MINUTES, MAX_POLL_MINUTES)(
+        src.get("poll_minutes", DEFAULT_POLL_MINUTES), _join(path, "poll_minutes"))
+    return out
+
+
+def _feeds(v, path):
+    if not isinstance(v, list):
+        _fail(path, "must be a list")
+    if len(v) > MAX_FEEDS:
+        _fail(path, "at most %d feeds are allowed" % MAX_FEEDS)
+    out = [_feed(item, "%s[%d]" % (path, i)) for i, item in enumerate(v)]
+    seen = set()
+    for i, feed in enumerate(out):
+        if feed["id"] in seen:
+            _fail("%s[%d].id" % (path, i), "duplicate feed id")
+        seen.add(feed["id"])
+    used = [f["color"] for f in out if f["color"] is not None]
+    for feed in out:
+        if feed["color"] is None:
+            feed["color"] = next_palette_color(used)
+            used.append(feed["color"])
+    return out
+
+
 # --- the whole config ------------------------------------------------------------------
 
 def _background(v, path):
@@ -329,7 +443,8 @@ def _aod(src, path):
         "analog": {"face": _enum("classic", "minimal", "bold"), "show_seconds": _bool, "smooth_seconds": _bool,
                    "hand_color": _color, "show_date": _bool},
         "calendar": {"first_day": _enum("mon", "sun", "sat"), "week_numbers": _bool, "mark_alarm_days": _bool,
-                     "time_format": _FORMAT_24_12},
+                     "time_format": _FORMAT_24_12, "show_seconds": _bool, "view": _enum("day", "month"),
+                     "feeds": _feeds},
         "custom": {"template": _enum(*(TEMPLATE_NAMES + ("freeform",))), "params": _params, "layers": _layers},
     }
     for name, fields in sections.items():
@@ -369,7 +484,18 @@ def _v0_to_v1(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return cfg
 
 
-MIGRATIONS: Dict[int, Callable[[Dict[str, Any]], Dict[str, Any]]] = {0: _v0_to_v1}
+def _v1_to_v2(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """v2 adds `aod.calendar.view` ("day") and `aod.calendar.feeds` ([]); existing values are kept."""
+    aod = cfg.get("aod")
+    calendar = aod.get("calendar") if isinstance(aod, dict) else None
+    if isinstance(calendar, dict):
+        calendar.setdefault("view", "day")
+        calendar.setdefault("feeds", [])
+    cfg["version"] = 2
+    return cfg
+
+
+MIGRATIONS: Dict[int, Callable[[Dict[str, Any]], Dict[str, Any]]] = {0: _v0_to_v1, 1: _v1_to_v2}
 
 
 def migrate(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -390,14 +516,16 @@ def migrate(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 # --- file access -----------------------------------------------------------------------
 
-def atomic_write_json(path: str, data: Any) -> None:
-    """Write JSON to a temp file in the same directory, fsync it, then os.replace it over `path`."""
+def atomic_write_json(path: str, data: Any, indent: Optional[int] = 2) -> None:
+    """Write JSON to a temp file in the same directory, fsync it, then os.replace it over `path`.
+    `indent=None` writes compact JSON (the calendar cache)."""
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, ensure_ascii=False)
+            json.dump(data, fh, indent=indent, ensure_ascii=False,
+                      separators=None if indent is not None else (",", ":"))
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)

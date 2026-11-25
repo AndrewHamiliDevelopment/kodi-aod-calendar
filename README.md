@@ -108,6 +108,42 @@ screen is woken automatically when an alarm rings; with `cec_wake` on it also as
   art, and only reads what is playing. While the clock is open during audio it also holds the screensaver off.
 - **Display modes** (digital, analog, calendar, custom with templates and layers), alarms, sounds and images are edited in the web UI.
 
+## Calendar feeds
+
+The calendar display shows the events of up to **8 iCal feeds** next to the month grid. A feed is any `.ics` link: a public
+or "secret address" link from Google Calendar, an export from Nextcloud, Radicale, Outlook or iCloud (`webcal://` links work and
+are stored as `https://`). Feeds are set up in the web UI (display settings, calendar) or through `PUT /api/aod`
+(`aod.calendar.feeds`); the settings are not in the Kodi settings dialog.
+
+| Feed field | Meaning |
+|---|---|
+| `name` | Label, 1 to 60 characters. |
+| `url` | `http://`, `https://` or `webcal://`, up to 2048 characters. Addresses on your home network are fine. |
+| `color` | `#RRGGBB` for the feed's events. Optional (a free palette color is picked); `#FFB000` is taken by the alarm markers. |
+| `enabled` | Switch a feed off without deleting it (its events leave the display). |
+| `poll_minutes` | How often the feed is downloaded: 15 to 1440 minutes, default 30. 15 is the floor; the server refuses anything lower. |
+
+`aod.calendar.view` (`day` or `month`) picks the layout. Each feed is downloaded on its own schedule in the background, so a slow
+or broken feed never holds up the others or the alarms. A feed that fails keeps showing its last good events and is retried after
+1, 2, 4 ... minutes (never later than its own interval). Only the days from a month ago to about three months ahead are read; a
+very large feed is capped at 5 MB and 5000 events. Repeating events (daily, weekly, monthly, yearly, with exceptions and moved
+instances), all-day and multi-day events and time zones are understood; unusual repeat rules show only their first date.
+
+Read the state and ask for an immediate refresh with the API (password as for every route, see "Security"):
+
+```
+curl -H "Authorization: Bearer $PW" http://<kodi-ip>:8099/api/calendar/status
+curl -X POST -H "Authorization: Bearer $PW" http://<kodi-ip>:8099/api/calendar/refresh
+curl -X POST -H "Authorization: Bearer $PW" http://<kodi-ip>:8099/api/calendar/feeds/<feed id>/refresh
+```
+
+`status` lists, per feed, `last_ok`, `last_error` (a short phrase such as `HTTP 404` or `timed out`), `event_count` and `next_poll`.
+
+Privacy: the link of a private calendar contains a secret. It is stored as plain text in `config.json` (like the web password),
+shown only to the signed-in web UI, and never written to `kodi.log`, to the status route or to the event cache: logs mention the
+feed name and `https://host` only. The events themselves are kept in `userdata/addon_data/service.alarmclock/calendar_cache.json`
+(readable by anything that can read that folder) so the clock has them straight after a reboot.
+
 ## Settings
 
 Settings > Add-ons > My add-ons > Services > Alarm Clock and Always-On Display > Configure.
@@ -142,6 +178,9 @@ grep "service.alarmclock" /storage/.kodi/temp/kodi.log | grep -E "service starte
 - Turn on "Write debug lines to the Kodi log" for more detail; turn it off again afterwards.
 - No wake-up of the TV: turn on the CEC setting and check that Kodi's own CEC support works with your TV.
 - The password field is missing from the settings dialog: look in `kodi.log` for `CSettingString` errors (`error reading the default value of "web_ui_password"`) and update to the latest zip; older builds declared the empty-default string settings without `allowempty`, so Kodi dropped them from the dialog.
+- A calendar feed shows no events: open `GET /api/calendar/status`; `last_error` says why (`HTTP 403`/`404` usually means the link was
+  reset or copied wrongly, `not an iCalendar feed` means the link opens a web page, `timed out` or `DNS lookup failed` is the
+  network). In `kodi.log` look for `calendar feed '<name>' (https://<host>)`; the full link is never logged.
 - Cannot open the web UI: check the port setting, that you use `http://` (not https), and the Host check above.
 
 ## Post-install smoke checklist
@@ -170,6 +209,10 @@ The web UI and API can run on a computer with no Kodi (fake player, password `de
 ```
 cd service.alarmclock && ../.venv/bin/python tools/dev_server.py --seed
 ```
+
+The dev server runs the real calendar poller with a stub downloader (no network): any feed URL answers with a generated calendar
+around today. A host name containing `fail` answers HTTP 500, `notfound` HTTP 404, `bad` "not an iCalendar feed", `slow` takes 5 s;
+`--calendar-fetch real` downloads the URLs for real.
 
 Layout:
 

@@ -120,7 +120,7 @@ NO_SETTINGS = object()
 
 
 class Rig:
-    def __init__(self, tmp_path, media=VIDEO, alarms=True, settings=None):
+    def __init__(self, tmp_path, media=VIDEO, alarms=True, settings=None, calendar=None):
         self.path = str(tmp_path / "config.json")
         self.store = CountingStore(self.path)
         self.store.load()
@@ -137,7 +137,7 @@ class Rig:
         self.settings = MemorySettings() if settings is None else (None if settings is NO_SETTINGS else settings)
         self.router = Router()
         register_routes(self.router, ApiDeps(self.store, self.engine, self.aod, self.playback, clock=self.clock,
-                                             now=lambda: self.now, settings=self.settings))
+                                             now=lambda: self.now, settings=self.settings, calendar=calendar))
         register_upload_routes(self.router, Sounds(str(tmp_path / "data"), DEFAULT_WAV), Media(str(tmp_path / "data")))
         self.server = ApiServer(host="127.0.0.1", port=0, password=PW, web_root=str(tmp_path), builtin_root=str(tmp_path),
                                 router=self.router, poll_interval=0.01)
@@ -718,6 +718,9 @@ NO_BODY = {
     ("GET", "/api/aod/templates"): 200,
     ("GET", "/api/playback"): 200,
     ("GET", "/api/music"): 200,
+    ("GET", "/api/calendar/status"): 503,                            # this rig has no calendar poller (see test_api_calendar)
+    ("POST", "/api/calendar/refresh"): 503,
+    ("POST", "/api/calendar/feeds/{id}/refresh"): 503,
     ("GET", "/api/sounds"): 200,
     ("GET", "/api/sounds/{id}/file"): 200,                           # the bundled default sound
     ("DELETE", "/api/sounds/{id}"): 409,                             # the default sound cannot be deleted
