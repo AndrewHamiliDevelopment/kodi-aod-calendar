@@ -92,7 +92,11 @@ service.alarmclock/
 │   │       ├── window.py           # WindowXML controller
 │   │       ├── modes_digital.py
 │   │       ├── modes_analog.py
-│   │       ├── modes_calendar.py
+│   │       ├── modes_calendar.py       # calendar mode: header, cache polling, redraw triggers
+│   │       ├── calendar_geometry.py    # control ids, fonts, 1920x1080 geometry of the day and month views
+│   │       ├── calendar_layout.py      # pure: pills, colors, truncation, overlap columns, the sliding window
+│   │       ├── calendar_grid.py        # pure: the month grid, week numbers, alarm days
+│   │       ├── calendar_views.py       # Kodi drivers of the two views (control pools)
 │   │       └── modes_custom.py     # layer renderer + templates
 │   ├── skins/Default/1080i/aod.xml
 │   ├── media/                      # dial faces, hands, digit sprites
@@ -239,7 +243,7 @@ All coordinates live in **1920x1080 space**, which also drives the web preview s
 |---|---|
 | **Digital** | Static XML. Time and date from Kodi's `$INFO[System.Time(...)]` and `System.Date(...)`; options switch skin variables. |
 | **Analog** | Image layers: dial, hour hand, minute hand, optional second hand, center cap. Python rotates hands each tick with `Control.setAnimations()` (rotate effect). All hand images are the size of the dial, transparent, drawn pointing up, so `center=auto` rotates around the right point. |
-| **Calendar + time** | Python's `calendar` fills a pool of 42 label controls, a highlight image marks today, and the right pane shows time, date, and next alarm. Month header via `$INFO[System.Date(mmmm yyyy)]` (localized). Refresh at midnight. |
+| **Calendar + time** | Two views (`aod.calendar.view`): a **day** view (default: a sliding 12 hour timeline) and a **month** view (a full-width 7-column grid), both drawing events from the feed cache as colored pills; see section 15.6. Original plan (v1, no feeds): Python's `calendar` fills a pool of 42 label controls, a highlight image marks today, and the right pane shows time, date, and next alarm. |
 | **Custom** | Layer renderer creating `ControlImage`, `ControlLabel`, `ControlTextBox` through `window.addControl()`. Time and date layers update on the shared 1-second tick. |
 
 ### Custom mode
@@ -549,6 +553,81 @@ Helpers for the display (`resources/lib/calendar_cache.py`, pure, never raise):
 All three need auth like every route and answer 503 `unavailable` when the service has no poller. Refresh never waits for the
 fetch. Feed validation errors on `PUT /api/aod` are the existing 422 `invalid` answers.
 
+### 15.6 The TV views (day and month)
+
+`aod.calendar.view` picks one of two sibling groups inside the calendar group (9200, visible in calendar mode). The window
+property `calendar_view` (`day` or `month`; anything else shows `day`) is set by `CalendarMode.apply`. Everything is a **fixed pool of
+generated controls** (`tools/generate_calendar_xml.py`, never edited by hand) that Python repositions, resizes, tints and fills with
+`setPosition`/`setWidth`/`setHeight`/`setColorDiffuse`/`setLabel`. Why not `addControl` like the layer renderer: XML controls live
+inside the root group, so the burn-in shift and the dim overlay (9004) apply with no extra code, and they stay under the ringing UI
+(9003); the pools are bounded (about 610 controls in total, 134 of them for the day view) and nothing is created at run time.
+
+Code: `aod/calendar_geometry.py` (ids, fonts, geometry: constants only), `aod/calendar_layout.py` (all decisions, pure and tested without
+Kodi), `aod/calendar_grid.py` (the month grid maths), `aod/calendar_views.py` (the control drivers; `Surface` guards every call) and
+`aod/modes_calendar.py` (`CalendarMode`: the 1 Hz header, polling `calendar_cache.CacheReader`, and when to redraw).
+
+**Pill.** Every event is a rounded shape filled with its calendar's color (`feeds[].color`, taken from the cache event) with its text
+written in it, in black or white, whichever has the better WCAG contrast on that color (`calendar_layout.text_color_for`; every palette
+color gets black). A pill is an image control (texture `resources/skins/Default/media/pill.png`, declared `<texture border="10">` so
+the 10 px rounded corners are not stretched, tinted with `setColorDiffuse`; made by `tools/generate_pill.py`) plus a label above it
+(`setLabel(text, font=..., textColor=...)`). Pill images start fully transparent in the XML (`colordiffuse 00FFFFFF`). The text is the
+start time and the title, `09:30 Standup` (12h: `9:30am Standup`); an all-day event is the title alone; an empty title is `(no title)`.
+Text is cleaned of control characters, truncated with an ellipsis to what the pill's width holds (`CHAR_PX` pixels per character, a
+conservative estimate: the time is never cut, the title is) and has `[` and `]` replaced by `(` and `)` (`formats.neutralise_label`).
+The font is the smallest the active skin offers: `FONT_SMALL = "font10"` (Estuary; about 20 px, **assumed**, see the device checks).
+
+**Clock (both views).** `time_format` as before; seconds are shown when `show_seconds` is true (`18:30:05`, 12h `6:30:05 PM`), otherwise
+`18:30`. The header is rewritten every tick; the body only when something it shows changed.
+
+**Month view** (`view: "month"`). Header row: the month name left; next alarm, date and time right (`font45`/`font37`, smaller than the old
+right pane). Weekday names, then a full-width grid of 7 columns of 240 px (x 144 to 1824; week numbers use the gutter at x 96 to 140) and
+6 rows (y 184 to 876, always 42 cells; padding cells have no box). Each day box: the day number small at the top left, a small `+N`
+right-aligned on the same line when there are more events than the cap, and up to `MONTH_CAP = 3` pills of 26 px (all-day events first,
+then by start time; with more events than the cap, `+N` counts the ones not shown). A multi-day event is a pill on every day it covers.
+Today's box is highlighted (`40FFFFFF`), `mark_alarm_days` puts a small amber (`#FFB000`, reserved) square after the day number,
+`week_numbers` (Monday-first only) and `first_day` work as before. Redrawn when the date, the config, the alarms or the cache change.
+
+**Day view** (`view: "day"`, the default). Header: time, date, next alarm. A row of small all-day pills (today's all-day events, at most
+8, `+N` after the last one that fits) at y 116. The timeline (y 156 to 876, 1 px per minute) covers **12 hours starting 1 hour before the
+current minute**, so the window slides up one pixel a minute and "now" is always at y 216 (a 3 px red line, `NOW_TINT`). Hour lines and
+labels on the left (`09:00`, 12h `9am`) move with the window. A timed event is a pill from its start for its duration (height in
+proportion, never shorter than 28 minutes = one line of text), clipped to the window; when the window reaches past midnight it shows the
+next day's events too (the all-day row and the date roll over at midnight). Events whose drawn extents overlap form a cluster and sit
+side by side in up to `DAY_COLUMNS = 3` columns (first free column in start order; a cluster's pills share the full width); events that
+would need a fourth column, and any beyond the pool of `DAY_POOL = 30` pills, are not drawn but counted: a `+N` per hour band at the right
+end of the timeline. Redrawn when the minute, the date, the config or the cache change.
+
+**Color key.** With two or more enabled feeds a row under the grid or timeline (y 890, above the music band at 930) shows each calendar's
+name in a pill of its color, left to right (names are shortened step by step until all fit). The key is built from the config's enabled
+feeds (name, color); a feed URL is never read.
+
+**Cache.** `CalendarMode` polls `CacheReader(<profile>/calendar_cache.json)` once per tick (one `stat`) and redraws the body only when it
+reports a replaced file; a missing file is an empty calendar and both views render cleanly without events. Nothing here raises: every
+control call is guarded, a failure is logged once per control until it works again, and a failed redraw is retried on the next tick.
+
+**Control ids** (group 9200 holds the month group 9201 and the day group 9202; the rest are in `calendar_geometry.py`):
+
+| Range | Month view | Day view |
+|---|---|---|
+| 9210 - 9247 | title, time, date, next (9210-9213), weekday names 9214-9220, week numbers 9221-9226, today 9227, color key images 9230-9237 and labels 9240-9247 | |
+| 9250 - 9395 | | time, date, next 9250-9252, now line 9253, all-day pill images 9260-9267, labels 9270-9277, all-day `+N` 9278, hour lines 9280-9291, hour labels 9292-9303, hour-band `+N` 9304-9316, timed pill images 9320-9349 and labels 9350-9379, color key images 9380-9387 and labels 9388-9395 |
+| 9500 - 9691 | day boxes 9500-9541, day numbers 9550-9591, `+N` 9600-9641, alarm markers 9650-9691 | |
+| 10100 - 10609 | pill images 10100+ and labels 10400+ (`cell * MONTH_CAP + slot`; room for a cap of 5) | |
+
+Device checks needed (none of this could be seen on a real screen when it was written):
+
+1. **Font.** Does the skin have `font10`, and how big is it? A skin without it falls back silently to its default font (about 28 px), which makes
+   the pills too tight. If so, change `FONT_SMALL` (try `font12`) and, if needed, `CHAR_PX`, `MONTH_PILL_H` or `MIN_PILL_MINUTES` in
+   `calendar_geometry.py`, then regenerate the XML.
+2. **Pill texture.** The rounded ends must not distort: this relies on `<texture border="10">pill.png</texture>` resolving from
+   `resources/skins/Default/media/` (Python also calls `setImage` with the absolute path as a safety net) and on Kodi keeping the border
+   when the file name is set from Python.
+3. **Resizing.** `setWidth`/`setHeight` on image and label controls (day view, rows) and `setLabel(..., font=, textColor=)` on XML labels.
+4. **Legibility and fit.** Black or white text on every palette color at TV distance; the truncated text of a month pill (about 19 characters)
+   and of a day pill never spills out; three pills and a `+N` fit a day box; 12h strings (`12:15pm Title`) fit.
+5. **Timeline.** The pills move once a minute without flicker; a window across midnight; three overlapping events; the `+N` at an hour; the 1 px hour lines.
+6. **Layout.** The grid and the color key stay above the music band (930) and inside the safe area with the burn-in shift (up to 8 px); the dim level.
+
 ---
 
 ## Deviations and corrections (as built, v1.0.0)
@@ -567,3 +646,4 @@ The text above is the original plan and is kept as written. Where the shipped ad
 - **Extra add-on settings:** `cec_wake` (also ask the TV to switch input), `debug_logging`, `web_ui_allowed_hosts`, and the music options (`aod_during_music`, `music_show_now_playing`, `music_show_cover_art`); they were not in the original settings list.
 - **Playback reason "recovery":** rule 3's reason set `{"scheduled", "test"}` gained a third reason, `recovery`, accepted for restore and stop only (never for starting a sound or raising the volume): after a Kodi crash or service stop during an alarm, the service puts back the volume and mute state at the next start and stops a leftover alarm sound.
 - **Calendar feeds (config version 2):** `aod.calendar` gained `view` and `feeds`, `CURRENT_VERSION` is 2 (the migration fills the new keys), `config.atomic_write_json` takes an `indent` (the cache is compact), and three routes were added (`GET /api/calendar/status`, `POST /api/calendar/refresh`, `POST /api/calendar/feeds/{id}/refresh`). The service owns a background poller and a cache file, `calendar_cache.json`; section 15 describes all of it. The original table in section 4 shows the v1 calendar block.
+- **Calendar TV views (day and month):** `aod.calendar.view` selects a day timeline (default) or a redesigned full-width month grid, both drawn from the feed cache as colored pills in fixed XML control pools (section 15.6); the window property `calendar_view` shows one of two groups. The old right pane and the 9201-9332 control ids are gone; `modes_calendar.py` keeps the Kodi class and re-exports the pure grid functions that moved to `calendar_grid.py`. New files: `calendar_geometry.py`, `calendar_layout.py`, `calendar_views.py`, `tools/generate_pill.py` and `resources/skins/Default/media/pill.png`.
