@@ -467,7 +467,7 @@ def test_a_moved_last_ok_is_written_after_an_hour(tmp_path, monkeypatch):
         rig.step(15 * 60)
     assert rig.cache()["feeds"][0]["last_ok"] == "2026-11-26T09:00:00"
     rig.step(15 * 60)                                                         # one hour after the last write
-    assert rig.cache()["feeds"][0]["last_ok"] == "2026-11-26T09:45:00"        # the newest fetch before this pass
+    assert rig.cache()["feeds"][0]["last_ok"] == "2026-11-26T10:00:00"        # the fetch of this very pass: last_ok is the newest successful fetch
     assert TOUCH_SECONDS == 3600.0
 
 
