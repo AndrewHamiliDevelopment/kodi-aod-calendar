@@ -502,6 +502,17 @@ def test_calendar_mode_creates_and_applies_calendar(cal_win):
     assert pill and pill[0][1].endswith(os.path.join("resources", "skins", "Default", "media", "pill.png"))
 
 
+def test_the_calendar_mode_gets_the_configured_dim_level(cal_win):
+    win = cal_win
+    win.state["cfg"]["aod"]["common"]["dim_level"] = 0.3
+    win.onInit()
+    assert win._calendar._dim == 0.3
+    assert win._calendar._surface.dim_level == 0.3
+    win.state["cfg"]["aod"]["common"]["dim_level"] = 0.6
+    win.reload_view()
+    assert win._calendar._surface.dim_level == 0.6
+
+
 def test_calendar_mode_month_view_is_chosen_by_the_config(cal_win):
     win = cal_win
     win.state["cfg"] = calendar_config(view="month")
