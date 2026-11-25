@@ -1,13 +1,14 @@
-"""Pure month-grid maths of the calendar's month view: no Kodi, no clock.
+"""Pure date maths of the calendar's month and week views: no Kodi, no clock.
 
-The grid is always 42 cells (6 rows x 7 columns); the skin (tools/generate_calendar_xml.py) has the controls of every
-cell, so a rebuild only sets texts and moves or hides things. Geometry comes from calendar_geometry.
+The month grid is always 42 cells (6 rows x 7 columns); the skin (tools/generate_calendar_xml.py) has the controls of
+every cell, so a rebuild only sets texts and moves or hides things. The week view's seven days come from `week_dates`.
+Geometry comes from calendar_geometry.
 """
 from __future__ import annotations
 
 import calendar
-from datetime import date
-from typing import List, Optional, Set, Tuple
+from datetime import date, timedelta
+from typing import Iterable, List, Optional, Set, Tuple
 
 from resources.lib import scheduler
 from resources.lib.aod import calendar_geometry as g
@@ -44,20 +45,37 @@ def week_numbers(year: int, month: int) -> List[int]:
     return [date.fromordinal(start + 7 * row).isocalendar()[1] for row in range(ROWS)]
 
 
-def alarm_days(alarms, year: int, month: int) -> Set[int]:
-    """Days of the month on which an enabled alarm fires; malformed alarms are skipped."""
-    days_in_month = calendar.monthrange(year, month)[1]
-    marked: Set[int] = set()
+def alarm_dates(alarms, days: Iterable[date]) -> Set[date]:
+    """The given dates on which an enabled alarm fires; malformed alarms are skipped."""
+    days = list(days)
+    marked: Set[date] = set()
     for alarm in alarms or []:
         try:
             if not alarm.get("enabled", True):
                 continue
-            for day in range(1, days_in_month + 1):
-                if day not in marked and scheduler.fires_on(alarm, date(year, month, day)):
+            for day in days:
+                if day not in marked and scheduler.fires_on(alarm, day):
                     marked.add(day)
         except Exception:
             continue
     return marked
+
+
+def alarm_days(alarms, year: int, month: int) -> Set[int]:
+    """Days of the month on which an enabled alarm fires; malformed alarms are skipped."""
+    days_in_month = calendar.monthrange(year, month)[1]
+    return {d.day for d in alarm_dates(alarms, (date(year, month, n) for n in range(1, days_in_month + 1)))}
+
+
+def week_dates(day: date, first_day: str) -> List[date]:
+    """The seven dates of the calendar week that contains `day`, starting on `first_day` (mon, sun or sat)."""
+    start = day - timedelta(days=(day.weekday() + _shift(first_day)) % 7)
+    return [start + timedelta(days=i) for i in range(g.WEEK_DAYS)]
+
+
+def week_number(days: List[date]) -> int:
+    """The ISO week number of a Monday-first week (`days` as returned by week_dates)."""
+    return days[0].isocalendar()[1]
 
 
 def weekday_order(first_day: str) -> List[int]:

@@ -175,7 +175,7 @@ def calendar_ids():
 
 def expected_calendar_ids():
     g = calendar_geometry
-    ids = {g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP}
+    ids = {g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP}
     ids |= {g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT, g.M_TODAY}
     ids |= set(range(g.M_WEEKDAY_FIRST, g.M_WEEKDAY_FIRST + 7)) | set(range(g.M_WEEK_FIRST, g.M_WEEK_FIRST + 6))
     for first in (g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST):
@@ -194,6 +194,18 @@ def expected_calendar_ids():
         ids |= set(range(first, first + g.DAY_POOL))
     for first in (g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST):
         ids |= set(range(first, first + g.KEY_MAX))
+    ids |= set(range(g.D_HALF_FIRST, g.D_HALF_FIRST + g.HALF_LINES))
+    ids |= {g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW, g.W_TODAY}
+    for first in (g.W_HEAD_FIRST, g.W_MARK_FIRST, g.W_ALLDAY_IMG_FIRST, g.W_ALLDAY_LBL_FIRST, g.W_ALLDAY_MORE_FIRST):
+        ids |= set(range(first, first + g.WEEK_DAYS))
+    for first in (g.W_LINE_FIRST, g.W_HOUR_FIRST):
+        ids |= set(range(first, first + g.WEEK_HOUR_MARKS))
+    ids |= set(range(g.W_HALF_FIRST, g.W_HALF_FIRST + g.WEEK_HALF_MARKS))
+    for first in (g.W_PILL_IMG_FIRST, g.W_PILL_LBL_FIRST):
+        ids |= set(range(first, first + g.WEEK_DAYS * g.WEEK_DAY_POOL))
+    ids |= set(range(g.W_MORE_FIRST, g.W_MORE_FIRST + g.WEEK_DAYS * g.WEEK_MORE_PER_DAY))
+    for first in (g.W_KEY_IMG_FIRST, g.W_KEY_LBL_FIRST):
+        ids |= set(range(first, first + g.KEY_MAX))
     return ids
 
 
@@ -209,11 +221,20 @@ def test_calendar_group_is_conditional_on_the_calendar_mode():
     assert group.find("visible").text == "String.IsEqual(Window.Property(mode),calendar)"
 
 
-def test_the_two_views_are_sibling_groups_chosen_by_the_calendar_view_property():
+def test_the_three_views_are_sibling_groups_chosen_by_the_calendar_view_property():
     group = by_id(9200)
-    assert [c.get("id") for c in group.findall("control")] == ["9201", "9202"]
+    assert [c.get("id") for c in group.findall("control")] == ["9201", "9202", "9203"]
     assert by_id(9201).find("visible").text == "String.IsEqual(Window.Property(calendar_view),month)"
-    assert by_id(9202).find("visible").text == "!String.IsEqual(Window.Property(calendar_view),month)"      # day is the default
+    assert by_id(9203).find("visible").text == "String.IsEqual(Window.Property(calendar_view),week)"
+    # day is the default: shown for "day", for no value and for anything that is neither month nor week
+    assert by_id(9202).find("visible").text == ("!String.IsEqual(Window.Property(calendar_view),month) + "
+                                                "!String.IsEqual(Window.Property(calendar_view),week)")
+
+
+def test_the_view_values_of_the_skin_are_the_values_the_mode_publishes():
+    text = XML.read_text(encoding="utf-8")
+    for view in modes_calendar.VIEWS:
+        assert view == "day" or "Window.Property(calendar_view),%s)" % view in text
 
 
 def test_calendar_group_holds_exactly_the_expected_ids():
@@ -223,9 +244,11 @@ def test_calendar_group_holds_exactly_the_expected_ids():
 
 
 def test_the_calendar_pools_are_bounded():
-    assert len(calendar_ids()) < 700
+    assert len(calendar_ids()) < 1000
     g = calendar_geometry
     assert len([c for c in by_id(9202).iter("control") if c.get("id")]) < 200                          # the day view
+    week = [c for c in by_id(9203).iter("control") if c.get("id")]
+    assert len(week) < 300 and len(week) == len({c.get("id") for c in week})                           # the week view
     assert g.MONTH_CAP * g.CELLS * 2 <= 420
 
 
@@ -244,8 +267,11 @@ def pill_pairs():
     yield from ((g.M_PILL_IMG_FIRST + i, g.M_PILL_LBL_FIRST + i) for i in range(g.CELLS * g.MONTH_CAP))
     yield from ((g.D_PILL_IMG_FIRST + i, g.D_PILL_LBL_FIRST + i) for i in range(g.DAY_POOL))
     yield from ((g.D_ALLDAY_IMG_FIRST + i, g.D_ALLDAY_LBL_FIRST + i) for i in range(g.ALLDAY_MAX))
+    yield from ((g.W_PILL_IMG_FIRST + i, g.W_PILL_LBL_FIRST + i) for i in range(g.WEEK_DAYS * g.WEEK_DAY_POOL))
+    yield from ((g.W_ALLDAY_IMG_FIRST + i, g.W_ALLDAY_LBL_FIRST + i) for i in range(g.WEEK_DAYS))
     yield from ((first_i + i, first_l + i) for first_i, first_l in
-                ((g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST), (g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST))
+                ((g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST), (g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST),
+                 (g.W_KEY_IMG_FIRST, g.W_KEY_LBL_FIRST))
                 for i in range(g.KEY_MAX))
 
 
@@ -273,7 +299,9 @@ def test_pill_labels_are_drawn_above_their_pill_images():
     g = calendar_geometry
     for img_first, lbl_first, count in ((g.M_PILL_IMG_FIRST, g.M_PILL_LBL_FIRST, g.CELLS * g.MONTH_CAP),
                                         (g.D_PILL_IMG_FIRST, g.D_PILL_LBL_FIRST, g.DAY_POOL),
-                                        (g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST, g.ALLDAY_MAX)):
+                                        (g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST, g.ALLDAY_MAX),
+                                        (g.W_PILL_IMG_FIRST, g.W_PILL_LBL_FIRST, g.WEEK_DAYS * g.WEEK_DAY_POOL),
+                                        (g.W_ALLDAY_IMG_FIRST, g.W_ALLDAY_LBL_FIRST, g.WEEK_DAYS)):
         assert order(img_first + count - 1) < order(lbl_first)
 
 
@@ -281,6 +309,7 @@ def test_the_now_line_and_the_counts_are_drawn_above_the_timed_pills():
     g = calendar_geometry
     assert order(g.D_PILL_LBL_FIRST + g.DAY_POOL - 1) < order(g.D_NOW) < order(g.D_MORE_FIRST)
     assert order(g.D_LINE_FIRST + g.HOUR_LABELS - 1) < order(g.D_PILL_IMG_FIRST)
+    assert order(g.D_HALF_FIRST + g.HALF_LINES - 1) < order(g.D_PILL_IMG_FIRST)                        # half lines under the pills
 
 
 def test_month_cells_match_the_geometry():
@@ -327,6 +356,115 @@ def test_day_header_hours_and_rows():
     assert rect(by_id(g.D_NOW))[2:] == (g.SAFE_RIGHT - g.LINE_LEFT, g.NOW_HEIGHT)
     for i in range(g.MORE_LABELS):
         assert rect(by_id(g.D_MORE_FIRST + i))[0] == g.PILLS_RIGHT
+
+
+def test_day_half_hour_lines_are_one_pixel_images_like_the_hour_lines():
+    g = calendar_geometry
+    assert g.D_HALF_FIRST + g.HALF_LINES <= g.M_PILL_IMG_FIRST and g.D_HALF_FIRST > g.M_MARK_FIRST + g.CELLS - 1
+    for i in range(g.HALF_LINES):
+        half, hour = by_id(g.D_HALF_FIRST + i), by_id(g.D_LINE_FIRST + i)
+        assert half.get("type") == "image" and rect(half) == rect(hour)
+    assert order(g.D_LINE_FIRST + g.HOUR_LABELS - 1) < order(g.D_HALF_FIRST) < order(g.D_HOUR_FIRST)
+
+
+def week_ids(first, count):
+    return [by_id(first + i) for i in range(count)]
+
+
+def test_week_headers_sit_over_their_columns_and_the_highlight_is_under_everything():
+    g = calendar_geometry
+    for i, head in enumerate(week_ids(g.W_HEAD_FIRST, g.WEEK_DAYS)):
+        assert rect(head) == (g.WEEK_GRID_LEFT + g.WEEK_COL_W * i, g.WEEK_HEAD_TOP, g.WEEK_COL_W, g.WEEK_HEAD_H)
+        assert head.find("align").text == "center" and head.find("font").text == g.FONT_SMALL
+    assert rect(by_id(g.W_TODAY))[1] == g.WEEK_HEAD_TOP
+    assert order(g.W_TODAY) < order(g.W_HALF_FIRST) < order(g.W_LINE_FIRST) < order(g.W_HEAD_FIRST)
+    assert by_id(g.W_TODAY).find("texture").get("border") == str(g.PILL_RADIUS)
+    for i, mark in enumerate(week_ids(g.W_MARK_FIRST, g.WEEK_DAYS)):
+        left, top, width, height = rect(mark)
+        assert (width, height) == (g.WEEK_MARKER_SIZE, g.WEEK_MARKER_SIZE)
+        assert g.WEEK_GRID_LEFT + g.WEEK_COL_W * i <= left and left + width <= g.WEEK_GRID_LEFT + g.WEEK_COL_W * (i + 1)
+
+
+def test_week_header_labels():
+    g = calendar_geometry
+    assert rect(by_id(g.W_TIME)) == tuple(g.W_TIME_RECT) and by_id(g.W_TIME).find("font").text == g.FONT_TIME
+    assert by_id(g.W_DATE).find("align").text == "left" and by_id(g.W_NEXT).find("align").text == "right"
+    assert by_id(g.W_NEXT).find("font").text == g.FONT_INFO
+
+
+def test_week_hour_lines_half_lines_and_labels():
+    g = calendar_geometry
+    width = g.WEEK_DAYS * g.WEEK_COL_W
+    for first, count in ((g.W_LINE_FIRST, g.WEEK_HOUR_MARKS), (g.W_HALF_FIRST, g.WEEK_HALF_MARKS)):
+        for line in week_ids(first, count):
+            assert line.get("type") == "image" and rect(line)[0] == g.WEEK_GRID_LEFT and rect(line)[2:] == (width, 1)
+    for label in week_ids(g.W_HOUR_FIRST, g.WEEK_HOUR_MARKS):
+        assert label.find("align").text == "right" and label.find("font").text == g.FONT_SMALL
+        assert rect(label)[0] + rect(label)[2] <= g.WEEK_GRID_LEFT
+    assert order(g.W_LINE_FIRST + g.WEEK_HOUR_MARKS - 1) < order(g.W_HOUR_FIRST)
+    assert g.WEEK_HOUR_MARKS == 25 and g.WEEK_HALF_MARKS == 24
+
+
+def test_week_pill_pool_is_seven_columns_of_eight_inside_their_day():
+    g = calendar_geometry
+    for day in range(g.WEEK_DAYS):
+        left, width = calendar_layout.week_area(day)
+        for slot in range(g.WEEK_DAY_POOL):
+            n = day * g.WEEK_DAY_POOL + slot
+            image, label = by_id(g.W_PILL_IMG_FIRST + n), by_id(g.W_PILL_LBL_FIRST + n)
+            assert rect(image)[0] == left and rect(image)[2] == width and rect(image)[1] >= g.WEEK_GRID_TOP
+            assert label.find("align").text == "left" and label.find("aligny").text == "center"
+
+
+def test_week_all_day_pills_and_counts_sit_in_their_columns():
+    g = calendar_geometry
+    for day in range(g.WEEK_DAYS):
+        pill = rect(by_id(g.W_ALLDAY_IMG_FIRST + day))
+        more = rect(by_id(g.W_ALLDAY_MORE_FIRST + day))
+        assert pill[1] == more[1] == g.WEEK_ALLDAY_TOP and pill[3] == more[3] == g.WEEK_ALLDAY_H
+        assert by_id(g.W_ALLDAY_MORE_FIRST + day).find("align").text == "right"
+        column = g.WEEK_GRID_LEFT + g.WEEK_COL_W * day
+        assert column <= pill[0] and more[0] + more[2] <= column + g.WEEK_COL_W
+    for label in week_ids(g.W_MORE_FIRST, g.WEEK_DAYS * g.WEEK_MORE_PER_DAY):
+        assert label.find("align").text == "right" and rect(label)[2] == g.WEEK_MORE_W
+
+
+def test_week_draw_order_now_line_and_counts_above_the_pills():
+    g = calendar_geometry
+    last_label = g.W_PILL_LBL_FIRST + g.WEEK_DAYS * g.WEEK_DAY_POOL - 1
+    assert order(last_label) < order(g.W_NOW) < order(g.W_MORE_FIRST)
+    assert order(g.W_PILL_IMG_FIRST + g.WEEK_DAYS * g.WEEK_DAY_POOL - 1) < order(g.W_PILL_LBL_FIRST)
+    assert order(g.W_HOUR_FIRST + g.WEEK_HOUR_MARKS - 1) < order(g.W_PILL_IMG_FIRST)
+    assert rect(by_id(g.W_NOW))[2:] == (g.WEEK_COL_W, g.NOW_HEIGHT)
+
+
+def test_the_week_grid_controls_stay_above_the_color_key_and_the_key_is_at_its_row():
+    g = calendar_geometry
+    key_ids = set(range(g.W_KEY_IMG_FIRST, g.W_KEY_IMG_FIRST + g.KEY_MAX)) | set(
+        range(g.W_KEY_LBL_FIRST, g.W_KEY_LBL_FIRST + g.KEY_MAX))
+    for c in by_id(9203).iter("control"):
+        if c.get("type") == "group":
+            continue
+        left, top, width, height = rect(c)
+        if int(c.get("id")) in key_ids:
+            assert top == g.KEY_TOP
+        else:
+            assert top + height <= g.KEY_TOP, c.get("id")
+            assert top + height <= g.WEEK_GRID_BOTTOM + g.LINE_H // 2, c.get("id")
+
+
+def test_the_week_group_has_no_id_outside_its_block():
+    ids = [int(c.get("id")) for c in by_id(9203).iter("control") if c.get("id")]
+    assert ids[0] == 9203 and all(11000 <= i < 11500 for i in ids[1:])
+
+
+def test_month_pill_labels_fill_the_taller_pills():
+    g = calendar_geometry
+    assert g.MONTH_PILL_H >= 28
+    for n in (0, 20, g.CELLS * g.MONTH_CAP - 1):
+        assert rect(by_id(g.M_PILL_IMG_FIRST + n))[3] == g.MONTH_PILL_H
+        assert rect(by_id(g.M_PILL_LBL_FIRST + n))[3] == g.MONTH_PILL_H
+        assert by_id(g.M_PILL_LBL_FIRST + n).find("aligny").text == "center"
 
 
 def test_the_texture_is_shipped_in_the_skin_media_folder():

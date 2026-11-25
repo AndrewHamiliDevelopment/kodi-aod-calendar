@@ -107,3 +107,8 @@ def all_day_event(title, day, days=1, color="#4FC3F7", feed="f1"):
 
 def cache_of(*events, feeds=()):
     return {"version": 1, "generated_at": None, "feeds": list(feeds), "events": list(events)}
+
+
+def week_pill(window, day, slot):
+    n = day * g.WEEK_DAY_POOL + slot
+    return window.pill(g.W_PILL_IMG_FIRST + n, g.W_PILL_LBL_FIRST + n)

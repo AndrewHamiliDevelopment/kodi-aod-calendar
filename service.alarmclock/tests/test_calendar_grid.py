@@ -215,3 +215,69 @@ def test_today_position_is_the_boxes_top_left():
 
 def test_week_number_gutter_is_left_of_the_grid():
     assert g.WEEK_LEFT >= g.SAFE_LEFT and g.WEEK_LEFT + g.WEEK_WIDTH <= g.GRID_LEFT
+
+
+# --- the week view's days --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("today,first,start", [
+    (date(2026, 11, 26), "mon", date(2026, 11, 23)),             # a Thursday
+    (date(2026, 11, 26), "sun", date(2026, 11, 22)),
+    (date(2026, 11, 26), "sat", date(2026, 11, 21)),
+    (date(2026, 11, 23), "mon", date(2026, 11, 23)),             # the first day itself
+    (date(2026, 11, 29), "mon", date(2026, 11, 23)),             # the last day of a Monday-first week
+    (date(2026, 11, 29), "sun", date(2026, 11, 29)),             # a Sunday starts a Sunday-first week
+    (date(2026, 11, 28), "sat", date(2026, 11, 28)),
+    (date(2026, 11, 27), "sat", date(2026, 11, 21)),
+    (date(2026, 12, 31), "mon", date(2026, 12, 28)),             # across the year
+    (date(2028, 3, 1), "mon", date(2028, 2, 28)),                # across a leap day
+])
+def test_week_dates_start_on_the_first_day_and_contain_today(today, first, start):
+    days = calendar_grid.week_dates(today, first)
+    assert days[0] == start and len(days) == 7
+    assert today in days
+    assert [d.toordinal() for d in days] == list(range(start.toordinal(), start.toordinal() + 7))
+
+
+def test_the_week_rolls_over_when_it_ends():
+    assert calendar_grid.week_dates(date(2026, 11, 29), "mon")[0] == date(2026, 11, 23)
+    assert calendar_grid.week_dates(date(2026, 11, 30), "mon")[0] == date(2026, 11, 30)
+    assert calendar_grid.week_dates(date(2026, 11, 30), "mon")[-1] == date(2026, 12, 6)
+
+
+@pytest.mark.parametrize("first", ["mon", "sun", "sat"])
+def test_week_dates_weekday_order_follows_the_month_headers(first):
+    days = calendar_grid.week_dates(date(2026, 11, 26), first)
+    assert [d.weekday() for d in days] == weekday_order(first)
+
+
+def test_week_dates_rejects_an_unknown_first_day():
+    with pytest.raises(ValueError):
+        calendar_grid.week_dates(date(2026, 11, 26), "tue")
+
+
+def test_the_iso_week_number_of_a_monday_first_week():
+    assert calendar_grid.week_number(calendar_grid.week_dates(date(2026, 11, 26), "mon")) == 48
+    assert calendar_grid.week_number(calendar_grid.week_dates(date(2026, 12, 31), "mon")) == 53     # 2026 has 53 weeks
+    assert calendar_grid.week_number(calendar_grid.week_dates(date(2027, 1, 4), "mon")) == 1
+
+
+def test_alarm_dates_are_the_days_an_enabled_alarm_fires():
+    week = calendar_grid.week_dates(date(2026, 11, 26), "mon")
+    assert calendar_grid.alarm_dates([make_alarm(days=[1, 5])], week) == {date(2026, 11, 23), date(2026, 11, 27)}
+    assert calendar_grid.alarm_dates([make_alarm(days=[1], enabled=False)], week) == set()
+    assert calendar_grid.alarm_dates([], week) == set() and calendar_grid.alarm_dates(None, week) == set()
+
+
+def test_alarm_dates_cover_a_week_that_spans_two_months():
+    week = calendar_grid.week_dates(date(2026, 11, 30), "mon")                    # Nov 30 .. Dec 6
+    assert calendar_grid.alarm_dates([make_alarm(days=[1, 2])], week) == {date(2026, 11, 30), date(2026, 12, 1)}
+
+
+def test_alarm_dates_skip_malformed_alarms_and_keep_the_good_ones():
+    week = calendar_grid.week_dates(date(2026, 11, 26), "mon")
+    got = calendar_grid.alarm_dates([None, 5, {"enabled": True}, make_alarm(days=[3])], week)
+    assert got == {date(2026, 11, 25)}
+
+
+def test_alarm_days_of_a_month_agree_with_alarm_dates():
+    assert alarm_days([make_alarm(days=[1])], 2026, 11) == {2, 9, 16, 23, 30}
