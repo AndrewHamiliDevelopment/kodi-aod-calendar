@@ -448,8 +448,10 @@ def test_the_week_grid_controls_stay_above_the_color_key_and_the_key_is_at_its_r
         if c.get("type") == "group":
             continue
         left, top, width, height = rect(c)
-        if int(c.get("id")) in key_ids:
-            assert top == g.KEY_TOP
+        cid = int(c.get("id"))
+        if cid in key_ids:
+            nudge = g.TEXT_NUDGE_Y if cid >= g.W_KEY_LBL_FIRST else 0                  # labels carry the text nudge
+            assert top == g.KEY_TOP - nudge, cid
         else:
             assert top + height <= g.KEY_TOP, c.get("id")
             assert top + height <= g.WEEK_GRID_BOTTOM + g.LINE_H // 2, c.get("id")

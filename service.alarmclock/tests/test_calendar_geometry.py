@@ -111,7 +111,7 @@ def test_every_pill_is_tall_enough_for_descenders():
     assert g.PILL_MIN_H >= 30 and g.MONTH_PILL_H >= g.PILL_MIN_H
     assert g.ALLDAY_HEIGHT >= g.PILL_MIN_H and g.WEEK_ALLDAY_H >= g.PILL_MIN_H and g.KEY_HEIGHT >= g.PILL_MIN_H
     assert g.TEXT_NUDGE_Y >= 1                                                    # the label sits higher than centred
-    assert g.MIN_EXTENT_PX == g.PILL_MIN_H + 2 and g.MIN_PILL_MINUTES * g.PX_PER_MINUTE == g.MIN_EXTENT_PX
+    assert g.MIN_EXTENT_PX == g.PILL_MIN_H and g.MIN_PILL_MINUTES * g.PX_PER_MINUTE == g.MIN_EXTENT_PX
 
 
 def test_three_month_pills_and_the_number_line_fit_a_cell():
@@ -154,7 +154,8 @@ def test_the_reserved_alarm_amber_is_the_marker_and_no_feed_may_use_it():
 
 def test_a_month_pill_fits_one_line_of_the_small_font():
     assert g.MONTH_PILL_H >= g.LINE_H
-    assert g.MIN_PILL_MINUTES * g.PX_PER_MINUTE - 2 >= g.MONTH_PILL_H
+    assert g.MIN_PILL_MINUTES * g.PX_PER_MINUTE >= g.MONTH_PILL_H                  # a minimum pill fills its extent, no gap
+    assert g.MONTH_PILL_H - g.LINE_H >= g.TEXT_NUDGE_Y                             # 2+ px under descenders after the nudge
 
 
 def test_the_pill_texture_is_larger_than_its_two_borders():

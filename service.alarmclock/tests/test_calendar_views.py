@@ -889,9 +889,12 @@ def test_week_malformed_events_do_not_break_the_week():
 # --- :30 labels and clearer lines (1.2.1) ------------------------------------------------------------------------------------
 
 def half_labels(w, first, count):
-    """(text, visible, y) of a pool of :30 labels."""
-    return [(w.getControl(first + i).label, w.getControl(first + i).visible, w.getControl(first + i).position[1])
-            for i in range(count)]
+    """(text, visible, y) of a pool of :30 labels; y is None for a label that was hidden and never placed."""
+    out = []
+    for i in range(count):
+        c = w.getControl(first + i)
+        out.append((c.label, c.visible, c.position[1] if c.position else None))
+    return out
 
 
 def week_half(w):
