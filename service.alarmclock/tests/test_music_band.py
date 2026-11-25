@@ -329,13 +329,15 @@ def test_a_long_title_is_written_once_and_a_steady_tick_does_not_restart_its_scr
     r = Rig(long_np)
     r.tick()
     title, line = r.win.controls[music_band.ID_TITLE], r.win.controls[music_band.ID_LINE]
-    assert title.calls == [("setLabel", "[B]Everybody Wants To Rule The World (Extended Remix)[/B]")]
-    assert line.calls == [("setLabel", "Tears For Fears - Songs From The Big Chair")]
+    def labels(c):                                      # setPosition from move() is not a label write
+        return [x for x in c.calls if x[0] == "setLabel"]
+    assert labels(title) == [("setLabel", "[B]Everybody Wants To Rule The World (Extended Remix)[/B]")]
+    assert labels(line) == [("setLabel", "Tears For Fears - Songs From The Big Chair")]
     for _ in range(5):                                  # several ticks and re-reads of the same track
         r.clock.t += music_band.READ_SECONDS + 1
         r.tick()
-    assert len(title.calls) == 1 and len(line.calls) == 1
+    assert len(labels(title)) == 1 and len(labels(line)) == 1
     r.np = NowPlaying("Another Very Long Title Than The Last One Was", "Tears For Fears", "Songs From The Big Chair", "")
     r.clock.t += music_band.READ_SECONDS + 1
     r.tick()
-    assert len(title.calls) == 2 and len(line.calls) == 1       # only the changed label is set again
+    assert len(labels(title)) == 2 and len(labels(line)) == 1       # only the changed label is set again
