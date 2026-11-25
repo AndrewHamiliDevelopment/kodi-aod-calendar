@@ -18,7 +18,7 @@ const button = (el, text) => find(el, (n) => n.tagName === 'BUTTON' && n.textCon
 const fire = (node, type, event = {}) => node.listeners[type][0](event);
 const visible = (nodes) => nodes.filter((n) => !n.hidden);
 
-async function rig({ feeds = [feed(1)], saved = null, confirm = async () => true, fetchAnswer = () => ({ status: 202, body: { ok: true, queued: 1 } }) } = {}) {
+async function rig({ feeds = [feed(1)], saved = null, dim = undefined, confirm = async () => true, fetchAnswer = () => ({ status: 202, body: { ok: true, queued: 1 } }) } = {}) {
   const restore = installFakeDom();
   const calls = [];
   const before = globalThis.fetch;
@@ -28,7 +28,7 @@ async function rig({ feeds = [feed(1)], saved = null, confirm = async () => true
     return { ok: status < 400, status, headers: { get: (name) => (name === 'Content-Type' ? 'application/json' : null) }, json: async () => body, text: async () => JSON.stringify(body) };
   };
   const { createFeedsSection } = await import('../resources/web/js/calendar_feeds.js');
-  const draft = { mode: 'calendar', calendar: { view: 'day', show_seconds: true, feeds: JSON.parse(JSON.stringify(feeds)) } };
+  const draft = { mode: 'calendar', calendar: { view: 'day', show_seconds: true, feeds: JSON.parse(JSON.stringify(feeds)) }, ...(dim === undefined ? {} : { common: { dim_level: dim } }) };
   const savedCopy = { mode: 'calendar', calendar: { view: 'day', show_seconds: true, feeds: JSON.parse(JSON.stringify(saved || feeds)) } };
   let section = null;
   const edits = [];
@@ -164,6 +164,13 @@ test('the sample pill takes the chosen colour and a readable text colour', async
     assert.equal(pill.style.backgroundColor, '#DCE775');
     assert.equal(pill.style.color, '#000000');
   } finally { r.done(); }
+});
+
+test('the sample pill text follows the dimmed colour (common.dim_level of the draft)', async () => {
+  const plain = await rig({ feeds: [feed(4)] });                    // #BA68C8
+  try { assert.equal(byClass(plain.rows()[0], 'feed-pill')[0].style.color, '#000000'); } finally { plain.done(); }
+  const dimmed = await rig({ feeds: [feed(4)], dim: 0.4 });
+  try { assert.equal(byClass(dimmed.rows()[0], 'feed-pill')[0].style.color, '#FFFFFF'); } finally { dimmed.done(); }
 });
 
 test('Remove asks first; keeping it changes nothing, removing it takes the row out and says to save', async () => {

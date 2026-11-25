@@ -2,6 +2,7 @@
 the real server serves it with the right types and headers, and the Node test suite passes."""
 from __future__ import annotations
 
+import copy
 import http.client
 import json
 import re
@@ -258,7 +259,15 @@ def test_js_calendar_feed_limits_and_palette_equal_the_servers():
     assert js["POLL"] == {"min": config.MIN_POLL_MINUTES, "max": config.MAX_POLL_MINUTES, "default": config.DEFAULT_POLL_MINUTES}
     assert js["RESERVED_COLOR"] == config.RESERVED_COLOR
     assert js["PALETTE"] == list(config.FEED_PALETTE)
-    assert [view for view, _label in js["VIEWS"]] == ["day", "month"]
+    assert [view for view, _label in js["VIEWS"]] == ["day", "week", "month"]
+    for view, _label in js["VIEWS"]:            # every view the page offers is one the server accepts
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        cfg["aod"]["calendar"]["view"] = view
+        assert config.validate(cfg)["aod"]["calendar"]["view"] == view
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["calendar"]["view"] = "year"
+    with pytest.raises(config.ConfigError):
+        config.validate(cfg)
     assert js["DEFAULT_VIEW"] == config.DEFAULT_CONFIG["aod"]["calendar"]["view"]
 
 

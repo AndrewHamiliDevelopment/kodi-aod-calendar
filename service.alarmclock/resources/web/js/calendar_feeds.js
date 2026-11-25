@@ -31,6 +31,7 @@ export function createFeedsSection({ ctx, getDraft, getSaved, commit, isSaving =
 
   const feedsOf = (aod) => (aod && aod.calendar && Array.isArray(aod.calendar.feeds) ? aod.calendar.feeds : []);
   const feeds = () => feedsOf(getDraft());
+  const dimLevel = (aod) => (aod && aod.common && typeof aod.common.dim_level === 'number' ? aod.common.dim_level : 0);
   const savedFeed = (id) => feedsOf(getSaved()).find((feed) => feed && typeof feed.id === 'string' && feed.id === id) || null;
   const freshState = () => ({ touched: new Set(), server: {} });
 
@@ -104,6 +105,7 @@ export function createFeedsSection({ ctx, getDraft, getSaved, commit, isSaving =
     const key = all.map((feed) => feed.id || '*').join('|');
     if (key !== renderedKey || rows.length !== all.length) rebuild(key);
     const now = new Date();
+    const dim = dimLevel(getDraft());
     all.forEach((feed, index) => {
       const saved = savedFeed(feed.id);
       const { shown, rowProblem } = rowProblems(index, feed);
@@ -112,7 +114,7 @@ export function createFeedsSection({ ctx, getDraft, getSaved, commit, isSaving =
       if (saved && !entry && !poller.loaded) status = { text: poller.problem ? 'Status not available.' : 'Loading status…', tone: 'quiet' };
       if (saved && saved.enabled && feed.enabled === false) status = { text: 'Turned off (not saved yet). Save to apply.', tone: 'quiet' };
       rows[index].paint({ number: index + 1, feed, problems: shown, rowProblem, warning: warningFor(index, all), status,
-        canRefresh: canRefresh(feed, saved), busy: busy.has(feed.id) });
+        canRefresh: canRefresh(feed, saved), busy: busy.has(feed.id), dim });
     });
     empty.hidden = all.length > 0;
     count.textContent = all.length >= MAX_FEEDS ? `${all.length} of ${MAX_FEEDS}: that is the most calendars you can add.` : `${all.length} of ${MAX_FEEDS} calendars.`;

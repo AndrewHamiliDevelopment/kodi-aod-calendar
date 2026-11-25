@@ -45,6 +45,11 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   const mode = () => (draft && typeof draft.mode === 'string' ? draft.mode : 'digital');
   const section = (name) => (draft && draft[name] && typeof draft[name] === 'object' ? draft[name] : {});
 
+  function dimLevel() {
+    const level = section('common').dim_level;
+    return typeof level === 'number' && Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
+  }
+
   function paintBackground() {
     const common = section('common');
     const back = common.background && typeof common.background === 'object' ? common.background : {};
@@ -56,8 +61,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       props.backgroundColor = normColor(back.value) || '#000000';
     }
     applyStyle(bg, props);
-    const level = typeof common.dim_level === 'number' && Number.isFinite(common.dim_level) ? Math.min(1, Math.max(0, common.dim_level)) : 0;
-    applyStyle(dim, { opacity: level });
+    applyStyle(dim, { opacity: dimLevel() });
   }
 
   /** Puts the sample band above or under the stage and shows the "a picture covers it" caption when it is under. */
@@ -125,7 +129,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       controls = analogControls(section('analog'), now);
       render();
     } else if (current === 'calendar') {
-      controls = calendarViewControls(section('calendar'), now, getAlarms(), getNextAlarm(), getSnoozeUntil());
+      controls = calendarViewControls(section('calendar'), now, getAlarms(), getNextAlarm(), getSnoozeUntil(), dimLevel());
       render();
     } else if (!document.hidden) {
       refetch();
