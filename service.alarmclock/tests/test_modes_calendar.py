@@ -11,7 +11,7 @@ from resources.lib import calendar_cache, log
 from resources.lib.aod import calendar_geometry as g
 from resources.lib.aod import formats, modes_calendar
 from resources.lib.aod.modes_calendar import CalendarMode, pill_texture_path, view_name, white_texture_path
-from tests.calendar_fakes import FakeWindow, all_day_event, cache_of, day_pill, event, month_pill
+from tests.calendar_fakes import FakeWindow, all_day_event, cache_of, day_pill, event, month_pill, week_pill
 from tests.helpers import T, make_alarm
 
 NOW = T(2026, 11, 14, 18, 30, 5)                                       # a Saturday
@@ -60,6 +60,7 @@ def labels_of(window):
 # --- small pure parts ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("cfg,expect", [({"view": "month"}, "month"), ({"view": "day"}, "day"), ({}, "day"),
+                                        ({"view": "week"}, "week"), ({"view": "Week"}, "day"), ({"view": ["week"]}, "day"),
                                         ({"view": None}, "day"), ({"view": "MONTH"}, "day"), ({"view": 3}, "day"),
                                         (None, "day"), ("month", "day")])
 def test_view_name_defaults_to_day(cfg, expect):
@@ -173,8 +174,8 @@ def test_the_12_hour_clock_keeps_am_pm_after_the_digits():
     assert w2.getControl(g.D_TIME).label == "6:30 PM"
 
 
-def test_the_seconds_tick_every_second_in_both_views():
-    for view, ids in (("day", DAY_HEADER), ("month", MONTH_HEADER)):
+def test_the_seconds_tick_every_second_in_all_three_views():
+    for view, ids in (("day", DAY_HEADER), ("month", MONTH_HEADER), ("week", (g.W_TIME, g.W_DATE, g.W_NEXT))):
         mode, w = make(cal_cfg(view=view))
         mode.tick(T(2026, 11, 14, 18, 30, 5))
         mode.tick(T(2026, 11, 14, 18, 30, 6))
@@ -550,3 +551,192 @@ def test_a_broken_event_does_not_break_the_calendar(monkeypatch):
     mode, w = make(reader=FakeReader(cache))
     mode.tick(NOW)
     assert day_pill(w, 0)[0] == "19:00 Fine"
+
+
+# --- the week view and the dim level ---------------------------------------------------------------------------------------
+
+WEEK_HEADER = (g.W_TIME, g.W_DATE, g.W_NEXT)                           # NOW is Saturday 14 November: the week of Mon 9 .. Sun 15
+
+
+def test_the_views_are_day_month_and_week():
+    assert modes_calendar.VIEWS == ("day", "month", "week") and modes_calendar.DEFAULT_VIEW == "day"
+
+
+def test_apply_publishes_the_week_view_and_switches_between_all_three():
+    mode, w = make(cal_cfg(view="week"))
+    assert w.props["calendar_view"] == "week"
+    for view in ("month", "day", "week", "garbage", "week"):
+        mode.apply(cal_cfg(view=view), [])
+        assert w.props["calendar_view"] == (view if view in modes_calendar.VIEWS else "day")
+
+
+def test_apply_prepares_only_the_week_view_when_it_is_active():
+    mode, w = make(cal_cfg(view="week"))
+    assert w.getControl(g.W_NOW).image.endswith("white.png")
+    assert w.getControl(g.W_TODAY).image.endswith(os.path.join("media", "pill.png"))
+    assert g.D_NOW not in w.controls and g.M_TODAY not in w.controls
+
+
+def test_the_week_header_shows_the_clock_the_date_range_and_the_next_alarm():
+    mode, w = make(cal_cfg(view="week"))
+    mode.tick(NOW)
+    assert w.getControl(g.W_TIME).label == "18:30:05"
+    assert w.getControl(g.W_DATE).label == "9 – 15 November"
+    assert w.getControl(g.W_NEXT).label == "Alarm Mon 06:30"
+    assert not any(c in w.controls and w.controls[c].calls for c in DAY_HEADER + MONTH_HEADER)
+
+
+def test_the_week_header_clock_respects_seconds_and_12_hour_format():
+    mode, w = make(cal_cfg(view="week", show_seconds=False, time_format="12h"))
+    mode.tick(NOW)
+    assert w.getControl(g.W_TIME).label == "6:30 PM"
+    mode2, w2 = make(cal_cfg(view="week"))
+    mode2.tick(T(2026, 11, 14, 18, 30, 5))
+    mode2.tick(T(2026, 11, 14, 18, 30, 6))
+    assert w2.getControl(g.W_TIME).label == "18:30:06"
+
+
+def test_the_week_header_adds_the_iso_week_number_only_for_monday_first():
+    mode, w = make(cal_cfg(view="week", week_numbers=True))
+    mode.tick(NOW)
+    assert w.getControl(g.W_DATE).label == "9 – 15 November  ·  Week 46"
+    mode, w = make(cal_cfg(view="week", week_numbers=True, first_day="sun"))
+    mode.tick(NOW)
+    assert w.getControl(g.W_DATE).label == "8 – 14 November"                              # Sun 8 .. Sat 14, no number
+
+
+def test_the_week_header_across_two_months_uses_the_short_names():
+    mode, w = make(cal_cfg(view="week"))
+    mode.tick(T(2026, 11, 30, 9, 0, 0))
+    assert w.getControl(g.W_DATE).label == "30 Nov – 6 Dec"
+
+
+def week_body_calls(w):
+    return w.total_calls(range(g.W_LINE_FIRST, g.W_LINE_FIRST + g.WEEK_HOUR_MARKS))
+
+
+def test_the_week_body_is_built_on_the_first_tick_and_then_only_when_the_minute_changes():
+    mode, w = make(cal_cfg(view="week"))
+    mode.tick(T(2026, 11, 14, 18, 30, 5))
+    built = week_body_calls(w)
+    assert built > 0
+    mode.tick(T(2026, 11, 14, 18, 30, 6))
+    mode.tick(T(2026, 11, 14, 18, 30, 59))
+    assert week_body_calls(w) == built
+    mode.tick(T(2026, 11, 14, 18, 31, 0))
+    assert week_body_calls(w) > built
+
+
+def test_the_week_rolls_to_the_next_week_at_the_end_of_the_week():
+    mode, w = make(cal_cfg(view="week"))
+    mode.tick(T(2026, 11, 15, 23, 59, 59))
+    assert w.getControl(g.W_HEAD_FIRST).label == "Mon 9" and w.getControl(g.W_DATE).label == "9 – 15 November"
+    mode.tick(T(2026, 11, 16, 0, 0, 0))
+    assert w.getControl(g.W_HEAD_FIRST).label == "Mon 16" and w.getControl(g.W_DATE).label == "16 – 22 November"
+
+
+def test_applying_a_config_redraws_the_week_and_a_first_day_change_moves_the_week():
+    mode, w = make(cal_cfg(view="week"))
+    mode.tick(NOW)
+    assert w.getControl(g.W_HEAD_FIRST).label == "Mon 9"
+    mode.apply(cal_cfg(view="week", first_day="sat"), [monday_alarm()])
+    mode.tick(NOW)
+    assert w.getControl(g.W_HEAD_FIRST).label == "Sat 14"                                # Sat 14 .. Fri 20
+
+
+def test_the_week_redraws_when_the_cache_changes():
+    first = cache_of(event("Standup", "2026-11-12T10:00:00", "2026-11-12T11:00:00"))
+    reader = FakeReader(first, polls=[True, False, True])
+    mode, w = make(cal_cfg(view="week"), reader=reader)
+    mode.tick(NOW)
+    assert week_pill(w, 3, 0)[0] == "10:00 Standup"
+    reader.cache = cache_of()
+    mode.tick(NOW)                                                                    # nothing changed: no redraw
+    assert week_pill(w, 3, 0)[3] is True
+    mode.tick(NOW)                                                                    # the file was replaced
+    assert week_pill(w, 3, 0)[3] is False
+
+
+def test_the_week_shows_the_color_key_with_two_enabled_calendars():
+    mode, w = make(cal_cfg(view="week", feeds=FEEDS))
+    mode.tick(NOW)
+    assert w.pill(g.W_KEY_IMG_FIRST, g.W_KEY_LBL_FIRST)[:4] == ("Work", "FF4FC3F7", "FF000000", True)
+    assert w.pill(g.W_KEY_IMG_FIRST + 1, g.W_KEY_LBL_FIRST + 1)[:4] == ("Family", "FF1565C0", "FFFFFFFF", True)
+
+
+def test_a_bad_first_day_does_not_raise_in_the_week_view(monkeypatch):
+    monkeypatch.setattr(log, "error", lambda *a: None)
+    mode, w = make(cal_cfg(view="week", first_day="tue"))
+    mode.tick(NOW)                                                                    # logged, the body is retried next tick
+    mode.tick(NOW)
+
+
+def test_the_week_view_survives_a_window_whose_controls_all_fail(monkeypatch):
+    monkeypatch.setattr(log, "error", lambda *a: None)
+
+    class Broken(FakeWindow):
+        def getControl(self, cid):
+            raise RuntimeError("no such control")
+
+    mode = CalendarMode(Broken(), cal_cfg(view="week"), alarms=[], names=formats.ENGLISH, addon_dir="/a")
+    mode.apply(cal_cfg(view="week"), [])
+    mode.tick(NOW)
+
+
+# --- dim level ----------------------------------------------------------------------------------------------------------------
+
+def test_dim_from_prefers_the_explicit_level_then_the_merged_config_then_the_default():
+    assert modes_calendar.dim_from({}, 0.3) == 0.3
+    assert modes_calendar.dim_from({"dim_level": 0.7}) == 0.7
+    assert modes_calendar.dim_from({"dim_level": 0.7}, 0.2) == 0.2
+    assert modes_calendar.dim_from({}) == 0.6                                           # config.DEFAULT_CONFIG dim_level
+    assert modes_calendar.dim_from(None) == 0.6
+    assert modes_calendar.dim_from({}, "dark") == 0.6 and modes_calendar.dim_from({"dim_level": None}, None) == 0.6
+    assert modes_calendar.dim_from({}, 5) == 1.0 and modes_calendar.dim_from({}, -1) == 0.0
+    assert modes_calendar.dim_from({}, True) == 0.6
+
+
+def pink_day():
+    return cache_of(event("Pink", "2026-11-14T19:00:00", "2026-11-14T20:00:00", "#F06292"))
+
+
+def test_pill_text_follows_the_dim_level_given_to_the_constructor_and_to_apply():
+    w = FakeWindow()
+    cfg = cal_cfg()
+    mode = CalendarMode(w, cfg, alarms=[], names=formats.ENGLISH, addon_dir="/a", reader=FakeReader(pink_day()),
+                        dim_level=0.0)
+    mode.apply(cfg, [])
+    mode.tick(NOW)
+    assert day_pill(w, 0)[1:3] == ("FFF06292", "FF000000")                                # no dim: black on pink
+    mode.apply(cfg, [], dim_level=0.6)                                                  # the window passes common.dim_level
+    mode.tick(NOW)
+    assert day_pill(w, 0)[1:3] == ("FFF06292", "FFFFFFFF")                              # dimmed: white reads better
+
+
+def test_pill_text_uses_the_dim_level_merged_into_the_calendar_config():
+    w = FakeWindow()
+    cfg = cal_cfg(dim_level=0.6)
+    mode = CalendarMode(w, cfg, alarms=[], names=formats.ENGLISH, addon_dir="/a", reader=FakeReader(pink_day()))
+    mode.apply(cfg, [])
+    mode.tick(NOW)
+    assert day_pill(w, 0)[2] == "FFFFFFFF"
+
+
+def test_without_a_dim_level_the_config_default_is_assumed():
+    mode, w = make(reader=FakeReader(pink_day()))                                       # what an unchanged window.py does
+    mode.tick(NOW)
+    assert day_pill(w, 0)[2] == "FFFFFFFF"                                              # 0.6, the default dim
+
+
+def test_the_dim_level_reaches_every_view():
+    for view, pill in (("day", lambda w: day_pill(w, 0)), ("month", lambda w: month_pill(w, 19, 0)),
+                       ("week", lambda w: week_pill(w, 5, 0))):
+        w = FakeWindow()
+        cfg = cal_cfg(view=view)
+        mode = CalendarMode(w, cfg, alarms=[], names=formats.ENGLISH, addon_dir="/a", reader=FakeReader(pink_day()))
+        mode.apply(cfg, [], dim_level=0.6)
+        mode.tick(NOW)
+        assert pill(w)[2] == "FFFFFFFF", view
+        mode.apply(cfg, [], dim_level=0.0)
+        mode.tick(NOW)
+        assert pill(w)[2] == "FF000000", view

@@ -40,12 +40,27 @@ def pools():
     yield "day pill lbl", g.D_PILL_LBL_FIRST, 30
     yield "day key img", g.D_KEY_IMG_FIRST, g.KEY_MAX
     yield "day key lbl", g.D_KEY_LBL_FIRST, g.KEY_MAX
+    yield "day half lines", g.D_HALF_FIRST, g.HALF_LINES
+    yield "week heads", g.W_HEAD_FIRST, g.WEEK_DAYS
+    yield "week markers", g.W_MARK_FIRST, g.WEEK_DAYS
+    yield "week allday img", g.W_ALLDAY_IMG_FIRST, g.WEEK_DAYS
+    yield "week allday lbl", g.W_ALLDAY_LBL_FIRST, g.WEEK_DAYS
+    yield "week allday more", g.W_ALLDAY_MORE_FIRST, g.WEEK_DAYS
+    yield "week lines", g.W_LINE_FIRST, g.WEEK_HOUR_MARKS
+    yield "week hours", g.W_HOUR_FIRST, g.WEEK_HOUR_MARKS
+    yield "week half lines", g.W_HALF_FIRST, g.WEEK_HALF_MARKS
+    yield "week pill img", g.W_PILL_IMG_FIRST, g.WEEK_DAYS * g.WEEK_DAY_POOL
+    yield "week pill lbl", g.W_PILL_LBL_FIRST, g.WEEK_DAYS * g.WEEK_DAY_POOL
+    yield "week more", g.W_MORE_FIRST, g.WEEK_DAYS * g.WEEK_MORE_PER_DAY
+    yield "week key img", g.W_KEY_IMG_FIRST, g.KEY_MAX
+    yield "week key lbl", g.W_KEY_LBL_FIRST, g.KEY_MAX
 
 
 def test_the_id_pools_never_overlap_each_other_or_the_ids_of_other_groups():
     taken = {}
-    singles = [g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT, g.M_TODAY,
-               g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE]
+    singles = [g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP, g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT,
+               g.M_TODAY, g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE, g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW,
+               g.W_TODAY]
     for cid in singles:
         assert cid not in taken
         taken[cid] = "single"
@@ -64,6 +79,46 @@ def test_the_day_pool_sizes_fit_their_id_blocks():
     assert g.D_PILL_IMG_FIRST + g.DAY_POOL <= g.D_PILL_LBL_FIRST and g.D_PILL_LBL_FIRST + g.DAY_POOL <= g.D_KEY_IMG_FIRST
 
 
+def test_the_week_pools_have_the_sizes_the_brief_asks_for():
+    assert (g.WEEK_DAYS, g.WEEK_DAY_COLUMNS, g.WEEK_DAY_POOL) == (7, 2, 8)
+    assert g.WEEK_DAYS * g.WEEK_DAY_POOL == 56 and g.WEEK_HOUR_MARKS == 25 and g.WEEK_HALF_MARKS == 24
+    assert g.HALF_LINES == 12                                                      # a 12 hour day window
+
+
+def test_the_week_ids_are_a_block_of_their_own_clear_of_every_other_view():
+    week = [first + i for name, first, count in pools() if name.startswith("week") for i in range(count)]
+    assert min(week) >= 11000 and max(week) < 11500
+    assert not set(week) & {first + i for name, first, count in pools() if not name.startswith("week")
+                            for i in range(count)}
+
+
+def test_the_week_grid_ends_above_the_color_key_and_the_music_band():
+    assert g.WEEK_GRID_BOTTOM < g.KEY_TOP < 930
+    assert g.WEEK_GRID_LEFT + g.WEEK_DAYS * g.WEEK_COL_W == g.SAFE_RIGHT
+    assert g.WEEK_GRID_H == g.WEEK_GRID_BOTTOM - g.WEEK_GRID_TOP
+    assert g.WEEK_GRID_BOTTOM + g.LINE_H // 2 <= g.KEY_TOP                          # the last hour label too
+
+
+def test_a_24_hour_week_still_has_a_readable_hour_spacing():
+    assert g.WEEK_GRID_H / 24.0 >= g.LINE_H                                           # one hour label per line
+
+
+def test_every_pill_is_tall_enough_for_descenders():
+    assert g.PILL_MIN_H >= 28 and g.MONTH_PILL_H >= g.PILL_MIN_H
+    assert g.MIN_EXTENT_PX == g.PILL_MIN_H + 2 and g.MIN_PILL_MINUTES * g.PX_PER_MINUTE == g.MIN_EXTENT_PX
+
+
+def test_three_month_pills_and_the_number_line_fit_a_cell():
+    used = g.NUM_HEIGHT + g.MONTH_CAP * (g.MONTH_PILL_H + g.PILL_GAP)
+    assert used <= g.CELL_HEIGHT
+    assert g.GRID_TOP + 5 * g.ROW_PITCH + g.CELL_HEIGHT < g.KEY_TOP
+
+
+def test_the_half_hour_line_is_fainter_than_the_hour_line():
+    assert int(g.HALF_LINE_TINT[:2], 16) < int(g.LINE_TINT[:2], 16)
+    assert g.HALF_LINE_TINT[2:] == g.LINE_TINT[2:] == "FFFFFF"
+
+
 def test_the_color_key_has_room_for_every_feed():
     assert g.KEY_MAX == config.MAX_FEEDS
 
@@ -73,7 +128,7 @@ def test_the_reserved_alarm_amber_is_the_marker_and_no_feed_may_use_it():
 
 
 def test_a_month_pill_fits_one_line_of_the_small_font():
-    assert g.MONTH_PILL_H >= 24
+    assert g.MONTH_PILL_H >= g.LINE_H
     assert g.MIN_PILL_MINUTES * g.PX_PER_MINUTE - 2 >= g.MONTH_PILL_H
 
 

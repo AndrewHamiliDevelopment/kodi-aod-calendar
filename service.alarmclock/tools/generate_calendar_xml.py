@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Generate the calendar control group (id 9200) of the AOD skin and write it into aod.xml.
 
-The group is ~600 near-identical controls: the month view (42 day boxes with a number, a "+N" label, an alarm marker
-and MONTH_CAP pills each) and the day view (hour lines and labels, all-day pills, the timed-pill pool, "+N" labels),
-all as fixed pools that Python only repositions, tints and fills. It is rendered from the ids and geometry in
+The group is ~900 near-identical controls: the month view (42 day boxes with a number, a "+N" label, an alarm marker
+and MONTH_CAP pills each), the day view (hour and half-hour lines, hour labels, all-day pills, the timed-pill pool, "+N"
+labels) and the week view (seven day columns: headers, all-day pills, hour and half-hour lines, a timed-pill pool per
+day, "+N" labels), all as fixed pools that Python only repositions, tints and fills. It is rendered from the ids and geometry in
 resources/lib/aod/calendar_geometry.py (and calendar_layout.month_pill_rect), so the pill cap, the day view's pool and
 the font are one-line changes there. The region of aod.xml between the marker comments below is replaced; tests
 assert the committed XML contains render_group() verbatim, so the file cannot drift from this generator.
@@ -37,7 +38,10 @@ INDENT = "      "                      # the group is a child of the root group 
 
 MODE_CONDITION = "String.IsEqual(Window.Property(mode),calendar)"
 MONTH_CONDITION = "String.IsEqual(Window.Property(calendar_view),month)"
-DAY_CONDITION = "!String.IsEqual(Window.Property(calendar_view),month)"       # the default view when unset
+WEEK_CONDITION = "String.IsEqual(Window.Property(calendar_view),week)"
+# the default view when unset (or anything else)
+DAY_CONDITION = ("!String.IsEqual(Window.Property(calendar_view),month) + "
+                 "!String.IsEqual(Window.Property(calendar_view),week)")
 
 
 def _pad(depth: int) -> str:
@@ -131,6 +135,8 @@ def day_body(depth: int) -> List[str]:
     lines += _label(g.D_NEXT, g.D_NEXT_RECT, g.FONT_INFO, g.SOFT, "right", depth)
     for i in range(g.HOUR_LABELS):
         lines += _image(g.D_LINE_FIRST + i, Rect(g.LINE_LEFT, g.TL_TOP, g.SAFE_RIGHT - g.LINE_LEFT, 1), depth)
+    for i in range(g.HALF_LINES):
+        lines += _image(g.D_HALF_FIRST + i, Rect(g.LINE_LEFT, g.TL_TOP, g.SAFE_RIGHT - g.LINE_LEFT, 1), depth)
     for i in range(g.HOUR_LABELS):
         lines += _label(g.D_HOUR_FIRST + i,
                         Rect(g.HOUR_LABEL_LEFT, g.TL_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
@@ -150,11 +156,49 @@ def day_body(depth: int) -> List[str]:
     return lines
 
 
+# --- week view -----------------------------------------------------------------------------------------------------------------
+
+def week_body(depth: int) -> List[str]:
+    lines = []              # type: List[str]
+    width = g.WEEK_DAYS * g.WEEK_COL_W
+    lines += _image(g.W_TODAY, lay.week_today_rect(0), depth, rounded=True)
+    for i in range(g.WEEK_HALF_MARKS):
+        lines += _image(g.W_HALF_FIRST + i, Rect(g.WEEK_GRID_LEFT, g.WEEK_GRID_TOP, width, 1), depth)
+    for i in range(g.WEEK_HOUR_MARKS):
+        lines += _image(g.W_LINE_FIRST + i, Rect(g.WEEK_GRID_LEFT, g.WEEK_GRID_TOP, width, 1), depth)
+    for i in range(g.WEEK_HOUR_MARKS):
+        lines += _label(g.W_HOUR_FIRST + i,
+                        Rect(g.HOUR_LABEL_LEFT, g.WEEK_GRID_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
+                        g.FONT_SMALL, g.SOFT, "right", depth)
+    lines += _label(g.W_TIME, g.W_TIME_RECT, g.FONT_TIME, g.WHITE, "left", depth)
+    lines += _label(g.W_DATE, g.W_DATE_RECT, g.FONT_INFO, g.WHITE, "left", depth)
+    lines += _label(g.W_NEXT, g.W_NEXT_RECT, g.FONT_INFO, g.SOFT, "right", depth)
+    for i in range(g.WEEK_DAYS):
+        lines += _label(g.W_HEAD_FIRST + i, lay.week_head_rect(i), g.FONT_SMALL, g.SOFT, "center", depth)
+    for i in range(g.WEEK_DAYS):
+        lines += _image(g.W_MARK_FIRST + i, lay.week_marker_rect(i), depth)
+    allday = [Rect(lay.week_area(i)[0], g.WEEK_ALLDAY_TOP, lay.week_area(i)[1], g.WEEK_ALLDAY_H)
+              for i in range(g.WEEK_DAYS)]
+    lines += _pill_pool(g.W_ALLDAY_IMG_FIRST, g.W_ALLDAY_LBL_FIRST, allday, depth)
+    for i in range(g.WEEK_DAYS):
+        lines += _label(g.W_ALLDAY_MORE_FIRST + i, lay.week_all_day_more_rect(i), g.FONT_SMALL, g.SOFT, "right", depth)
+    timed = [Rect(lay.week_area(day)[0], g.WEEK_GRID_TOP, lay.week_area(day)[1], g.PILL_MIN_H)
+             for day in range(g.WEEK_DAYS) for _ in range(g.WEEK_DAY_POOL)]
+    lines += _pill_pool(g.W_PILL_IMG_FIRST, g.W_PILL_LBL_FIRST, timed, depth)
+    lines += _image(g.W_NOW, Rect(g.WEEK_GRID_LEFT, g.WEEK_GRID_TOP, g.WEEK_COL_W, g.NOW_HEIGHT), depth)
+    for i in range(g.WEEK_DAYS * g.WEEK_MORE_PER_DAY):
+        strip = lay.week_more_rect(i // g.WEEK_MORE_PER_DAY, 0, *g.WEEK_DEFAULT_RANGE)
+        lines += _label(g.W_MORE_FIRST + i, strip, g.FONT_SMALL, g.SOFT, "right", depth)
+    lines += _key_pool(g.W_KEY_IMG_FIRST, g.W_KEY_LBL_FIRST, depth)
+    return lines
+
+
 def render_group() -> str:
     lines = [INDENT + '<control type="group" id="%d">' % g.ID_GROUP,
              INDENT + "  <visible>%s</visible>" % MODE_CONDITION]
     lines += _group(g.ID_MONTH_GROUP, MONTH_CONDITION, month_body(2), 1)
     lines += _group(g.ID_DAY_GROUP, DAY_CONDITION, day_body(2), 1)
+    lines += _group(g.ID_WEEK_GROUP, WEEK_CONDITION, week_body(2), 1)
     lines.append(INDENT + "</control>")
     return "\n".join(lines)
 

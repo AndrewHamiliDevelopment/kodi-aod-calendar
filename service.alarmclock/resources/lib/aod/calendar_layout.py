@@ -1,9 +1,9 @@
 """Pure layout maths of the calendar views: no Kodi, no clock, no I/O.
 
 Everything the TV views decide lives here and is tested without Kodi: which text color a pill gets, how a title is
-truncated, how many pills a month day shows and what "+N" says, the sliding 12 hour window of the day view, which
-events sit side by side, where each pill goes in pixels, and how a row of pills (all-day events, the color key) is
-laid out. The Kodi side (calendar_views.py) only applies the answers to controls.
+truncated, how many pills a month day shows and what "+N" says, the sliding 12 hour window of the day view, the fitted
+time range and the day columns of the week view, which events sit side by side, where each pill goes in pixels, and how
+a row of pills (all-day events, the color key) is laid out. The Kodi side (calendar_views.py) only applies the answers to controls.
 
 Events are the dicts of resources/lib/calendar_cache.py (`feed_id`, `color`, `title`, `start`, `end` as naive local
 ISO strings, `all_day`, an all-day `end` being exclusive). They are never changed here. Titles are cleaned of
@@ -49,7 +49,7 @@ def _linear(channel: int) -> float:
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
-def luminance(rgb: Tuple[int, int, int]) -> float:
+def luminance(rgb: Tuple[float, float, float]) -> float:
     """WCAG relative luminance, 0.0 (black) to 1.0 (white)."""
     r, gr, b = (_linear(c) for c in rgb)
     return 0.2126 * r + 0.7152 * gr + 0.0722 * b
@@ -61,10 +61,24 @@ def contrast_ratio(first: float, second: float) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def text_color_for(fill: Any) -> str:
-    """Black or white text (AARRGGBB), whichever contrasts better with the fill color ('#RRGGBB')."""
-    lum = luminance(parse_color(fill))
-    return BLACK_TEXT if contrast_ratio(lum, 0.0) >= contrast_ratio(1.0, lum) else WHITE_TEXT
+def clamp_dim(dim: Any) -> float:
+    """The dim level (0.0 none, 1.0 black) as a float in 0..1; anything that is not a number is 0.0."""
+    if isinstance(dim, bool) or not isinstance(dim, (int, float)) or dim != dim:
+        return 0.0
+    return min(1.0, max(0.0, float(dim)))
+
+
+def text_color_for(fill: Any, dim: Any = 0.0) -> str:
+    """Black or white text (AARRGGBB) for a pill of `fill` ('#RRGGBB'), whichever has the better WCAG contrast AS SEEN.
+
+    The AOD dim overlay (a black image over the whole window, alpha = dim level) multiplies every channel of what is
+    under it by k = 1 - dim, the pill and the text alike. So the contrast is measured between the pill as it appears
+    (each channel of the fill times k) and the text as it appears (black stays black, white becomes (255k, 255k,
+    255k)); black wins ties. With dim 0 this is the plain contrast against the fill (backwards compatible)."""
+    k = 1.0 - clamp_dim(dim)
+    pill = luminance(tuple(c * k for c in parse_color(fill)))
+    white = luminance((255.0 * k,) * 3)
+    return BLACK_TEXT if contrast_ratio(pill, 0.0) >= contrast_ratio(white, pill) else WHITE_TEXT
 
 
 def fill_color(color: Any) -> str:
@@ -125,16 +139,17 @@ def parse_local(text: Any) -> Optional[datetime]:
     return value.replace(tzinfo=None) if value.tzinfo is not None else value
 
 
-def pill_label(event: Dict[str, Any], time_format: str, max_chars: int) -> str:
+def pill_label(event: Dict[str, Any], time_format: str, max_chars: int, min_title: int = 1) -> str:
     """The text of an event pill: the title for an all-day event, "09:30 Title" for a timed one, at most `max_chars`
-    long. The start time is never cut, the title is."""
+    long. The start time is never cut, the title is; when fewer than `min_title` characters of the title would fit,
+    the title is left out and only the time is shown (a narrow pill)."""
     title = clean_text(event.get("title")) or NO_TITLE
     start = None if event.get("all_day") is True else parse_local(event.get("start"))
     if start is None:
         return truncate(title, max_chars)
     prefix = clock_text(start, time_format)
     room = max_chars - len(prefix) - 1
-    if room < 1:
+    if room < max(1, min_title):
         return truncate(prefix, max_chars)
     return prefix + " " + truncate(title, room)
 
@@ -291,17 +306,30 @@ def window_events(cache: Dict[str, Any], start: datetime, minutes: int = g.WINDO
     return out
 
 
-def hour_marks(start: datetime, minutes: int = g.WINDOW_MINUTES) -> List[Tuple[datetime, int]]:
-    """(the hour, minutes from the window start) of every full hour inside the window, at most HOUR_LABELS."""
-    first = start.replace(minute=0, second=0, microsecond=0)
+def _marks(start: datetime, minutes: float, minute: int, limit: int, inclusive: bool) -> List[Tuple[datetime, int]]:
+    first = start.replace(minute=minute, second=0, microsecond=0)
     if first < start:
         first += timedelta(hours=1)
+    end = start + timedelta(minutes=minutes)
     out = []                # type: List[Tuple[datetime, int]]
     mark = first
-    while mark < start + timedelta(minutes=minutes) and len(out) < g.HOUR_LABELS:
+    while (mark <= end if inclusive else mark < end) and len(out) < limit:
         out.append((mark, int(round((mark - start).total_seconds() / 60.0))))
         mark += timedelta(hours=1)
     return out
+
+
+def hour_marks(start: datetime, minutes: float = g.WINDOW_MINUTES, limit: int = g.HOUR_LABELS,
+               inclusive: bool = False) -> List[Tuple[datetime, int]]:
+    """(the hour, minutes from the window start) of every full hour inside the window, at most `limit`. `inclusive`
+    also marks an hour that falls exactly on the end of the window (the week view's closing line)."""
+    return _marks(start, minutes, 0, limit, inclusive)
+
+
+def half_marks(start: datetime, minutes: float = g.WINDOW_MINUTES, limit: int = g.HALF_LINES,
+               inclusive: bool = False) -> List[Tuple[datetime, int]]:
+    """(the time, minutes from the window start) of every half hour (:30) inside the window, at most `limit`."""
+    return _marks(start, minutes, 30, limit, inclusive)
 
 
 @dataclass(frozen=True)
@@ -343,16 +371,17 @@ def _entry(event: Any, win_start: datetime, minutes: int, min_minutes: int, inde
     return _Entry(event, lo, lo + length, index)
 
 
-def plan_timed(events: Iterable[Any], win_start: datetime, *, minutes: int = g.WINDOW_MINUTES,
-               columns: int = g.DAY_COLUMNS, min_minutes: int = g.MIN_PILL_MINUTES,
-               limit: int = g.DAY_POOL) -> DayPlan:
+def plan_timed(events: Iterable[Any], win_start: datetime, *, minutes: float = g.WINDOW_MINUTES,
+               columns: int = g.DAY_COLUMNS, min_minutes: float = g.MIN_PILL_MINUTES,
+               limit: int = g.DAY_POOL, more_limit: int = g.MORE_LABELS) -> DayPlan:
     """Place the timed events of the window.
 
     An event is drawn from its start for its duration, but never shorter than `min_minutes` (a pill must hold one line
     of text), clipped to the window. Events whose DRAWN extents overlap form a cluster and sit side by side in up to
     `columns` columns (first free column, in start order); a cluster's pills share its width. Events that need a
     further column, and everything beyond `limit` pills, are not drawn: they are counted per hour band in `more`
-    ("+N at that hour")."""
+    ("+N at that hour"); more than `more_limit` hour bands merge their counts into the last label. Day and week views
+    share this: the day view passes its 12 hour window, the week view one day's fitted range and its own column count."""
     entries = []
     for index, event in enumerate(events):
         entry = _entry(event, win_start, minutes, min_minutes, index)
@@ -398,25 +427,188 @@ def plan_timed(events: Iterable[Any], win_start: datetime, *, minutes: int = g.W
         when = win_start + timedelta(minutes=entry.start)
         band = max(0.0, (when.replace(minute=0, second=0, microsecond=0) - win_start).total_seconds() / 60.0)
         bands[band] = bands.get(band, 0) + 1
-    more = sorted(bands.items())[:g.MORE_LABELS]
+    more = sorted(bands.items())
+    if len(more) > max(0, more_limit):
+        keep = max(0, more_limit - 1)
+        more = more[:keep] + ([(more[keep][0], sum(count for _, count in more[keep:]))] if more_limit > 0 else [])
     return DayPlan([TimedPill(en.event, col, used, en.start, en.end) for en, col, used in placed], more)
 
 
-def timed_pill_rect(pill: TimedPill) -> Rect:
-    """Pixel rectangle of a timed pill (a 1 px gap above and below separates neighbours)."""
+def timed_pill_rect(pill: TimedPill, *, left: int = g.PILLS_LEFT, width: int = g.PILLS_WIDTH, top: int = g.TL_TOP,
+                    px_per_minute: float = g.PX_PER_MINUTE) -> Rect:
+    """Pixel rectangle of a timed pill in an area `width` wide whose time axis starts at `top` (a 1 px gap above and
+    below separates neighbours). Defaults are the day view's; the week view passes its day column and scale."""
     cols = max(1, pill.columns)
-    width = (g.PILLS_WIDTH - g.COLUMN_GAP * (cols - 1)) // cols
-    top = g.TL_TOP + int(round(pill.start * g.PX_PER_MINUTE)) + 1
-    height = max(1, int(round((pill.end - pill.start) * g.PX_PER_MINUTE)) - 2)
-    return Rect(g.PILLS_LEFT + pill.column * (width + g.COLUMN_GAP), top, width, height)
+    each = (width - g.COLUMN_GAP * (cols - 1)) // cols
+    y = top + int(round(pill.start * px_per_minute)) + 1
+    height = max(1, int(round((pill.end - pill.start) * px_per_minute)) - 2)
+    return Rect(left + pill.column * (each + g.COLUMN_GAP), y, each, height)
 
 
-def line_y(minutes_from_start: float) -> int:
-    """The y of a time that is `minutes_from_start` after the window start."""
-    return g.TL_TOP + int(round(minutes_from_start * g.PX_PER_MINUTE))
+def line_y(minutes_from_start: float, top: int = g.TL_TOP, px_per_minute: float = g.PX_PER_MINUTE) -> int:
+    """The y of a time that is `minutes_from_start` after the start of an axis that begins at `top`."""
+    return top + int(round(minutes_from_start * px_per_minute))
 
 
 def more_label_rect(minutes_from_start: float) -> Rect:
     """The "+N" label of an hour band, in the strip at the right end of the timeline, kept inside the timeline."""
     top = min(line_y(minutes_from_start), g.TL_BOTTOM - g.LINE_H)
     return Rect(g.PILLS_RIGHT, top, g.MORE_WIDTH, g.LINE_H)
+
+
+# --- the week view ------------------------------------------------------------------------------------------------------------
+# The week shows seven day columns under one shared time axis. The axis (the visible range) is fitted to the week's timed
+# events; each day is then planned like the day view's window (plan_timed) with that day's midnight plus the range start as
+# the window start, the range as its length and WEEK_DAY_COLUMNS columns.
+
+def _floor_step(minutes: float, step: int = g.WEEK_STEP) -> int:
+    return int(minutes // step) * step
+
+
+def _ceil_step(minutes: float, step: int = g.WEEK_STEP) -> int:
+    return -int(-minutes // step) * step
+
+
+def timed_events(events: Iterable[Any]) -> List[Dict[str, Any]]:
+    """The timed (not all-day) events of a list, in order."""
+    return [e for e in events if isinstance(e, dict) and e.get("all_day") is not True]
+
+
+def week_range(days: Sequence[date], timed_by_day: Sequence[Sequence[Any]]) -> Tuple[int, int]:
+    """The visible time range of the week as (start, end) in minutes after midnight, both on the half hour.
+
+    It runs from the earliest start to the latest end of the week's timed events, each clipped to its own day (an event
+    over midnight counts to 24:00 on the first day and from 00:00 on the next), rounded out to the half hour. It is at
+    least WEEK_MIN_MINUTES (8 h) long: a shorter span is expanded around the events (centred, then kept inside 00:00 to
+    24:00). A week without timed events shows WEEK_DEFAULT_RANGE (08:00 to 18:00). The longest range is 24 h."""
+    lo_all, hi_all = None, None
+    for day, events in zip(days, timed_by_day):
+        day_start = datetime.combine(day, dtime.min)
+        day_end = day_start + timedelta(days=1)
+        for event in events:
+            start, end = parse_local(event.get("start")), parse_local(event.get("end"))
+            if start is None or end is None:
+                continue
+            first, last = max(start, day_start), min(max(start, end), day_end)
+            lo = (first - day_start).total_seconds() / 60.0
+            hi = max((last - day_start).total_seconds() / 60.0, lo + 1.0)
+            lo_all = lo if lo_all is None else min(lo_all, lo)
+            hi_all = hi if hi_all is None else max(hi_all, hi)
+    if lo_all is None or hi_all is None:
+        return g.WEEK_DEFAULT_RANGE
+    lo, hi = _floor_step(lo_all), min(_ceil_step(hi_all), 24 * 60)
+    if hi - lo < g.WEEK_MIN_MINUTES:
+        lo = _floor_step((lo + hi) / 2.0 - g.WEEK_MIN_MINUTES / 2.0)
+        hi = lo + g.WEEK_MIN_MINUTES
+        if lo < 0:
+            lo, hi = 0, g.WEEK_MIN_MINUTES
+        elif hi > 24 * 60:
+            lo, hi = 24 * 60 - g.WEEK_MIN_MINUTES, 24 * 60
+    return lo, hi
+
+
+def week_scale(lo: int, hi: int) -> float:
+    """Pixels per minute of the week grid: its fixed height divided by the visible range."""
+    return g.WEEK_GRID_H / float(max(1, hi - lo))
+
+
+def week_min_minutes(px_per_minute: float) -> float:
+    """The shortest drawn pill (MIN_EXTENT_PX) in minutes at this scale."""
+    return g.MIN_EXTENT_PX / px_per_minute
+
+
+def week_column_left(index: int) -> int:
+    return g.WEEK_GRID_LEFT + g.WEEK_COL_W * index
+
+
+def week_area(index: int, with_more: bool = False) -> Tuple[int, int]:
+    """(left, width) of the area the timed pills of a day column use; narrower when the column has a "+N" strip."""
+    width = g.WEEK_COL_W - 2 * g.WEEK_COL_INSET - (g.WEEK_MORE_W if with_more else 0)
+    return week_column_left(index) + g.WEEK_COL_INSET, width
+
+
+def week_day_plan(events: Iterable[Any], day: date, lo: int, hi: int) -> DayPlan:
+    """The timed events of one day placed in the fitted range."""
+    start = datetime.combine(day, dtime.min) + timedelta(minutes=lo)
+    return plan_timed(timed_events(events), start, minutes=hi - lo, columns=g.WEEK_DAY_COLUMNS,
+                      min_minutes=week_min_minutes(week_scale(lo, hi)), limit=g.WEEK_DAY_POOL,
+                      more_limit=g.WEEK_MORE_PER_DAY)
+
+
+def week_pill_rect(pill: TimedPill, index: int, lo: int, hi: int, with_more: bool = False) -> Rect:
+    left, width = week_area(index, with_more)
+    return timed_pill_rect(pill, left=left, width=width, top=g.WEEK_GRID_TOP, px_per_minute=week_scale(lo, hi))
+
+
+def week_line_y(minutes_from_start: float, lo: int, hi: int) -> int:
+    return line_y(minutes_from_start, g.WEEK_GRID_TOP, week_scale(lo, hi))
+
+
+def week_more_rect(index: int, minutes: float, lo: int, hi: int) -> Rect:
+    """The "+N" label of an hour band in a day column: in the strip at the column's right end, inside the grid."""
+    top = min(week_line_y(minutes, lo, hi), g.WEEK_GRID_BOTTOM - g.LINE_H)
+    return Rect(week_column_left(index) + g.WEEK_COL_W - g.WEEK_COL_INSET - g.WEEK_MORE_W, top, g.WEEK_MORE_W, g.LINE_H)
+
+
+def week_now_rect(index: int, now: datetime, lo: int, hi: int) -> Optional[Rect]:
+    """The red line across today's column, or None when now is outside the visible range."""
+    minute = now.hour * 60 + now.minute
+    if not lo <= minute <= hi:
+        return None
+    return Rect(week_column_left(index), week_line_y(minute - lo, lo, hi) - g.NOW_HEIGHT // 2, g.WEEK_COL_W,
+                g.NOW_HEIGHT)
+
+
+def week_today_rect(index: int) -> Rect:
+    """The highlight behind today's column, from its header down to the bottom of the grid."""
+    return Rect(week_column_left(index) + g.WEEK_COL_INSET, g.WEEK_HEAD_TOP, g.WEEK_COL_W - 2 * g.WEEK_COL_INSET,
+                g.WEEK_GRID_BOTTOM - g.WEEK_HEAD_TOP)
+
+
+def week_head_rect(index: int) -> Rect:
+    return Rect(week_column_left(index), g.WEEK_HEAD_TOP, g.WEEK_COL_W, g.WEEK_HEAD_H)
+
+
+def week_marker_rect(index: int) -> Rect:
+    """The amber alarm-day square at the right end of a day header."""
+    return Rect(week_column_left(index) + g.WEEK_COL_W - g.WEEK_COL_INSET - 4 - g.WEEK_MARKER_SIZE,
+                g.WEEK_HEAD_TOP + (g.WEEK_HEAD_H - g.WEEK_MARKER_SIZE) // 2, g.WEEK_MARKER_SIZE, g.WEEK_MARKER_SIZE)
+
+
+def week_all_day(events: Sequence[Any], index: int) -> Tuple[Optional[RowItem], int]:
+    """The all-day pill of a day column and the number of further all-day events ("+N"). The pill leaves room for the
+    "+N" label when there is one."""
+    shown = [e for e in events if isinstance(e, dict) and e.get("all_day") is True]
+    if not shown:
+        return None, 0
+    extra = len(shown) - 1
+    left, width = week_area(index, extra > 0)
+    rect = Rect(left, g.WEEK_ALLDAY_TOP, width, g.WEEK_ALLDAY_H)
+    text = truncate(shown[0].get("title") or NO_TITLE, chars_for_width(text_rect(rect).width))
+    return RowItem(text, rect), extra
+
+
+def week_all_day_more_rect(index: int) -> Rect:
+    return Rect(week_column_left(index) + g.WEEK_COL_W - g.WEEK_COL_INSET - g.WEEK_MORE_W, g.WEEK_ALLDAY_TOP,
+                g.WEEK_MORE_W, g.WEEK_ALLDAY_H)
+
+
+def week_range_text(days: Sequence[date], names: Any) -> str:
+    """"23 – 29 November" within one month, "30 Nov – 6 Dec" across two (localized names from `names`)."""
+    first, last = days[0], days[-1]
+    if (first.year, first.month) == (last.year, last.month):
+        return "%s – %s" % (formats.format_date(first, "d", names), formats.format_date(last, "d MMMM", names))
+    return "%s – %s" % (formats.format_date(first, "d MMM", names), formats.format_date(last, "d MMM", names))
+
+
+def week_title(days: Sequence[date], names: Any, first_day: str, show_number: bool) -> str:
+    """The header's date text: the range, plus "Week 48" (ISO) when wanted and the week starts on Monday."""
+    text = week_range_text(days, names)
+    if show_number and first_day == "mon":
+        text += "  ·  Week %d" % days[0].isocalendar()[1]
+    return text
+
+
+def week_head_text(day: date, names: Any) -> str:
+    """"Mon 23" above a day column."""
+    return formats.format_date(day, "ddd d", names)
