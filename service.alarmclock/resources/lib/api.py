@@ -1,4 +1,4 @@
-"""REST routes for state, alarms, display (AOD), playback options and music options (SPEC section 8).
+"""REST routes for state, alarms, display (AOD), playback options, music options and calendar feeds (SPEC section 8).
 
 Thin handlers over `ConfigStore.update`, the alarm engine and the AOD port. Hard rules (SPEC section 2):
  * this module never touches the player or the volume. The one route that makes sound is
@@ -29,12 +29,19 @@ Conventions:
    one store. PUT replaces all three (all keys required, real booleans only, unknown keys 422); only values that
    changed are written; a failing write restores the ones already written and answers the generic 500. Without a
    settings port both routes answer 503 `unavailable`. They never touch the player or the config file;
- * the AOD routes accept bodies up to 256 KiB (custom layer sets, previews); every other route keeps 64 KiB.
+ * the AOD routes accept bodies up to 256 KiB (custom layer sets, previews); every other route keeps 64 KiB;
+ * the calendar feeds live in `aod.calendar.feeds` and are edited with `PUT /api/aod` (same 422 `invalid` answers, the
+   message names the field, e.g. `aod.calendar.feeds[1].poll_minutes: must be between 15 and 1440`, and never the URL).
+   A PUT whose `calendar` section omits `view` or `feeds` keeps the stored ones, so an editor that does not know the
+   feeds cannot wipe them. `GET /api/calendar/status` and the two refresh routes (202, they only make a fetch due) go
+   through `ApiDeps.calendar`; without one they answer 503 `unavailable`. A feed URL is a secret: no error message and
+   no log line of this module contains it, and the preview sent to the TV carries no feed URL.
 
 `register_routes` must run before the `ApiServer` is built (the server snapshots the router).
 """
 from __future__ import annotations
 
+import copy
 import functools
 import os
 import re
@@ -77,6 +84,16 @@ class AodPort(Protocol):
     def config_changed(self) -> None: ...
 
 
+class CalendarPort(Protocol):
+    """The part of the calendar poller the routes use."""
+
+    def status(self) -> list: ...
+
+    def refresh(self, feed_id: Optional[str] = None) -> list: ...
+
+    def config_changed(self) -> None: ...
+
+
 class MusicSettingsPort(Protocol):
     """The part of the service's SettingsPort the music routes use."""
 
@@ -97,6 +114,7 @@ class ApiDeps:
     clock: Callable[[], float] = time.monotonic            # test-alarm rate limit
     now: Callable[[], datetime] = datetime.now             # default `now` of /api/aod/controls (naive local)
     settings: Optional[MusicSettingsPort] = None           # add-on settings for /api/music; None -> 503
+    calendar: Optional[CalendarPort] = None                # the iCal feed poller for /api/calendar/*; None -> 503
 
 
 # --- small helpers ---------------------------------------------------------------------------------------
@@ -171,6 +189,31 @@ def _mapped(handler: Callable[[Request], Response]) -> Callable[[Request], Respo
 def _normalized_aod(value: Any) -> Dict[str, Any]:
     """Validate an aod section with the store's own validator (a copy; paths start with `aod.`)."""
     return config.validate({"aod": value})["aod"]
+
+
+def _keep_calendar_extras(data: Any, current_aod: Dict[str, Any]) -> Any:
+    """`PUT /api/aod` replaces the whole display section, but `aod.calendar.view` and `aod.calendar.feeds` are kept when
+    the body leaves them out (a client written before the feeds existed must not erase them). A body that is not an
+    object, or a `calendar` that is not an object, is returned unchanged (validation then rejects it)."""
+    if not isinstance(data, dict):
+        return data
+    calendar = data.get("calendar", {})
+    if not isinstance(calendar, dict):
+        return data
+    merged = dict(calendar)
+    for key in ("view", "feeds"):
+        if key not in merged:
+            merged[key] = copy.deepcopy(current_aod["calendar"][key])
+    out = dict(data)
+    out["calendar"] = merged
+    return out
+
+
+def _without_feed_urls(aod_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The preview goes to the TV process through a window property that other add-ons can read: no feed URL in it."""
+    for feed in (aod_cfg.get("calendar") or {}).get("feeds", []):
+        feed.pop("url", None)
+    return aod_cfg
 
 
 def _alarm_input(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -351,10 +394,12 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
 
     def put_aod(req: Request) -> Response:
         data = _body(req)
-        saved = store.update(lambda cfg: cfg.__setitem__("aod", data))
+        saved = store.update(lambda cfg: cfg.__setitem__("aod", _keep_calendar_extras(data, cfg["aod"])))
         # the config is saved: a failing port must not turn that into an error answer
         port_call("preview(None)", aod.preview, None)  # a saved config replaces any draft on the TV
         port_call("config_changed", aod.config_changed)
+        if deps.calendar is not None:
+            port_call("calendar.config_changed", deps.calendar.config_changed)   # feeds added, removed or changed
         return Response(body=saved["aod"])
 
     def open_aod(req: Request) -> Response:
@@ -376,7 +421,7 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
         if draft is None:
             shown = port_call("preview(None)", aod.preview, None)
         elif isinstance(draft, dict):
-            shown = port_call("preview", aod.preview, _normalized_aod(draft))
+            shown = port_call("preview", aod.preview, _without_feed_urls(_normalized_aod(draft)))
         else:
             raise _invalid("aod: must be an object or null")
         if not shown:
@@ -491,6 +536,31 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
                 raise                                    # the server answers a generic 500 and logs the cause
             return Response(body=read_music(settings))
 
+    # calendar feeds ------------------------------------------------------------------------------------------
+
+    def calendar_port() -> CalendarPort:
+        if deps.calendar is None:
+            raise HttpError(503, "unavailable", "The calendar feeds are not available")
+        return deps.calendar
+
+    def calendar_status(req: Request) -> Response:
+        return Response(body={"feeds": calendar_port().status()})
+
+    def calendar_refresh_all(req: Request) -> Response:
+        queued = calendar_port().refresh()
+        return Response(202, {"ok": True, "queued": len(queued)})
+
+    def calendar_refresh_one(req: Request) -> Response:
+        port = calendar_port()
+        feed_id = req.params["id"]
+        feed = next((f for f in store.get()["aod"]["calendar"]["feeds"] if f["id"] == feed_id), None)
+        if feed is None:
+            raise HttpError(404, "not_found", "No such calendar feed")
+        if not feed["enabled"]:
+            raise HttpError(409, "feed_disabled", "The feed is disabled")
+        queued = port.refresh(feed_id)
+        return Response(202, {"ok": True, "queued": len(queued)})
+
     route("GET", "/api/state", get_state)
     route("GET", "/api/alarms", list_alarms)
     route("POST", "/api/alarms", create_alarm)
@@ -511,3 +581,6 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
     route("PUT", "/api/playback", put_playback)
     route("GET", "/api/music", get_music)
     route("PUT", "/api/music", put_music)
+    route("GET", "/api/calendar/status", calendar_status)
+    route("POST", "/api/calendar/refresh", calendar_refresh_all)
+    route("POST", "/api/calendar/feeds/{id}/refresh", calendar_refresh_one)

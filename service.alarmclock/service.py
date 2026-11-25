@@ -22,7 +22,7 @@ import xbmc
 import xbmcaddon
 import xbmcvfs
 
-from resources.lib import config, ipc, log
+from resources.lib import calendar_cache, config, ipc, log
 from resources.lib.api import ApiDeps, register_routes
 from resources.lib.api_uploads import register_upload_routes
 from resources.lib.aod.auto_open import AutoOpener, RingingOpener
@@ -30,6 +30,7 @@ from resources.lib.aod.music_settings import MusicSettingsReader
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine, UiPort
 from resources.lib.httpcore import MAX_EXTRA_HOSTS, Router, parse_host_list
+from resources.lib.ical_poller import CalendarPoller
 from resources.lib.kodi_ui import KodiAodPort, KodiUi
 from resources.lib.media import Media
 from resources.lib.playback import Playback
@@ -130,6 +131,8 @@ class Services:
     auto_opener: Optional[AutoOpener] = None
     ringing_opener: Optional[RingingOpener] = None
     media: Optional[Media] = None    # uploaded images; the one Media object the web server serves and stores through
+    calendar: Optional[CalendarPoller] = None    # the iCal feed poller (its own thread, started by run())
+    calendar_revision: int = field(default=-1, repr=False)   # the config revision the poller was last told about
 
     def _notify(self, message: str) -> None:
         try:
@@ -163,6 +166,7 @@ class Services:
         except Exception:
             log.error("config reload failed: %s", traceback.format_exc())
         self._notice_config_problem()
+        self._calendar_tick()
         try:
             self.engine.tick()
         except Exception:
@@ -177,6 +181,16 @@ class Services:
                 self.ringing_opener.tick()
             except Exception:
                 log.error("ringing-open tick failed: %s", traceback.format_exc())
+
+    def _calendar_tick(self) -> None:
+        """Tell the calendar poller when the config changed (an integer compare; the poller does the work on its own
+        thread). Never raises, never blocks."""
+        try:
+            if self.calendar is not None and self.store.revision != self.calendar_revision:
+                self.calendar_revision = self.store.revision
+                self.calendar.config_changed()
+        except Exception:
+            log.error("calendar config notice failed: %s", traceback.format_exc())
 
 
 def read_auto_open_minutes() -> int:
@@ -237,8 +251,9 @@ def build(data_dir: str, kodi_port=None, now: Optional[Callable[[], datetime]] =
             blobs()
         except Exception:
             log.error("cannot load an upload store at start: %s", traceback.format_exc())
+    calendar = CalendarPoller(lambda: store.get()["aod"]["calendar"]["feeds"], calendar_cache.cache_path(data_dir))
     services = Services(store=store, sounds=sounds, engine=engine, playback=playback, ui=ui,
-                        auto_opener=auto_opener, ringing_opener=ringing_opener, media=media)
+                        auto_opener=auto_opener, ringing_opener=ringing_opener, media=media, calendar=calendar)
     if store.last_error is not None:  # the file was already invalid at startup
         services.notified_error = store.last_error
         services._notify("config.json is invalid: using the last saved copy" if store.using_last_good
@@ -371,7 +386,7 @@ def api_deps(services: Services, settings: SettingsPort) -> ApiDeps:
     """What the web API may use. Its player access is a read-only `PlaybackReader`, never the `Playback` that
     owns take_over, restore and stop_alarm_sound."""
     return ApiDeps(store=services.store, engine=services.engine, aod=KodiAodPort(),
-                   reader=services.playback.reader(), settings=settings)
+                   reader=services.playback.reader(), settings=settings, calendar=services.calendar)
 
 
 def _start_web(services: Services, settings: SettingsPort,
@@ -707,6 +722,9 @@ def run() -> None:
             recover()
         web = WebController(services, KodiSettings(), lambda message: services._notify(message))
         web.start_async()                        # off this thread: binding must never delay the first poll
+        calendar = getattr(services, "calendar", None)
+        if calendar is not None:
+            calendar.start()                     # its own thread; never raises
         monitor = AlarmMonitor(services.engine, web.on_settings_changed)
         log.info("service started with %d alarms", len(services.store.get()["alarms"]))
         while not monitor.waitForAbort(1):
@@ -722,6 +740,12 @@ def run() -> None:
                 shutdown()
             except Exception:
                 log.error("cannot shut the alarm engine down: %s", traceback.format_exc())
+        calendar = getattr(services, "calendar", None)
+        if calendar is not None:
+            try:
+                calendar.stop()                  # bounded; running fetches are told to give up
+            except Exception:
+                log.error("cannot stop the calendar poller: %s", traceback.format_exc())
         if web is not None:
             try:
                 web.stop()
