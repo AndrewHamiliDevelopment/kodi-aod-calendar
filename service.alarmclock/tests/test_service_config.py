@@ -540,3 +540,24 @@ def test_build_gives_the_engine_the_steady_clock_unless_the_wall_clock_is_inject
     steady = lambda: 5.0  # noqa: E731
     explicit = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0, 0), ui=FakeUi(), mono=steady)
     assert explicit.engine._mono is steady
+
+
+# --- the migrated config is written at start -----------------------------------------------------------------
+
+def test_build_writes_a_version_1_config_back_as_the_current_version(tmp_path):
+    path = tmp_path / "config.json"
+    cfg = make_cfg([make_alarm(time="06:01", days=[1, 2, 3, 4, 5, 6, 7])])
+    cfg["version"] = 1
+    path.write_text(json.dumps(cfg))
+    services = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0), ui=FakeUi())
+    assert services.store.get()["version"] == 2
+    assert json.loads(path.read_text())["version"] == 2                  # on disk too, before any save
+    assert json.loads((tmp_path / "config.json.last_good").read_text())["version"] == 2
+    assert len(json.loads(path.read_text())["alarms"]) == 1
+
+
+def test_build_leaves_an_invalid_config_file_untouched(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"version": 1, "alarms": [{"time": "25:99"}]}')
+    service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0), ui=FakeUi())
+    assert path.read_text() == '{"version": 1, "alarms": [{"time": "25:99"}]}'

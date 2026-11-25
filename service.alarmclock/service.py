@@ -709,9 +709,21 @@ def run() -> None:
         services = build(data_dir)
         # Clear what a killed AOD script or a previous service run left behind: a stale ringing property
         # would show a ringing UI that sends dismiss to an idle engine.
-        for what, clear in (("aod_open flag", lambda: ipc.publish_aod_open(False)),
-                            ("ringing property", lambda: ipc.publish_ringing(None)),
-                            ("snooze property", lambda: ipc.publish_snooze(None))):
+        # The aod_open flag is cleared only when no window is really up: after an upgrade or a service restart the
+        # window of the previous run can still be on screen, and clearing the flag under it lets the auto-opener stack a
+        # second window on top (seen on the device). A window beats every second (ipc.is_aod_window_alive); one that does
+        # not (killed script, or a window of a version before the heartbeat) leaves a stale flag that is cleared as before.
+        stale = [("ringing property", lambda: ipc.publish_ringing(None)),
+                 ("snooze property", lambda: ipc.publish_snooze(None))]
+        try:
+            window_up = ipc.is_aod_window_alive()
+        except Exception:
+            window_up = False
+        if window_up:
+            log.info("an AOD window is on screen: keeping the aod_open flag")
+        else:
+            stale.insert(0, ("aod_open flag", lambda: ipc.publish_aod_open(False)))
+        for what, clear in stale:
             try:
                 clear()
             except Exception:
