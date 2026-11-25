@@ -540,16 +540,16 @@ def atomic_write_json(path: str, data: Any, indent: Optional[int] = 2) -> None:
 _warned_params: set = set()   # (path, dropped keys) already reported: the window reads the file again and again
 
 
-def _drop_bad_stored_params(raw: Any, path: str) -> None:
+def _drop_bad_stored_params(raw: Any, path: str) -> bool:
     """A stored config (hand-edited, or written by an older version) whose `aod.custom.params` holds a nested, oversized
     or non-finite value must not become wholly invalid: the alarms in it would stop ringing. Drop just the offending
     entries (or all of them when `params` is not an object) in place, with one WARNING per distinct problem. The API and
-    `update` still reject such values with an error (they call `validate` directly)."""
+    `update` still reject such values with an error (they call `validate` directly). True when something was dropped."""
     try:
         custom = raw["aod"]["custom"]
         params = custom["params"]
     except (KeyError, TypeError):
-        return
+        return False
     if isinstance(params, dict):
         kept, dropped = {}, []
         for key, value in params.items():
@@ -562,7 +562,7 @@ def _drop_bad_stored_params(raw: Any, path: str) -> None:
                 continue
             kept[key] = value
         if not dropped:
-            return
+            return False
     else:
         kept, dropped = {}, ["(not an object)"]
     custom["params"] = kept
@@ -571,6 +571,7 @@ def _drop_bad_stored_params(raw: Any, path: str) -> None:
         _warned_params.add(marker)
         log.warning("config %s: dropping %d invalid entr%s of aod.custom.params (%s); the rest of the config is used",
                     path, len(dropped), "y" if len(dropped) == 1 else "ies", ", ".join(dropped[:5]))
+    return True
 
 
 def _load_validated(path: str) -> Dict[str, Any]:
@@ -675,8 +676,28 @@ class ConfigStore:
                     cfg = copy.deepcopy(DEFAULT_CONFIG)
             self._adopt(cfg)
             if existed and self._last_error is None:
+                self._persist_migrated(cfg)
                 self._save_last_good(cfg)
             return copy.deepcopy(cfg)
+
+    def _persist_migrated(self, cfg: Dict[str, Any]) -> None:
+        """After a successful load of the main file: when it still holds an older schema version, write the migrated
+        config back once (atomic), so the file on disk matches what the API reports instead of staying old until the
+        first save. Never called for a failed load; a failing write only logs (the in-memory config is already right).
+        Caller holds the lock."""
+        try:
+            with open(self._path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            stored = raw.get("version", 0)
+            if not _is_int(stored) or stored >= CURRENT_VERSION:
+                return
+            if _drop_bad_stored_params(raw, self._path):
+                return      # the load dropped entries the user wrote: leave their file as it is (see test)
+            atomic_write_json(self._path, cfg)
+            self._sig = self._signature()
+            log.info("config %s migrated from version %d to %d and saved", self._path, stored, CURRENT_VERSION)
+        except Exception as exc:
+            log.warning("cannot save the migrated config to %s: %r", self._path, exc)
 
     def get(self) -> Dict[str, Any]:
         with self._lock:
