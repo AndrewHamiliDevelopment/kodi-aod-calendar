@@ -23,7 +23,7 @@ playback is never touched except when an alarm fires: the alarm takes over, then
    python service.alarmclock/tools/build_zip.py
    ```
 
-   It writes `dist/service.alarmclock-<version>.zip` (for example `dist/service.alarmclock-1.0.0.zip`) and prints its path, size and file count.
+   It writes `dist/service.alarmclock-<version>.zip` (for example `dist/service.alarmclock-1.1.0.zip`) and prints its path, size and file count.
    It never overwrites an existing zip, so older versions stay in `dist/`.
 2. Copy the zip to the box (or to a USB stick or a network share Kodi can see).
 3. In Kodi: Settings > Add-ons > Install from zip file, pick the zip. If Kodi asks, allow installing from unknown sources
@@ -39,6 +39,8 @@ playback is never touched except when an alarm fires: the alarm takes over, then
 - Open the clock on the TV with Programs > Add-ons > Alarm Clock and Always-On Display, or use it as the screensaver (below).
 
 ## Upgrade
+
+Upgrading from 1.0.0 migrates the config to version 2 automatically; your settings and alarms are kept.
 
 Build or obtain the newer zip and install it over the old one with Install from zip file. The add-on's data folder
 (`addon_data/service.alarmclock`: alarms, uploaded sounds and images, the display settings and the web password) is kept, so nothing
