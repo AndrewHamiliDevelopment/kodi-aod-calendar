@@ -1,4 +1,5 @@
 // Pure helpers behind the Display tab: draft/dirty bookkeeping, dotted paths, option labels, template params.
+import { VIEWS } from './calendar_model.js';
 
 export const MODES = [
   { id: 'digital', label: 'Digital' },
@@ -15,6 +16,7 @@ export const FIELD_OPTIONS = {
   face: [['classic', 'Classic'], ['minimal', 'Minimal'], ['bold', 'Bold']],
   first_day: [['mon', 'Monday'], ['sun', 'Sunday'], ['sat', 'Saturday']],
   background_type: [['solid', 'Solid colour'], ['image', 'Image']],
+  view: VIEWS.map(([value, text]) => [value, text]),
 };
 
 const WORDS = {

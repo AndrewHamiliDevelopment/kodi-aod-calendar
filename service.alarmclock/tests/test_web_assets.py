@@ -240,6 +240,28 @@ def test_the_label_limit_is_the_servers():
         config.validate({"alarms": [config.new_alarm(label="x" * 101)]})
 
 
+def _js_calendar_limits():
+    script = ("import * as c from './resources/web/js/calendar_model.js';"
+              "console.log(JSON.stringify({MAX_FEEDS: c.MAX_FEEDS, NAME_MAX: c.NAME_MAX, URL_MAX: c.URL_MAX, POLL: c.POLL,"
+              "RESERVED_COLOR: c.RESERVED_COLOR, PALETTE: c.PALETTE, VIEWS: c.VIEWS, DEFAULT_VIEW: c.DEFAULT_VIEW}));")
+    result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ADDON), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@needs_node
+def test_js_calendar_feed_limits_and_palette_equal_the_servers():
+    js = _js_calendar_limits()
+    assert js["MAX_FEEDS"] == config.MAX_FEEDS
+    assert js["NAME_MAX"] == config.MAX_FEED_NAME
+    assert js["URL_MAX"] == config.MAX_FEED_URL
+    assert js["POLL"] == {"min": config.MIN_POLL_MINUTES, "max": config.MAX_POLL_MINUTES, "default": config.DEFAULT_POLL_MINUTES}
+    assert js["RESERVED_COLOR"] == config.RESERVED_COLOR
+    assert js["PALETTE"] == list(config.FEED_PALETTE)
+    assert [view for view, _label in js["VIEWS"]] == ["day", "month"]
+    assert js["DEFAULT_VIEW"] == config.DEFAULT_CONFIG["aod"]["calendar"]["view"]
+
+
 # ---------------------------------------------------------------- fixtures and the Custom panel
 
 TEMPLATES_FIXTURE = ADDON / "web-tests" / "fixtures" / "templates.json"
