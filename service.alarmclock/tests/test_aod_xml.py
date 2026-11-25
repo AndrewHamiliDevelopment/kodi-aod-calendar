@@ -195,12 +195,14 @@ def expected_calendar_ids():
     for first in (g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST):
         ids |= set(range(first, first + g.KEY_MAX))
     ids |= set(range(g.D_HALF_FIRST, g.D_HALF_FIRST + g.HALF_LINES))
+    ids |= set(range(g.D_HALF_LBL_FIRST, g.D_HALF_LBL_FIRST + g.HALF_LABELS))
     ids |= {g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW, g.W_TODAY}
     for first in (g.W_HEAD_FIRST, g.W_MARK_FIRST, g.W_ALLDAY_IMG_FIRST, g.W_ALLDAY_LBL_FIRST, g.W_ALLDAY_MORE_FIRST):
         ids |= set(range(first, first + g.WEEK_DAYS))
     for first in (g.W_LINE_FIRST, g.W_HOUR_FIRST):
         ids |= set(range(first, first + g.WEEK_HOUR_MARKS))
     ids |= set(range(g.W_HALF_FIRST, g.W_HALF_FIRST + g.WEEK_HALF_MARKS))
+    ids |= set(range(g.W_HALF_LBL_FIRST, g.W_HALF_LBL_FIRST + g.WEEK_HALF_LABELS))
     for first in (g.W_PILL_IMG_FIRST, g.W_PILL_LBL_FIRST):
         ids |= set(range(first, first + g.WEEK_DAYS * g.WEEK_DAY_POOL))
     ids |= set(range(g.W_MORE_FIRST, g.W_MORE_FIRST + g.WEEK_DAYS * g.WEEK_MORE_PER_DAY))
@@ -292,7 +294,7 @@ def test_every_pill_label_is_the_small_font_in_black_by_default_and_clipped_to_i
         assert label.get("type") == "label" and label.find("font").text == g.FONT_SMALL
         assert label.find("textcolor").text == "FF000000" and label.find("align").text == "left"
         l, t, w, h = rect(img)
-        assert rect(label) == (l + g.PAD_X, t, w - 2 * g.PAD_X, h)
+        assert rect(label) == (l + g.PAD_X, t - g.TEXT_NUDGE_Y, w - 2 * g.PAD_X, h)
 
 
 def test_pill_labels_are_drawn_above_their_pill_images():
@@ -316,8 +318,8 @@ def test_month_cells_match_the_geometry():
     g = calendar_geometry
     for i in range(g.CELLS):
         row, col = divmod(i, g.COLUMNS)
-        left, top = 144 + 240 * col, 184 + 116 * row
-        assert rect(by_id(g.M_BOX_FIRST + i)) == (left + 2, top, 236, 112)
+        left, top = 144 + 240 * col, g.GRID_TOP + g.ROW_PITCH * row
+        assert rect(by_id(g.M_BOX_FIRST + i)) == (left + 2, top, 236, g.CELL_HEIGHT)
         assert rect(by_id(g.M_NUM_FIRST + i))[:2] == (left + 10, top)
         assert by_id(g.M_NUM_FIRST + i).find("font").text == g.FONT_SMALL
         plus = by_id(g.M_PLUS_FIRST + i)
@@ -327,8 +329,8 @@ def test_month_cells_match_the_geometry():
             pill = rect(by_id(g.M_PILL_IMG_FIRST + i * g.MONTH_CAP + slot))
             assert pill == calendar_layout.month_pill_rect(i, slot)
             assert pill[0] >= left + 2 and pill[0] + pill[2] <= left + 238
-            assert pill[1] + pill[3] <= top + 112
-    assert rect(by_id(g.M_TODAY))[2:] == (236, 112)
+            assert pill[1] + pill[3] <= top + g.CELL_HEIGHT
+    assert rect(by_id(g.M_TODAY))[2:] == (236, g.CELL_HEIGHT)
 
 
 def test_month_headers_and_week_numbers():
@@ -341,7 +343,7 @@ def test_month_headers_and_week_numbers():
         assert rect(by_id(g.M_WEEKDAY_FIRST + i)) == (144 + 240 * i, g.WEEKDAY_TOP, 240, g.WEEKDAY_HEIGHT)
     for r in range(6):
         week = by_id(g.M_WEEK_FIRST + r)
-        assert rect(week)[:2] == (g.WEEK_LEFT, 184 + 116 * r) and week.find("align").text == "right"
+        assert rect(week)[:2] == (g.WEEK_LEFT, g.GRID_TOP + g.ROW_PITCH * r) and week.find("align").text == "right"
         assert week.find("textcolor").text == "88FFFFFF"
 
 
@@ -460,7 +462,7 @@ def test_the_week_group_has_no_id_outside_its_block():
 
 def test_month_pill_labels_fill_the_taller_pills():
     g = calendar_geometry
-    assert g.MONTH_PILL_H >= 28
+    assert g.MONTH_PILL_H >= 30
     for n in (0, 20, g.CELLS * g.MONTH_CAP - 1):
         assert rect(by_id(g.M_PILL_IMG_FIRST + n))[3] == g.MONTH_PILL_H
         assert rect(by_id(g.M_PILL_LBL_FIRST + n))[3] == g.MONTH_PILL_H
@@ -660,3 +662,40 @@ def test_band_does_not_overlap_the_opaque_pixels_of_the_analog_dial_for_the_ship
 def test_text_does_not_run_into_the_cover():
     m = music_band
     assert m.TEXT_LEFT_WITH_COVER >= m.COVER_LEFT + m.COVER_SIZE
+
+
+# --- :30 labels and clearer lines (1.2.1) ---------------------------------------------------------------------------
+
+def test_the_half_hour_label_pools_have_the_sizes_the_density_rule_needs():
+    g = calendar_geometry
+    assert (g.HALF_LABELS, g.WEEK_HALF_LABELS) == (12, 13)                  # 12 h day window; a 12 h week range from :30
+    for first, count in ((g.D_HALF_LBL_FIRST, g.HALF_LABELS), (g.W_HALF_LBL_FIRST, g.WEEK_HALF_LABELS)):
+        assert all(by_id(first + i).get("type") == "label" for i in range(count))
+        assert str(first + count) not in calendar_ids()
+
+
+def test_the_calendar_ids_are_unique_and_exactly_the_expected_ones():
+    ids = [int(i) for i in calendar_ids()]
+    assert len(ids) == len(set(ids)) and set(ids) == expected_calendar_ids()
+
+
+def test_the_half_hour_labels_use_the_hour_label_slot_with_a_dimmer_grey():
+    g = calendar_geometry
+    for first, count, top, hour_first in ((g.D_HALF_LBL_FIRST, g.HALF_LABELS, g.TL_TOP, g.D_HOUR_FIRST),
+                                          (g.W_HALF_LBL_FIRST, g.WEEK_HALF_LABELS, g.WEEK_GRID_TOP, g.W_HOUR_FIRST)):
+        hour = by_id(hour_first)
+        for label in (by_id(first + i) for i in range(count)):
+            assert rect(label) == (g.HOUR_LABEL_LEFT, top - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H)
+            assert label.find("align").text == "right" and label.find("font").text == g.FONT_SMALL
+            assert label.find("textcolor").text == g.HALF_LABEL_COLOR != hour.find("textcolor").text
+            assert rect(label)[0] + rect(label)[2] <= g.LINE_LEFT                       # left of the lines
+    assert order(g.D_HOUR_FIRST + g.HOUR_LABELS - 1) < order(g.D_HALF_LBL_FIRST) < order(g.D_PILL_IMG_FIRST)
+    assert order(g.W_HOUR_FIRST + g.WEEK_HOUR_MARKS - 1) < order(g.W_HALF_LBL_FIRST) < order(g.W_PILL_IMG_FIRST)
+
+
+def test_everything_the_half_hour_grid_adds_stays_above_the_music_band():
+    g = calendar_geometry
+    for first, count in ((g.D_HALF_LBL_FIRST, g.HALF_LABELS), (g.W_HALF_LBL_FIRST, g.WEEK_HALF_LABELS)):
+        for i in range(count):
+            _, top, _, height = rect(by_id(first + i))
+            assert top + height <= g.KEY_TOP < 930

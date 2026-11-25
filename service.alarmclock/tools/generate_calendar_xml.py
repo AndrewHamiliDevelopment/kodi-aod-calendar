@@ -2,7 +2,7 @@
 """Generate the calendar control group (id 9200) of the AOD skin and write it into aod.xml.
 
 The group is ~900 near-identical controls: the month view (42 day boxes with a number, a "+N" label, an alarm marker
-and MONTH_CAP pills each), the day view (hour and half-hour lines, hour labels, all-day pills, the timed-pill pool, "+N"
+and MONTH_CAP pills each), the day view (hour and half-hour lines, hour and :30 labels, all-day pills, the timed-pill pool, "+N"
 labels) and the week view (seven day columns: headers, all-day pills, hour and half-hour lines, a timed-pill pool per
 day, "+N" labels), all as fixed pools that Python only repositions, tints and fills. It is rendered from the ids and geometry in
 resources/lib/aod/calendar_geometry.py (and calendar_layout.month_pill_rect), so the pill cap, the day view's pool and
@@ -141,11 +141,15 @@ def day_body(depth: int) -> List[str]:
         lines += _label(g.D_HOUR_FIRST + i,
                         Rect(g.HOUR_LABEL_LEFT, g.TL_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
                         g.FONT_SMALL, g.SOFT, "right", depth)
+    for i in range(g.HALF_LABELS):
+        lines += _label(g.D_HALF_LBL_FIRST + i,
+                        Rect(g.HOUR_LABEL_LEFT, g.TL_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
+                        g.FONT_SMALL, g.HALF_LABEL_COLOR, "right", depth)
     allday = [Rect(g.ALLDAY_LEFT, g.ALLDAY_TOP, 120, g.ALLDAY_HEIGHT)] * g.ALLDAY_MAX
     lines += _pill_pool(g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST, allday, depth)
     lines += _label(g.D_ALLDAY_MORE, Rect(g.ALLDAY_LEFT, g.ALLDAY_TOP, g.ALLDAY_MORE_WIDTH, g.ALLDAY_HEIGHT),
                     g.FONT_SMALL, g.SOFT, "left", depth)
-    timed = [Rect(g.PILLS_LEFT, g.TL_TOP, g.PILLS_WIDTH, g.MIN_PILL_MINUTES - 2)] * g.DAY_POOL
+    timed = [Rect(g.PILLS_LEFT, g.TL_TOP, g.PILLS_WIDTH, g.PILL_MIN_H)] * g.DAY_POOL
     lines += _pill_pool(g.D_PILL_IMG_FIRST, g.D_PILL_LBL_FIRST, timed, depth)
     lines += _image(g.D_NOW, Rect(g.LINE_LEFT, lay.line_y(g.WINDOW_BEFORE) - g.NOW_HEIGHT // 2,
                                   g.SAFE_RIGHT - g.LINE_LEFT, g.NOW_HEIGHT), depth)
@@ -170,6 +174,10 @@ def week_body(depth: int) -> List[str]:
         lines += _label(g.W_HOUR_FIRST + i,
                         Rect(g.HOUR_LABEL_LEFT, g.WEEK_GRID_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
                         g.FONT_SMALL, g.SOFT, "right", depth)
+    for i in range(g.WEEK_HALF_LABELS):
+        lines += _label(g.W_HALF_LBL_FIRST + i,
+                        Rect(g.HOUR_LABEL_LEFT, g.WEEK_GRID_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
+                        g.FONT_SMALL, g.HALF_LABEL_COLOR, "right", depth)
     lines += _label(g.W_TIME, g.W_TIME_RECT, g.FONT_TIME, g.WHITE, "left", depth)
     lines += _label(g.W_DATE, g.W_DATE_RECT, g.FONT_INFO, g.WHITE, "left", depth)
     lines += _label(g.W_NEXT, g.W_NEXT_RECT, g.FONT_INFO, g.SOFT, "right", depth)
