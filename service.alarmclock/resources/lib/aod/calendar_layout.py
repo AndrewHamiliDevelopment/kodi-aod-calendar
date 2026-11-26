@@ -295,6 +295,66 @@ def key_entries(feeds: Any) -> List[Tuple[str, str]]:
     return out[:g.KEY_MAX] if len(out) >= 2 else []
 
 
+# --- the "Updated" stamp ---------------------------------------------------------------------------------------------------
+
+def parse_stamp(value: Any) -> Optional[datetime]:
+    """A feed's `last_ok` (naive local ISO text) as a datetime; None for anything else, a time zone included."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is None else None
+
+
+def stamp_from_cache(cache: Any) -> Tuple[Optional[datetime], int]:
+    """(newest `last_ok`, feeds whose latest attempt failed) from the cache document's feed list: what the TV shows
+    after a restart, until the service publishes its first live summary. Anything unreadable counts as nothing."""
+    feeds = cache.get("feeds") if isinstance(cache, dict) else None
+    newest, failing = None, 0               # type: Optional[datetime], int
+    for feed in feeds if isinstance(feeds, list) else []:
+        if not isinstance(feed, dict):
+            continue
+        stamp = parse_stamp(feed.get("last_ok"))
+        if stamp is not None and (newest is None or stamp > newest):
+            newest = stamp
+        if feed.get("last_error"):
+            failing += 1
+    return newest, failing
+
+
+def stamp_text(last_ok: Optional[datetime], failing: int, now: datetime, time_format: str,
+               names: Optional[formats.Names] = None) -> Tuple[str, str]:
+    """(text, warn_text) of the "Updated" label under the calendar: "Updated 09:29", or "Updated Wed 09:29" when the poll
+    was not today, in the calendar's 12h/24h format; and, when `failing` feeds failed their latest attempt, " · 1 calendar
+    not updating" (" · N calendars not updating") as the second part, which the driver draws in red. ("", "") when
+    there is no stamp yet, which hides the label (the warning is not shown alone). Neither part can hold Kodi label
+    markup: `stamp_markup` is the one place that adds it."""
+    if not isinstance(last_ok, datetime):
+        return "", ""
+    digits, suffix = formats.format_time(last_ok, time_format, False)
+    clock = digits + (" " + suffix if suffix else "")
+    if last_ok.date() == now.date():
+        text = "Updated " + clock
+    else:
+        weekday = formats.neutralise_label((names or formats.ENGLISH).weekday_short(last_ok.weekday()))
+        text = "Updated %s %s" % (weekday, clock)
+    count = failing if isinstance(failing, int) and not isinstance(failing, bool) else 0
+    if count <= 0:
+        return text, ""
+    return text, " \u00b7 %d calendar%s not updating" % (count, "" if count == 1 else "s")
+
+
+def stamp_markup(text: str, warn_text: str) -> str:
+    """The label string for the two parts: the warning in red. "" when there is no text."""
+    if not text:
+        return ""
+    if not warn_text:
+        return text
+    return "%s[COLOR %s]%s[/COLOR]" % (text, g.STAMP_WARN_COLOR, warn_text)
+
+
 # --- the day view -------------------------------------------------------------------------------------------------------------
 
 def window_start(now: datetime) -> datetime:

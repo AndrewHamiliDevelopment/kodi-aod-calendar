@@ -328,7 +328,7 @@ class AodWindow(xbmcgui.WindowXML):
                 if self._calendar is None:
                     self._calendar = CalendarMode(self, view["calendar"], alarms=view["alarms"],
                                                   read_snooze=ipc.read_snooze, addon_dir=self._addon_path,
-                                                  reader=self._cache_reader(),
+                                                  reader=self._cache_reader(), read_polled=ipc.read_calendar_polled,
                                                   dim_level=view["dim_level"])
                 self._calendar.apply(view["calendar"], view["alarms"], dim_level=view["dim_level"])
         except Exception:
