@@ -64,7 +64,7 @@ def pools():
 
 def test_the_id_pools_never_overlap_each_other_or_the_ids_of_other_groups():
     taken = {}
-    singles = [g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP, g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT,
+    singles = [g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP, g.ID_HINT_GROUP, g.ID_HINT_BG, g.ID_HINT, g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT,
                g.M_TODAY, g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE, g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW,
                g.W_TODAY]
     for cid in singles:
@@ -218,3 +218,24 @@ def test_the_key_and_the_stamp_never_overlap_however_many_calendars_there_are():
 def test_the_stamp_box_holds_the_longest_text_the_label_can_show():
     longest = "Updated Wed 12:29 PM \u00b7 8 calendars not updating"
     assert len(longest) * g.CHAR_PX <= g.STAMP_RECT.width
+
+
+# --- the view-switch hint (1.2.3) -------------------------------------------------------------------------------------------
+
+def test_the_hint_ids_are_three_free_ids_after_the_view_groups_and_before_the_month_view():
+    ids = (g.ID_HINT_GROUP, g.ID_HINT_BG, g.ID_HINT)
+    assert ids == (9204, 9205, 9206)
+    assert g.ID_WEEK_GROUP < min(ids) and max(ids) < g.M_TITLE
+    assert not set(ids) & {first + i for _, first, count in pools() for i in range(count)}
+
+
+def test_the_hint_card_is_centred_and_clear_of_the_header_and_the_key_row():
+    left, top, width, height = g.HINT_RECT
+    assert (left * 2 + width, top * 2 + height) == (1920, 1080)
+    assert top > g.WEEK_HEAD_TOP + g.WEEK_HEAD_H > g.D_TIME_RECT.top + g.D_TIME_RECT.height     # under every header row
+    assert top + height < g.KEY_TOP
+    assert g.HINT_RECT.left >= g.SAFE_LEFT and g.HINT_RECT.left + g.HINT_RECT.width <= g.SAFE_RIGHT
+
+
+def test_the_hint_shows_for_about_two_seconds():
+    assert g.HINT_SECONDS == 2.0
