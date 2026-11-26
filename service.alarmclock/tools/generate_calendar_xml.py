@@ -93,6 +93,11 @@ def _key_pool(img_first: int, lbl_first: int, depth: int) -> List[str]:
     return _pill_pool(img_first, lbl_first, [Rect(g.KEY_LEFT, g.KEY_TOP, 120, g.KEY_HEIGHT)] * g.KEY_MAX, depth)
 
 
+def _stamp(cid: int, depth: int) -> List[str]:
+    """The "Updated 09:29" label at the right end of the color key row (empty until the mode sets it)."""
+    return _label(cid, g.STAMP_RECT, g.FONT_SMALL, g.SOFT, "right", depth)
+
+
 # --- month view ------------------------------------------------------------------------------------------------------------
 
 def month_body(depth: int) -> List[str]:
@@ -123,6 +128,7 @@ def month_body(depth: int) -> List[str]:
     cells = [lay.month_pill_rect(i, slot) for i in range(g.CELLS) for slot in range(g.MONTH_CAP)]
     lines += _pill_pool(g.M_PILL_IMG_FIRST, g.M_PILL_LBL_FIRST, cells, depth)
     lines += _key_pool(g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST, depth)
+    lines += _stamp(g.M_STAMP, depth)
     return lines
 
 
@@ -157,6 +163,7 @@ def day_body(depth: int) -> List[str]:
         lines += _label(g.D_MORE_FIRST + i, Rect(g.PILLS_RIGHT, g.TL_TOP, g.MORE_WIDTH, g.LINE_H), g.FONT_SMALL,
                         g.SOFT, "right", depth)
     lines += _key_pool(g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST, depth)
+    lines += _stamp(g.D_STAMP, depth)
     return lines
 
 
@@ -198,6 +205,7 @@ def week_body(depth: int) -> List[str]:
         strip = lay.week_more_rect(i // g.WEEK_MORE_PER_DAY, 0, *g.WEEK_DEFAULT_RANGE)
         lines += _label(g.W_MORE_FIRST + i, strip, g.FONT_SMALL, g.SOFT, "right", depth)
     lines += _key_pool(g.W_KEY_IMG_FIRST, g.W_KEY_LBL_FIRST, depth)
+    lines += _stamp(g.W_STAMP, depth)
     return lines
 
 

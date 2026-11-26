@@ -176,7 +176,7 @@ def calendar_ids():
 def expected_calendar_ids():
     g = calendar_geometry
     ids = {g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP}
-    ids |= {g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT, g.M_TODAY}
+    ids |= {g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT, g.M_TODAY, g.M_STAMP}
     ids |= set(range(g.M_WEEKDAY_FIRST, g.M_WEEKDAY_FIRST + 7)) | set(range(g.M_WEEK_FIRST, g.M_WEEK_FIRST + 6))
     for first in (g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST):
         ids |= set(range(first, first + g.KEY_MAX))
@@ -184,7 +184,7 @@ def expected_calendar_ids():
         ids |= set(range(first, first + g.CELLS))
     for first in (g.M_PILL_IMG_FIRST, g.M_PILL_LBL_FIRST):
         ids |= set(range(first, first + g.CELLS * g.MONTH_CAP))
-    ids |= {g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE}
+    ids |= {g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE, g.D_STAMP}
     for first in (g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST):
         ids |= set(range(first, first + g.ALLDAY_MAX))
     for first in (g.D_LINE_FIRST, g.D_HOUR_FIRST):
@@ -196,7 +196,7 @@ def expected_calendar_ids():
         ids |= set(range(first, first + g.KEY_MAX))
     ids |= set(range(g.D_HALF_FIRST, g.D_HALF_FIRST + g.HALF_LINES))
     ids |= set(range(g.D_HALF_LBL_FIRST, g.D_HALF_LBL_FIRST + g.HALF_LABELS))
-    ids |= {g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW, g.W_TODAY}
+    ids |= {g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW, g.W_TODAY, g.W_STAMP}
     for first in (g.W_HEAD_FIRST, g.W_MARK_FIRST, g.W_ALLDAY_IMG_FIRST, g.W_ALLDAY_LBL_FIRST, g.W_ALLDAY_MORE_FIRST):
         ids |= set(range(first, first + g.WEEK_DAYS))
     for first in (g.W_LINE_FIRST, g.W_HOUR_FIRST):
@@ -449,7 +449,9 @@ def test_the_week_grid_controls_stay_above_the_color_key_and_the_key_is_at_its_r
             continue
         left, top, width, height = rect(c)
         cid = int(c.get("id"))
-        if cid in key_ids:
+        if cid == g.W_STAMP:                                                            # shares the key row, at its right end
+            assert (left, top, width, height) == tuple(g.STAMP_RECT)
+        elif cid in key_ids:
             nudge = g.TEXT_NUDGE_Y if cid >= g.W_KEY_LBL_FIRST else 0                  # labels carry the text nudge
             assert top == g.KEY_TOP - nudge, cid
         else:
@@ -701,3 +703,33 @@ def test_everything_the_half_hour_grid_adds_stays_above_the_music_band():
         for i in range(count):
             _, top, _, height = rect(by_id(first + i))
             assert top + height <= g.KEY_TOP < 930
+
+
+# --- the "Updated" stamp (1.2.2) ----------------------------------------------------------------------------------------
+
+STAMPS = ((9201, "M_STAMP", "M_KEY_LBL_FIRST"), (9202, "D_STAMP", "D_KEY_LBL_FIRST"), (9203, "W_STAMP", "W_KEY_LBL_FIRST"))
+
+
+def test_every_view_has_an_empty_right_aligned_dim_stamp_label_on_the_key_row():
+    g = calendar_geometry
+    for group, name, _ in STAMPS:
+        label = by_id(getattr(g, name))
+        assert label.get("type") == "label"
+        assert rect(label) == tuple(g.STAMP_RECT) and g.STAMP_RECT.top == g.KEY_TOP
+        assert label.find("align").text == "right" and label.find("font").text == g.FONT_SMALL
+        assert label.find("textcolor").text == g.SOFT                                  # dim white like the other secondary labels
+        assert (label.find("label").text or "") == ""                                  # hidden until the mode sets a text
+        assert label in list(by_id(group).iter("control"))
+
+
+def test_the_stamp_label_is_drawn_after_the_color_key_and_in_the_view_of_its_own_id_block():
+    g = calendar_geometry
+    for _, name, key_lbl in STAMPS:
+        assert order(getattr(g, key_lbl) + g.KEY_MAX - 1) < order(getattr(g, name))
+
+
+def test_the_stamp_stays_inside_the_safe_area_and_above_the_music_band():
+    g = calendar_geometry
+    left, top, width, height = rect(by_id(g.M_STAMP))
+    assert left >= g.SAFE_LEFT and left + width <= g.SAFE_RIGHT and top >= g.SAFE_TOP
+    assert top + height <= g.SAFE_BOTTOM and top + height <= 930
