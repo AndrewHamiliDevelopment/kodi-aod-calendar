@@ -2322,6 +2322,19 @@ def remote(cal_win, monkeypatch):
     return cal_win
 
 
+@pytest.fixture
+def previewed(cal_win, monkeypatch):
+    """Like `remote`, plus the preview port: `.preview.value` is what ipc.read_preview answers. The port is patched BEFORE
+    onInit because the controller keeps the reader it is built with (as in the real path: ipc.read_preview, published by
+    POST /api/aod/preview)."""
+    preview = Preview(cal_win, monkeypatch)
+    ringer = Ringer(cal_win, monkeypatch)
+    cal_win.onInit()
+    idle(cal_win)
+    cal_win.ringer, cal_win.preview = ringer, preview
+    return cal_win
+
+
 def reopen(win):
     """A second window object over the same fake controls: what the next run_aod makes after the first one closed."""
     second = window.AodWindow("aod.xml", "/addon", "Default", "1080i")
@@ -2494,9 +2507,9 @@ def test_the_choice_survives_a_trip_through_another_mode_in_the_same_window(remo
 
 # --- the web preview -----------------------------------------------------------------------------------------------------
 
-def test_a_preview_takes_the_screen_and_the_remote_does_nothing_until_it_ends(remote, monkeypatch):
-    win = remote
-    preview = Preview(win, monkeypatch)
+def test_a_preview_takes_the_screen_and_the_remote_does_nothing_until_it_ends(previewed):
+    win = previewed
+    preview = win.preview
     press(win, RIGHT_KEY)                                          # week
     preview.value = {"calendar": {"view": "month"}}                # the web UI previews the month view
     win.reload_view()
@@ -2510,9 +2523,9 @@ def test_a_preview_takes_the_screen_and_the_remote_does_nothing_until_it_ends(re
     assert win.props["calendar_view"] == "week"
 
 
-def test_the_tick_that_ends_a_preview_also_hands_the_remote_back(remote, monkeypatch):
-    win = remote
-    preview = Preview(win, monkeypatch)
+def test_the_tick_that_ends_a_preview_also_hands_the_remote_back(previewed):
+    win = previewed
+    preview = win.preview
     preview.value = {"mode": "calendar", "calendar": {"view": "week"}}
     win.reload_view()
     press(win, RIGHT_KEY)
