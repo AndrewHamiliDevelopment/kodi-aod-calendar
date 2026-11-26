@@ -33,6 +33,17 @@ export function clockText(now, timeFormat, showSeconds) {
   return `${pad2(now.hour)}:${pad2(now.minute)}${seconds}`;
 }
 
+// The "Updated 09:29" stamp, where the TV puts it (calendar_geometry.STAMP_RECT): right-aligned on the colour key row, small
+// and dim like the other secondary labels (FONT_SMALL, SOFT = white at CC). The preview has no real poll: it shows a sample
+// time and never the red "calendar not updating" part, because sample calendars do not fail.
+export const STAMP = Object.freeze({ x: 1284, y: 890, w: 540, h: 30, size: 22, opacity: alpha('CC'), sample: Object.freeze({ hour: 9, minute: 29 }) });
+
+/** "Updated 09:29", or "Updated 9:29 AM": the sample stamp in the preview's clock format (no seconds, as on the TV). */
+export const stampText = (timeFormat) => `Updated ${clockText(STAMP.sample, timeFormat, false)}`;
+
+/** The stamp as a list of controls (to spread into a view): one label while the section has sample calendars, else none (the TV hides it before the first poll). */
+export const sampleStamp = (cfg) => (hasSamples(cfg) ? [label(STAMP.x, STAMP.y, STAMP.w, STAMP.h, stampText(cfg.time_format), STAMP.size, 'right', STAMP.opacity)] : []);
+
 export function pill(x, y, w, h, color, text, size, dim = 0) {
   const textColor = pillTextColor(color, dim);
   return [rect(x, y, w, h, color, 1, Math.min(8, h / 2)), label(x + 10, y, w - 20, h, text, size, 'left', 1, textColor)];
