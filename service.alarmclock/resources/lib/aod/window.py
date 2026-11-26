@@ -26,7 +26,8 @@ from resources.lib.aod.music_settings import MusicSettingsReader
 from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
                                             ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
                                             ID_MINUTE as ID_ANALOG_MINUTE, ID_SECOND as ID_ANALOG_SECOND)
-from resources.lib.aod.modes_calendar import CalendarMode, ID_GROUP as ID_CALENDAR
+from resources.lib.aod.modes_calendar import (CalendarMode, ID_GROUP as ID_CALENDAR, ViewOverride,
+                                              direction_for_action)
 from resources.lib.aod.modes_custom import LayerRenderer, RenderContext, make_resolver, select_layers
 from resources.lib.media import Media
 from resources.lib.playback import PlaybackReader
@@ -104,6 +105,7 @@ class AodWindow(xbmcgui.WindowXML):
         self._band: Optional[MusicBand] = None         # now-playing text and cover art (group 9400)
         self._analog: Optional[AnalogMode] = None
         self._calendar: Optional[CalendarMode] = None
+        self._view_override = ViewOverride()           # the calendar view chosen with the remote: lives and dies with this window
         self._layers: Optional[LayerRenderer] = None   # digital and custom modes
         self._layer_alarms: list = []                  # the alarms of the last view, for the next-alarm line
         self._names: Optional[formats.Names] = None
@@ -183,8 +185,18 @@ class AodWindow(xbmcgui.WindowXML):
                 self._ringing_action(action_id)
             elif self._screensaver or action_id in CLOSE_ACTIONS:
                 self.close()          # as the screensaver, any input wakes (Kodi also stops the script, see _run)
+            else:
+                self._switch_calendar_view(action_id)     # Left/Right in the calendar; every other key does nothing
         except Exception:
             log.error("AOD action handler failed: %s", traceback.format_exc())
+
+    def _switch_calendar_view(self, action_id) -> None:
+        """Left/Right cycle the calendar view; only reached as a program (not the screensaver) and not ringing. Does
+        nothing outside calendar mode (no CalendarMode then) and while a web preview is up (CalendarMode refuses)."""
+        direction = direction_for_action(action_id)
+        calendar_mode = self._calendar
+        if direction is not None and calendar_mode is not None:
+            calendar_mode.switch(direction, datetime.now())
 
     def onClick(self, controlId):
         try:
@@ -329,8 +341,9 @@ class AodWindow(xbmcgui.WindowXML):
                     self._calendar = CalendarMode(self, view["calendar"], alarms=view["alarms"],
                                                   read_snooze=ipc.read_snooze, addon_dir=self._addon_path,
                                                   reader=self._cache_reader(), read_polled=ipc.read_calendar_polled,
-                                                  dim_level=view["dim_level"])
-                self._calendar.apply(view["calendar"], view["alarms"], dim_level=view["dim_level"])
+                                                  dim_level=view["dim_level"], override=self._view_override)
+                self._calendar.apply(view["calendar"], view["alarms"], dim_level=view["dim_level"],
+                                     previewing=self._controller.preview_active())
         except Exception:
             log.error("AOD calendar mode failed: %s", traceback.format_exc())
         if mode in LAYER_MODES:
