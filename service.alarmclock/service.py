@@ -251,7 +251,8 @@ def build(data_dir: str, kodi_port=None, now: Optional[Callable[[], datetime]] =
             blobs()
         except Exception:
             log.error("cannot load an upload store at start: %s", traceback.format_exc())
-    calendar = CalendarPoller(lambda: store.get()["aod"]["calendar"]["feeds"], calendar_cache.cache_path(data_dir))
+    calendar = CalendarPoller(lambda: store.get()["aod"]["calendar"]["feeds"], calendar_cache.cache_path(data_dir),
+                              publish=ipc.publish_calendar_polled)
     services = Services(store=store, sounds=sounds, engine=engine, playback=playback, ui=ui,
                         auto_opener=auto_opener, ringing_opener=ringing_opener, media=media, calendar=calendar)
     if store.last_error is not None:  # the file was already invalid at startup
@@ -714,7 +715,8 @@ def run() -> None:
         # second window on top (seen on the device). A window beats every second (ipc.is_aod_window_alive); one that does
         # not (killed script, or a window of a version before the heartbeat) leaves a stale flag that is cleared as before.
         stale = [("ringing property", lambda: ipc.publish_ringing(None)),
-                 ("snooze property", lambda: ipc.publish_snooze(None))]
+                 ("snooze property", lambda: ipc.publish_snooze(None)),
+                 ("calendar polled property", ipc.clear_calendar_polled)]
         try:
             window_up = ipc.is_aod_window_alive()
         except Exception:
