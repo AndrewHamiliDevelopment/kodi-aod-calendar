@@ -447,7 +447,8 @@ def test_migrate_returns_new_dict_and_keeps_content():
     src = {"alarms": [{"id": "x"}], "extra": 1}
     out = migrate(src)
     assert out is not src and "version" not in src
-    assert out == {"version": config_mod.CURRENT_VERSION, "alarms": [{"id": "x"}], "extra": 1}
+    assert out == {"version": config_mod.CURRENT_VERSION, "alarms": [{"id": "x"}], "extra": 1,
+                   "claude_bridge": DEFAULT_CONFIG["claude_bridge"]}          # the v3 step adds only its own default
     assert migrate(DEFAULT_CONFIG) == DEFAULT_CONFIG and migrate(DEFAULT_CONFIG) is not DEFAULT_CONFIG
 
 
