@@ -398,7 +398,7 @@ def test_a_problem_only_the_user_can_fix_is_published_offline_at_once_and_retrie
 
 def test_a_wrong_token_forgets_the_etag_so_a_fixed_token_gets_a_full_answer():
     h = Harness(results=[good(etag='W/"e1"', working=1), failed("unauthorized", 401)], default=good(etag='W/"e2"', working=1))
-    h.run_until(START + 70)
+    h.run_until(START + 65)                                               # +65 is the slow retry; the +70 poll would send e2
     assert [call[3] for call in h.calls] == [None, 'W/"e1"', None]
 
 
