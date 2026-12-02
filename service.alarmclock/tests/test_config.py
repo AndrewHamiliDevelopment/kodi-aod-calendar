@@ -525,16 +525,17 @@ def test_load_writes_an_older_file_back_once_migrated(tmp_path):
     assert s.reload_if_changed() is False                    # our own write is not seen as a hand edit
 
 
-def test_load_writes_a_v1_file_back_as_v2(tmp_path):
+def test_load_writes_a_v1_file_back_as_the_current_version(tmp_path):
     path = tmp_path / "config.json"
     v1 = copy.deepcopy(DEFAULT_CONFIG)
     v1["version"] = 1
-    del v1["aod"]["calendar"]["view"], v1["aod"]["calendar"]["feeds"]
+    del v1["aod"]["calendar"]["view"], v1["aod"]["calendar"]["feeds"], v1["claude_bridge"]
     path.write_text(json.dumps(v1))
     ConfigStore(str(path)).load()
     on_disk = json.loads(path.read_text())
-    assert on_disk["version"] == config_mod.CURRENT_VERSION == 2
+    assert on_disk["version"] == config_mod.CURRENT_VERSION == 3
     assert on_disk["aod"]["calendar"]["view"] == "day" and on_disk["aod"]["calendar"]["feeds"] == []
+    assert on_disk["claude_bridge"] == DEFAULT_CONFIG["claude_bridge"]
 
 
 def test_load_does_not_rewrite_a_current_version_file(tmp_path, monkeypatch):

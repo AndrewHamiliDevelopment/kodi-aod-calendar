@@ -462,9 +462,24 @@ def test_deleting_a_ringing_alarm_is_cancelled_by_the_engine(rig):
 def test_state_shape(rig):
     s = rig.get("/api/state").json()
     assert set(s) == {"config", "next_alarm", "ringing", "playing", "config_error", "using_last_good"}
-    assert s["config"] == rig.store.get()
+    expected = rig.store.get()
+    del expected["claude_bridge"]["token"]                      # write-only: never part of a response
+    assert s["config"] == expected and "token" not in s["config"]["claude_bridge"]
     assert s["next_alarm"] == {"id": "a1", "fire_at": "2026-11-16T06:30:00"}
     assert s["ringing"]["state"] == "idle" and s["config_error"] is None and s["using_last_good"] is False
+
+
+def test_state_never_contains_the_claude_bridge_token_but_shows_the_rest_of_the_section(rig):
+    token = "TOK-state-0123456789"
+    rig.store.update(lambda c: c.__setitem__("claude_bridge", {
+        "enabled": True, "url": "http://192.168.1.20:8787", "token": token, "poll_seconds": 5, "stale_after_seconds": 30}))
+    r = rig.get("/api/state")
+    assert token not in r.text
+    assert r.json()["config"]["claude_bridge"] == {
+        "enabled": True, "url": "http://192.168.1.20:8787", "poll_seconds": 5, "stale_after_seconds": 30}
+    assert rig.store.get()["claude_bridge"]["token"] == token                                   # the store keeps it
+    for path in ("/api/aod", "/api/alarms", "/api/playback", "/api/music"):
+        assert token not in rig.get(path).text
 
 
 def test_state_without_enabled_alarms_has_null_next_alarm(rig):

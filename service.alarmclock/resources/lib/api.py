@@ -209,6 +209,16 @@ def _keep_calendar_extras(data: Any, current_aod: Dict[str, Any]) -> Any:
     return out
 
 
+def _public_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The config as the browser may see it: the Claude bridge token is write-only, so it is not in `GET /api/state` (the
+    dedicated `GET /api/claude-bridge` says only whether one is set)."""
+    out = dict(cfg)
+    section = dict(cfg.get("claude_bridge") or {})
+    section.pop("token", None)
+    out["claude_bridge"] = section
+    return out
+
+
 def _without_feed_urls(aod_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """The preview goes to the TV process through a window property that other add-ons can read: no feed URL in it."""
     for feed in (aod_cfg.get("calendar") or {}).get("feeds", []):
@@ -294,7 +304,7 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
     def get_state(req: Request) -> Response:
         upcoming = engine.next_alarm()
         return Response(body={
-            "config": store.get(),
+            "config": _public_config(store.get()),
             "next_alarm": {"id": upcoming[0], "fire_at": upcoming[1].isoformat()} if upcoming else None,
             "ringing": engine.status(),
             "playing": is_playing(),
