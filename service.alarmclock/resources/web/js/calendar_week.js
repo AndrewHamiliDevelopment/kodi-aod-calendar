@@ -4,7 +4,7 @@
 import { nextAlarmText, firesOn, isoWeek, WEEKDAY_SHORT, MONTH_LONG } from './preview.js';
 import {
   FIRST_DAYS, alpha, WHITE, NOW_LINE, ALARM, label, rect, pill, sampleFeeds, clockText, layoutColumns, hourLabel, halfHourLabel,
-  halfLabelsFit, gridLine, gridLabel, GRID,
+  halfLabelsFit, gridLine, gridLabel, sampleStamp, GRID,
 } from './calendar_draw.js';
 
 const DAY_MS = 86400000;
@@ -193,5 +193,6 @@ export function weekControls(cfg, now, alarms, nextAlarm, snoozeUntilIso, dim = 
     list.push(rect(x, y(nowH) - 1, COL_W, 3, NOW_LINE, 1, 0));
     list.push(rect(x - 6, y(nowH) - 7, 14, 14, NOW_LINE, 1, 7));
   }
+  list.push(...sampleStamp(cfg));
   return list;
 }
