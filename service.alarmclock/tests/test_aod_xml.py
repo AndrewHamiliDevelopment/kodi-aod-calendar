@@ -719,7 +719,7 @@ def test_every_view_has_an_empty_right_aligned_dim_stamp_label_on_the_key_row():
         assert label.find("align").text == "right" and label.find("font").text == g.FONT_SMALL
         assert label.find("textcolor").text == g.SOFT                                  # dim white like the other secondary labels
         assert (label.find("label").text or "") == ""                                  # hidden until the mode sets a text
-        assert label in list(by_id(group).iter("control"))
+        assert str(getattr(g, name)) in {c.get("id") for c in by_id(group).iter("control")}   # ids: by_id re-parses each call
 
 
 def test_the_stamp_label_is_drawn_after_the_color_key_and_in_the_view_of_its_own_id_block():

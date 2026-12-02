@@ -195,13 +195,15 @@ def clear_calendar_polled() -> None:
 
 
 def read_calendar_polled() -> Optional[CalendarPolled]:
-    """The published summary; None when absent, oversize, malformed, or with a field of the wrong type (a timestamp
+    """The published summary; None when absent, oversize, malformed, missing a key, or with a field of the wrong type (a timestamp
     that is not a naive ISO time, a negative or non-integer count). Never raises."""
     try:
         value = _read_json(PROP_CALENDAR_POLLED, MAX_POLLED_BYTES)
         if value is None:
             return None
-        failing, raw = value.get("failing"), value.get("last_ok")
+        if "last_ok" not in value or "failing" not in value:      # both keys are required (last_ok may be an explicit null)
+            return None
+        failing, raw = value["failing"], value["last_ok"]
         if isinstance(failing, bool) or not isinstance(failing, int) or failing < 0:
             return None
         if raw is None:
