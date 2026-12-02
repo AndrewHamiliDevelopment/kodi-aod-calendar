@@ -13,11 +13,20 @@ inside the window's root group, so the burn-in shift and the dim overlay apply w
 `calendar_view` ("day", "month" or "week") shows one of the three sibling groups. The pill text colors are chosen as
 seen under the dim overlay, so the mode needs the common `dim_level` (see `apply`).
 
+Switching the view with the remote (1.2.3): Left/Right cycle day -> week -> month (`next_view`). The choice is a
+`ViewOverride` owned by the window: it is never saved, it lasts until the window closes, it is dropped when the SAVED view
+changes (a web UI save) and while a web preview is on screen, and it survives every other config change. A switch
+selects the view, redraws the header and rebuilds the body once, and shows a small hint ("Day", "Week" or "Month", the
+window property `calendar_hint` that the one shared hint group of aod.xml shows) until `HINT_SECONDS` have passed on the
+injected clock; the 1 Hz tick hides it, so it stays up between 2 and 3 seconds.
+
 No xbmc imports here (formats.KodiNames imports xbmc lazily); the controls come from the window.
 """
 from __future__ import annotations
 
 import os
+import threading
+import time
 from datetime import datetime
 from typing import Any, Callable, Optional
 
@@ -35,6 +44,13 @@ DATE_FORMAT = "dddd, d MMMM"
 VIEWS = ("day", "month", "week")
 DEFAULT_VIEW = "day"
 VIEW_PROPERTY = "calendar_view"
+HINT_PROPERTY = g.HINT_PROPERTY
+HINT_SECONDS = g.HINT_SECONDS
+VIEW_CYCLE = ("day", "week", "month")                       # the order of the remote: Right goes forward, Left back
+VIEW_TITLES = {"day": "Day", "week": "Week", "month": "Month"}
+ACTION_MOVE_LEFT = 1                                        # Kodi's ACTION_MOVE_LEFT / ACTION_MOVE_RIGHT
+ACTION_MOVE_RIGHT = 2
+LEFT, RIGHT = -1, 1
 
 
 # --- pure ----------------------------------------------------------------------------------
@@ -43,6 +59,54 @@ def view_name(cfg: dict) -> str:
     """"month", "week" or "day" (the default, also for a missing or unknown value)."""
     view = cfg.get("view") if isinstance(cfg, dict) else None
     return view if view in VIEWS else DEFAULT_VIEW
+
+
+def next_view(current, direction: int) -> str:
+    """The view after `current` in day -> week -> month -> day (direction RIGHT, +1) or the other way (LEFT, -1). An
+    unknown `current` counts as the default view; a direction that is neither 1 nor -1 changes nothing."""
+    base = current if current in VIEW_CYCLE else DEFAULT_VIEW
+    if isinstance(direction, bool) or direction not in (LEFT, RIGHT):
+        return base
+    return VIEW_CYCLE[(VIEW_CYCLE.index(base) + direction) % len(VIEW_CYCLE)]
+
+
+def direction_for_action(action_id) -> Optional[int]:
+    """RIGHT for Kodi's ACTION_MOVE_RIGHT, LEFT for ACTION_MOVE_LEFT, None for every other action (and any odd type)."""
+    if isinstance(action_id, bool) or not isinstance(action_id, int):
+        return None
+    return {ACTION_MOVE_LEFT: LEFT, ACTION_MOVE_RIGHT: RIGHT}.get(action_id)
+
+
+class ViewOverride:
+    """The view chosen with the remote, kept apart from the config (never saved). It remembers the saved view it was made
+    against: when the saved view differs (the web UI saved another one), or a preview is on screen, it is dropped and the
+    config wins. Not thread-safe by itself; CalendarMode holds its lock around every call."""
+
+    def __init__(self) -> None:
+        self._view: Optional[str] = None
+        self._saved: Optional[str] = None
+
+    @property
+    def active(self) -> bool:
+        return self._view is not None
+
+    def clear(self) -> None:
+        self._view = self._saved = None
+
+    def resolve(self, saved: str, previewing: bool = False) -> str:
+        """The view to show for the saved view `saved` (a preview shows what the web UI is previewing, override dropped)."""
+        if previewing or (self._view is not None and saved != self._saved):
+            self.clear()
+        return self._view if self._view is not None else saved
+
+    def cycle(self, saved: str, direction: int) -> str:
+        """Move the shown view one step; coming back to the saved view ends the override."""
+        new = next_view(self.resolve(saved), direction)
+        if new == saved:
+            self.clear()
+        else:
+            self._view, self._saved = new, saved
+        return new
 
 
 def dim_from(cfg: dict, dim_level=None) -> float:
@@ -70,8 +134,14 @@ class CalendarMode:
 
     def __init__(self, window, cfg: dict, *, alarms, names: Optional[formats.Names] = None,
                  read_snooze: Optional[Callable[[], Optional[datetime]]] = None, addon_dir: str = "",
-                 reader=None, dim_level=None, read_polled: Optional[Callable[[], Any]] = None):
+                 reader=None, dim_level=None, read_polled: Optional[Callable[[], Any]] = None,
+                 override: Optional[ViewOverride] = None, clock: Callable[[], float] = time.monotonic):
         self._window = window
+        self._override = override if override is not None else ViewOverride()   # the window's, so it outlives this mode
+        self._clock = clock                         # test seam: the hint's timer
+        self._lock = threading.RLock()              # the UI thread switches views while the tick thread draws
+        self._previewing = False                    # a web preview is on screen: the remote does not switch
+        self._hint_until: Optional[float] = None    # clock value at which the hint hides (None: no hint shown)
         self._cfg = dict(cfg)
         self._alarms = list(alarms or [])
         self._names = names
@@ -82,10 +152,11 @@ class CalendarMode:
         self._dim = dim_level                       # the explicit common.dim_level (None: see dim_from)
         self._surface = Surface(window, dim_from(self._cfg, dim_level))
         self._views = {"month": MonthView(self._surface), "day": DayView(self._surface), "week": WeekView(self._surface)}
-        self._view = self._views[view_name(self._cfg)]
+        self._view = self._views[self._override.resolve(view_name(self._cfg))]
         self._generation = 0                        # counts cache replacements; a change redraws the body
         self._built_key: Optional[tuple] = None
         self._stamp_shown: Optional[str] = None     # the text of the "Updated" label as last set (None: set it again)
+        self._surface.do("hint", lambda: self._window.setProperty(HINT_PROPERTY, ""))   # never inherit a stale hint
 
     # -- helpers ---------------------------------------------------------------------------
 
@@ -107,31 +178,61 @@ class CalendarMode:
 
     # -- apply -----------------------------------------------------------------------------
 
-    def apply(self, cfg: dict, alarms, dim_level=None) -> None:
+    def apply(self, cfg: dict, alarms, dim_level=None, previewing: bool = False) -> None:
         """A new config: pick the view, set its textures and tints, hide what has nothing to show yet. `dim_level` is
         the AOD's common dim level (0..1) that the pill text colors are chosen for; without it `cfg["dim_level"]`, then
-        the config default, is used. A level given earlier stays until a new one is given."""
-        self._cfg = dict(cfg)
-        self._alarms = list(alarms or [])
-        if dim_level is not None:
-            self._dim = dim_level
-        self._surface.dim_level = dim_from(self._cfg, self._dim)
-        self._built_key = None                      # rebuild the body on the next tick
-        self._stamp_shown = None                    # and set the stamp label of the (maybe other) view again
-        name = view_name(self._cfg)
+        the config default, is used. A level given earlier stays until a new one is given. The view is the config's
+        unless the remote chose another (the override), which this call keeps, except when the saved view changed or
+        `previewing` (a web preview is laid over the config)."""
+        with self._lock:
+            self._cfg = dict(cfg)
+            self._alarms = list(alarms or [])
+            if dim_level is not None:
+                self._dim = dim_level
+            self._previewing = bool(previewing)
+            self._surface.dim_level = dim_from(self._cfg, self._dim)
+            self._show(self._override.resolve(view_name(self._cfg), self._previewing))
+
+    def _show(self, name: str) -> None:
+        """Select the view `name`: the body is rebuilt on the next tick and the stamp of the (maybe other) view set again."""
+        self._built_key = None
+        self._stamp_shown = None
         self._view = self._views[name]
         self._surface.do("view property", lambda: self._window.setProperty(VIEW_PROPERTY, name))
         textures = Textures(white=white_texture_path(self._addon_dir), pill=pill_texture_path(self._addon_dir))
         names = self._call("names", self._get_names, None)
         self._call("view apply", lambda: self._view.apply(textures, self._cfg, names))
 
+    # -- the remote ------------------------------------------------------------------------------
+
+    def switch(self, direction: int, now: datetime) -> Optional[str]:
+        """Left/Right of the remote: show the next or previous view, redraw header and body now (one rebuild), and show
+        the hint. Returns the new view, or None when nothing changed (a preview is on screen, or a bad direction)."""
+        with self._lock:
+            if self._previewing or isinstance(direction, bool) or direction not in (LEFT, RIGHT):
+                return None
+            name = self._override.cycle(view_name(self._cfg), direction)
+            self._show(name)
+            self._hint_until = self._clock() + HINT_SECONDS
+            self._surface.do("hint", lambda: self._window.setProperty(HINT_PROPERTY, VIEW_TITLES[name]))
+            self.tick(now)
+            return name
+
+    def _tick_hint(self) -> None:
+        until = self._hint_until
+        if until is not None and self._clock() >= until:
+            if self._surface.do("hint", lambda: self._window.setProperty(HINT_PROPERTY, "")):
+                self._hint_until = None           # a failed hide is tried again on the next tick
+
     # -- tick ------------------------------------------------------------------------------
 
     def tick(self, now: datetime) -> None:
-        self._poll()
-        self._tick_header(now)
-        self._tick_stamp(now)
-        self._tick_body(now)
+        with self._lock:
+            self._tick_hint()
+            self._poll()
+            self._tick_header(now)
+            self._tick_stamp(now)
+            self._tick_body(now)
 
     def _poll(self) -> None:
         reader = self._reader

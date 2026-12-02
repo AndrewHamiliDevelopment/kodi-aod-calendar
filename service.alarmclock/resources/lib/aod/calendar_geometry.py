@@ -65,6 +65,11 @@ ID_GROUP = 9200
 ID_MONTH_GROUP = 9201
 ID_DAY_GROUP = 9202
 ID_WEEK_GROUP = 9203
+# the view-switch hint (1.2.3): ONE group shared by the three views, a sibling of theirs inside group 9200 (so it is shown in
+# calendar mode only and shifted and dimmed with the rest), shown while the window property HINT_PROPERTY is not empty
+ID_HINT_GROUP, ID_HINT_BG, ID_HINT = 9204, 9205, 9206
+HINT_PROPERTY = "calendar_hint"         # set to "Day", "Week" or "Month" by CalendarMode for HINT_SECONDS, then ""
+HINT_SECONDS = 2.0
 
 # month view
 M_TITLE, M_TIME, M_DATE, M_NEXT = 9210, 9211, 9212, 9213
@@ -196,6 +201,9 @@ STAMP_RECT = Rect(1284, KEY_TOP, 540, KEY_HEIGHT)
 STAMP_GAP = 16                          # the key ends at least this far before the label's box
 KEY_WIDTH = STAMP_RECT.left - STAMP_GAP - KEY_LEFT
 STAMP_WARN_COLOR = "FFFF4D4D"           # the "N calendars not updating" part (Kodi [COLOR] markup)
+HINT_FONT = FONT_TIME
+HINT_RECT = Rect(760, 495, 400, 90)     # a small centred card (screen centre 960,540): clear of the header and the key row
+HINT_TINT = "F0303030"                  # the card behind the hint text (the pill texture, tinted)
 KEY_MAX = 8                             # config.MAX_FEEDS
 KEY_MAX_CHARS = 24
 
@@ -210,6 +218,11 @@ assert KEY_LEFT + KEY_WIDTH + STAMP_GAP <= STAMP_RECT.left and KEY_WIDTH >= KEY_
 assert STAMP_RECT.left + STAMP_RECT.width <= SAFE_RIGHT and STAMP_RECT.top == KEY_TOP and STAMP_RECT.height == KEY_HEIGHT
 assert M_KEY_LBL_FIRST + KEY_MAX <= M_STAMP < D_TIME and D_KEY_LBL_FIRST + KEY_MAX <= D_STAMP < 9400
 assert W_KEY_LBL_FIRST + KEY_MAX <= W_STAMP < 11500
+assert ID_WEEK_GROUP < ID_HINT_GROUP < ID_HINT_BG < ID_HINT < M_TITLE       # 9204-9206: free ids between the groups and the month view
+assert HINT_RECT.left >= SAFE_LEFT and HINT_RECT.left + HINT_RECT.width <= SAFE_RIGHT
+assert HINT_RECT.top > WEEK_HEAD_TOP + WEEK_HEAD_H and HINT_RECT.top + HINT_RECT.height < KEY_TOP   # not on the header or the key row
+assert HINT_RECT.left * 2 + HINT_RECT.width == 1920 and HINT_RECT.top * 2 + HINT_RECT.height == 1080     # centred
+assert HINT_SECONDS > 0
 assert WEEK_HEAD_TOP + WEEK_HEAD_H <= WEEK_ALLDAY_TOP and WEEK_ALLDAY_TOP + WEEK_ALLDAY_H <= WEEK_GRID_TOP - 4
 assert WEEK_DAY_POOL * WEEK_DAYS <= 56 and WEEK_MORE_PER_DAY * WEEK_DAYS <= 28 and WEEK_HOUR_MARKS <= 25
 assert W_LINE_FIRST + WEEK_HOUR_MARKS <= W_HOUR_FIRST and W_HOUR_FIRST + WEEK_HOUR_MARKS <= W_HALF_FIRST

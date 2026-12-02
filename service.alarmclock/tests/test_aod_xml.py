@@ -175,7 +175,7 @@ def calendar_ids():
 
 def expected_calendar_ids():
     g = calendar_geometry
-    ids = {g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP}
+    ids = {g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP, g.ID_HINT_GROUP, g.ID_HINT_BG, g.ID_HINT}
     ids |= {g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT, g.M_TODAY, g.M_STAMP}
     ids |= set(range(g.M_WEEKDAY_FIRST, g.M_WEEKDAY_FIRST + 7)) | set(range(g.M_WEEK_FIRST, g.M_WEEK_FIRST + 6))
     for first in (g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST):
@@ -225,7 +225,7 @@ def test_calendar_group_is_conditional_on_the_calendar_mode():
 
 def test_the_three_views_are_sibling_groups_chosen_by_the_calendar_view_property():
     group = by_id(9200)
-    assert [c.get("id") for c in group.findall("control")] == ["9201", "9202", "9203"]
+    assert [c.get("id") for c in group.findall("control")] == ["9201", "9202", "9203", "9204"]   # 9204: the shared hint
     assert by_id(9201).find("visible").text == "String.IsEqual(Window.Property(calendar_view),month)"
     assert by_id(9203).find("visible").text == "String.IsEqual(Window.Property(calendar_view),week)"
     # day is the default: shown for "day", for no value and for anything that is neither month nor week
@@ -733,3 +733,43 @@ def test_the_stamp_stays_inside_the_safe_area_and_above_the_music_band():
     left, top, width, height = rect(by_id(g.M_STAMP))
     assert left >= g.SAFE_LEFT and left + width <= g.SAFE_RIGHT and top >= g.SAFE_TOP
     assert top + height <= g.SAFE_BOTTOM and top + height <= 930
+
+
+# --- the view-switch hint (1.2.3) ------------------------------------------------------------------------------------------
+
+def test_the_hint_is_one_group_after_the_three_views_and_outside_all_of_them():
+    g = calendar_geometry
+    assert (g.ID_HINT_GROUP, g.ID_HINT_BG, g.ID_HINT) == (9204, 9205, 9206)
+    assert g.ID_WEEK_GROUP < g.ID_HINT_GROUP < g.ID_HINT_BG < g.ID_HINT < g.M_TITLE
+    assert [c.get("id") for c in by_id(9200).findall("control")][-1] == str(g.ID_HINT_GROUP)    # drawn above the views
+    for view in (9201, 9202, 9203):
+        inside = {c.get("id") for c in by_id(view).iter("control")}
+        assert not inside & {"9204", "9205", "9206"}
+    assert [c.get("id") for c in by_id(9204).findall("control")] == ["9205", "9206"]           # the card, then the text on it
+
+
+def test_the_hint_shows_while_its_window_property_is_not_empty_and_reads_it_into_the_label():
+    g = calendar_geometry
+    assert g.HINT_PROPERTY == "calendar_hint"
+    assert by_id(9204).find("visible").text == "!String.IsEmpty(Window.Property(calendar_hint))"
+    label = by_id(g.ID_HINT)
+    assert label.get("type") == "label" and label.find("label").text == "$INFO[Window.Property(calendar_hint)]"
+    assert label.find("align").text == "center" and label.find("aligny").text == "center"
+    assert label.find("font").text == g.HINT_FONT and label.find("textcolor").text == g.WHITE
+    card = by_id(g.ID_HINT_BG)
+    assert card.get("type") == "image" and card.find("texture").text == g.PILL_FILE
+    assert card.find("texture").get("border") == str(g.PILL_RADIUS) and card.find("colordiffuse").text == g.HINT_TINT
+
+
+def test_the_hint_is_a_centred_card_clear_of_the_header_the_key_row_and_the_music_band():
+    g = calendar_geometry
+    assert rect(by_id(g.ID_HINT_BG)) == rect(by_id(g.ID_HINT)) == tuple(g.HINT_RECT)
+    left, top, width, height = g.HINT_RECT
+    assert (left + width // 2, top + height // 2) == (960, 540)
+    assert top > g.WEEK_HEAD_TOP + g.WEEK_HEAD_H and top + height < g.KEY_TOP < 930             # below every header, above the key
+    assert g.SAFE_LEFT <= left and left + width <= g.SAFE_RIGHT
+
+
+def test_the_hint_is_not_a_second_copy_of_the_generator_output():
+    text = XML.read_text(encoding="utf-8")
+    assert text.count('<control type="group" id="9204">') == 1 and text.count('id="9206"') == 1

@@ -8866,6 +8866,29 @@
             <label></label>
           </control>
         </control>
+        <control type="group" id="9204">
+          <visible>!String.IsEmpty(Window.Property(calendar_hint))</visible>
+          <control type="image" id="9205">
+            <left>760</left>
+            <top>495</top>
+            <width>400</width>
+            <height>90</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="10">pill.png</texture>
+            <colordiffuse>F0303030</colordiffuse>
+          </control>
+          <control type="label" id="9206">
+            <left>760</left>
+            <top>495</top>
+            <width>400</width>
+            <height>90</height>
+            <align>center</align>
+            <aligny>center</aligny>
+            <font>font45</font>
+            <textcolor>FFFFFFFF</textcolor>
+            <label>$INFO[Window.Property(calendar_hint)]</label>
+          </control>
+        </control>
       </control>
       <!-- calendar:end -->
       <control type="group" id="9400">

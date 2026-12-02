@@ -105,6 +105,10 @@ class AodController:
         """The shift the window should be at now: the last offset returned by tick(), or (0, 0)."""
         return self._offset
 
+    def preview_active(self) -> bool:
+        """True while the view being drawn has a web preview laid over the saved config (as of the last load or reload)."""
+        return self._preview_applied
+
     def preview_expired(self) -> bool:
         """True when a preview is on screen but the published one is gone (expired or cleared): reload to drop it.
 
