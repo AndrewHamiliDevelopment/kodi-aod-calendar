@@ -1,8 +1,8 @@
-> Note: this is a copy of the Claude agent bridge contract. The source of truth is the bridge repo (`/root/projects/claude-agent-bridge`, `docs/api.md`, revision 2, commit 03f2bcc). Do not edit here; update by re-copying.
+> Copy of the Claude agent bridge contract (revision 4, commit da88bb3). Source of truth: the bridge repo, `/root/projects/claude-agent-bridge`, `docs/api.md`. Do not edit here; update by re-copying.
 
 # claude-agent-bridge API contract
 
-Contract version: **v1 (draft), revision 2**. Status: not implemented. This document is normative for the service and for every client. The words MUST, SHOULD and MAY are used in the RFC 2119 sense. Behaviour described as "observed" was measured on Claude Code 2.1.334 (section 4.7); what is still unverified is listed in section 15; the decisions taken by the user are in section 16.
+Contract version: **v1, revision 4**. Status: implemented by the reference service (Phase 2a core, Phase 2b HTTP layer). This document is normative for the service and for every client. The words MUST, SHOULD and MAY are used in the RFC 2119 sense. Behaviour described as "observed" was measured on Claude Code 2.1.334 (section 4.7); what is still unverified is listed in section 15; the decisions taken by the user are in section 16.
 
 The contract is client-neutral. Nothing here is specific to one client; client-side behaviour (offline timers, layout, notification rules) is out of scope.
 
@@ -31,7 +31,7 @@ The contract is client-neutral. Nothing here is specific to one client; client-s
 ## 1. Conventions
 
 - Transport: HTTP/1.1, plain HTTP on a trusted LAN (see section 9). v1.0 is LAN-only: plain HTTP with a bearer token MUST NOT be exposed to the internet (section 9.5). Bodies are UTF-8 JSON (`Content-Type: application/json; charset=utf-8`).
-- Methods: `GET` only. Every other method, including `HEAD` and `OPTIONS`, is answered `405`.
+- Methods: `GET` only. Every other method, including `HEAD` and `OPTIONS`, is answered `405` once the caller is authenticated (an unauthenticated caller gets `401` first, section 8.2). A response to `HEAD` has no body. A `Content-Length` header in it, when present, is the length of the JSON error body that the same error has for the other methods, and a client MUST NOT wait for a body because of it.
 - Time: every timestamp is an ISO 8601 UTC instant with millisecond precision and a `Z` suffix, for example `2026-12-02T10:15:04.512Z`. Durations in configuration are integers with the unit in the name.
 - Nullability: every documented key is always present. Absent data is `null`, never a missing key (exception: keys added in a later additive revision are absent from older servers, so clients MUST tolerate missing optional keys that they did not see in the revision they target).
 - Unknown fields: clients MUST ignore unknown keys in any response. Clients SHOULD treat unrecognised enum values as "unknown, display neutrally" (see section 11).
@@ -44,7 +44,11 @@ The contract is client-neutral. Nothing here is specific to one client; client-s
 | `GET /v1/status` | Bearer token | Sanitised snapshot of agent sessions. |
 | `GET /healthz` | None | Service liveness only. No data, no dependency checks. |
 
-Every other path answers per section 8 (`401` when unauthenticated, `404` when authenticated). A route is either guarded or explicitly public; `/healthz` is the only public route.
+Every other path answers per section 8 (`401` when unauthenticated, `404` when authenticated). A route is either guarded or explicitly public; `/healthz` is the only public route, except for the optional documentation routes below.
+
+Paths are matched exactly and case-sensitively, with no trailing slash and no extra segment: `/v1/status/`, `/V1/Status` and `/v1/status;x` are unknown paths. The rule covers every path, `/healthz` and the documentation routes included: `/healthz/` and `/Healthz` are unknown paths too, so they are `401` without a valid token and `404` with one. The query string is not part of the path. A request target that is not an absolute path (for example the absolute form `GET http://host/v1/status`) is an unknown path.
+
+Optional documentation routes (revision 3). Only when `docs.enabled` is `true`, which needs a loopback `server.bind` (section 12), the generated API documentation is served at `GET /docs` (interactive UI and its assets under `/docs/`), `GET /docs-json` and `GET /docs-yaml`. They are public like `/healthz` (no token, because the documentation UI cannot send one), they still pass the `Host` and rate-limit checks (section 8.2), and they are never present by default. When `docs.enabled` is `false` these paths are ordinary unknown paths. They are not part of the v1 contract and clients MUST NOT use them.
 
 There is no push, event or streaming endpoint in v1: clients poll `GET /v1/status` (Decision 4).
 
@@ -65,7 +69,9 @@ Query parameters:
 |---|---|---|---|
 | `detail` | `summary` | `summary` | Detail level, see section 10. Any other value is `400 invalid_request` in v1.0. |
 
-The request MUST NOT have a body. The token MUST be sent in the `Authorization` header; a token in the URL is never accepted.
+`detail` is the only query parameter. Revision 3 pins what is unsupported, all `400 invalid_request`: any other parameter name (so a `?token=` or `?access_token=` parameter is rejected, and is never read as a credential), a repeated `detail`, an empty value (`?detail=`), and a value that differs in case (`Summary`). Names and values are compared after percent-decoding.
+
+The request MUST NOT have a body. A request that announces one (a `Content-Length` other than `0`, or any `Transfer-Encoding`) is answered `400 invalid_request` after authentication; the body is never read, and the server closes the connection after answering any request that carries a body. The token MUST be sent in the `Authorization` header; a token in the URL is never accepted. Authentication is checked first (section 8.2), so a request with `?token=` and no valid `Authorization` header is `401 unauthorized` (the URL is not looked at), and only a request with a valid header reaches the query check and is `400 invalid_request`.
 
 Success: `200` with the body in section 3, or `304` with no body when `If-None-Match` matches (section 7). The endpoint is a cheap read of an in-memory snapshot refreshed by a background poll, so request cost does not depend on request rate. A `200` is returned even when a data source is unhealthy; health is reported per source in the body (section 3.2). `5xx` means a bridge fault, not an agent-source fault.
 
@@ -86,7 +92,7 @@ Headers: `Cache-Control: no-store`. No authentication. It reports only that the 
 | Field | Type | Description |
 |---|---|---|
 | `v` | integer | Contract major version. Always `1` in this contract. |
-| `generatedAt` | string (ISO UTC) | When the served snapshot was assembled, after the most recent poll cycle (successful or not). |
+| `generatedAt` | string (ISO UTC) | The end time of the most recent poll cycle, successful or not (the time the service started, before the first cycle has finished). It is neither the time of the request nor the time of the last good data, so it can be later than `sources.cli.lastOkAt`. It is not part of the ETag (section 7). |
 | `sources` | object | Map from source name to source health (section 3.2). v1 defines the key `cli`. |
 | `counts` | object | Number of non-aged agents per state, section 3.3. |
 | `agents` | array of agent | Non-aged agents, ordered per section 6, at most `limits.maxAgents` entries. |
@@ -100,7 +106,7 @@ Headers: `Cache-Control: no-store`. No authentication. It reports only that the 
 | Field | Type | Description |
 |---|---|---|
 | `status` | `"ok"` \| `"degraded"` \| `"off"` \| `"error"` | Health, defined below. |
-| `lastOkAt` | string (ISO UTC) or `null` | Time of the last poll that produced fully usable data. `null` if none yet. |
+| `lastOkAt` | string (ISO UTC) or `null` | Time of the last poll that produced fully usable data: a poll in which every row was understood. A poll that succeeded with unrecognised values (`degraded`, `unrecognised_values`) does not move it, and a failed poll does not move it. `null` if there has been none since the service started: it is held in memory only, so it is `null` again after every restart until the first fully understood poll, and always `null` for an `off` source. It is not part of the ETag (section 7). |
 | `code` | string or `null` | Short machine-readable reason when `status` is not `ok` (below), otherwise `null`. Never contains command output, paths or free text. |
 
 `status` meanings:
@@ -113,6 +119,17 @@ Headers: `Cache-Control: no-store`. No authentication. It reports only that the 
 | `error` | No usable data: the source has never succeeded, or its last good data is older than `poll.staleAfterMs`. | None. Counts for this source are zero. |
 
 A client MUST NOT read an empty `agents` array as "nothing is happening" unless every source it cares about is `ok`. When a source is `error`, an empty list means "unknown".
+
+How `status` and `code` are decided (revision 3 states the rules that sections 3.2 and 7 left implicit). They are evaluated against the clock every time the snapshot is served, not only when a poll completes, in this order, and the first that applies wins:
+
+1. The source is disabled: `off`, `code` `null`.
+2. No poll has produced data yet, or the last data is `poll.staleAfterMs` old or older (inclusive): `error`. `code` is the failure code of the most recent failed poll, or `stale` when no poll has failed (a stalled loop, or the first poll has not finished). No agents.
+3. The most recent poll failed (and the data is still younger than `poll.staleAfterMs`): `degraded` with that failure's code, serving the last known agents.
+4. The most recent poll succeeded but no poll has finished for longer than the stall limit: `degraded`, `stale`. The stall limit is `min(poll.staleAfterMs, 2 x poll.intervalMs + sources.cli.timeoutMs + 500 ms)`: a healthy cycle is a pause, a poll that is killed at its timeout plus the kill grace, and a pause of slack, so a longer silence means the poll loop itself is stuck. It is never longer than `poll.staleAfterMs`; when the two are equal, a stalled source goes from `ok` straight to `error`.
+5. The most recent poll succeeded but some row or value was not recognised (section 4.5): `degraded`, `unrecognised_values`.
+6. Otherwise `ok`.
+
+Right after the service starts, the HTTP listener is held back until the first poll has finished, for at most `sources.cli.timeoutMs` plus 1 s. A client therefore sees connection refused during the first moments after a start. If the first poll has still not finished by then, the listener opens anyway and answers `200` with the source `error`, `code` `stale`, and no agents (rule 2), until the first poll completes.
 
 `code` values for `cli` in v1 (the set can grow additively): `command_not_found`, `command_timeout`, `command_failed`, `invalid_output`, `unrecognised_values`, `stale`.
 
@@ -133,7 +150,7 @@ All six state keys are always present, zero-filled, plus `total`:
 | `id` | string | Opaque, stable, non-reversible identifier, 1 to 32 characters from `[A-Za-z0-9_-]`. See section 5.1. Treat it as an opaque key. |
 | `alias` | string | User-chosen label from the alias rules, default `Agent`. 1 to 24 characters. |
 | `source` | string | The source that reported the agent (`cli` in v1). |
-| `kind` | `"interactive"` \| `"background"` | Copied from the source. A headless `claude -p` run is reported as `interactive` and cannot be told apart from a terminal session by `kind` (section 4.6). |
+| `kind` | `"interactive"` \| `"background"` | Copied from the source. A headless `claude -p` run is reported as `interactive` and cannot be told apart from a terminal session by `kind` (section 4.6). A row whose `kind` is missing or is neither value is reported as `interactive` (it invents no background behaviour and no aging), and the poll is `degraded` with `unrecognised_values` (section 4.5). |
 | `state` | enum | One of `working`, `needs_you`, `idle`, `done`, `failed`, `stopped` (section 4). |
 | `reason` | enum or `null` | Why the agent needs the user. Non-null only when `state` is `needs_you`: one of `permission`, `input`, `sandbox`, `worker`, `dialog`, `unknown`. |
 | `since` | string (ISO UTC) | When the bridge first observed the agent in its current `state`. This is an observation time, not the true transition time (section 5.3). It resets only when `state` changes. |
@@ -292,6 +309,8 @@ The documented waiting categories are: permission prompt, input needed, sandbox 
 | `dialog` | `dialog` |
 | anything else, missing, or `state == "blocked"` with no `waitingFor` | `unknown` |
 
+Matching rules (revision 3): the match is a case-insensitive substring test, tried in the table order above, and the first needle in table order that occurs anywhere in the string wins, whatever its position (`"permission input"` is `permission`). A missing or empty `waitingFor` is `unknown` and is not a surprise: it does not make the source `degraded`. A non-empty `waitingFor` that matches no category is also `unknown`, but it does make the poll `degraded` (`unrecognised_values`), so that a new raw string is noticed.
+
 The raw `waitingFor` string is never echoed to clients.
 
 ### 4.5 Tolerance rules
@@ -300,6 +319,8 @@ The raw `waitingFor` string is never echoed to clients.
 - A row with no usable identity (section 5.1) is still reported using the fallback keys.
 - Output that is not valid JSON, is not an array, or exceeds the size limit is a failed poll (`invalid_output`).
 - Duplicate rows with the same identity are merged: the row carrying a background `state` is preferred, and `pid`/`status` are taken from whichever row has a live process. (Whether duplicates occur in practice is unconfirmed, section 15.)
+- What makes a successful poll `degraded` with `unrecognised_values` (revision 3 lists it in full): a row that is not an object; a field that is present but unusable (wrong type or too long); a `kind` that is missing or is neither `interactive` nor `background`; a `state` or `status` outside the known values, even when another field still matched a rule; mapping rule 7; a non-empty `waitingFor` that matches no category (section 4.4); and a row with none of the identity inputs of section 5.1 (it is still reported, under a partial fallback key). The rows themselves are still reported.
+- The condition is evaluated per poll and has no memory: the source is `degraded` for as long as the latest successful poll contains such a row, and returns to `ok` at the first poll without one. A single odd row that lingers in the listing, such as an exited background row, therefore keeps the source `degraded` for as long as it is listed. A client SHOULD treat `degraded` as "usable with caveats", not as a failure.
 
 ### 4.6 Behaviours worth knowing
 
@@ -360,6 +381,12 @@ Some rows linger far beyond their usefulness: exited blocked background rows sta
 | `aging.terminalRetentionMinutes` | `60` | Rows in `done`, `failed` or `stopped`. After this long in that state they are aged. |
 
 Aged agents are removed from `agents` and `counts` and counted in `aged`. An aged agent returns, with a new `since`, if its state later changes (for example it is resumed). Live interactive rows (`working`, `needs_you`, `idle`) are never aged.
+
+Revision 3 pins the edges of these rules:
+
+- The boundary is inclusive: an agent is aged once the whole window has elapsed, that is when `now >= since + window`. One millisecond before the limit it is still listed; at the limit it is hidden.
+- Aging is evaluated against the clock every time the snapshot is served, not only when a poll completes, so an agent that crosses its limit between two polls disappears (and changes the ETag) without waiting for the next poll.
+- Only `done`, `failed` and `stopped` use `aging.terminalRetentionMinutes`. `needs_you` ages only for a background row with no live process. `working` and `idle` are never aged. In particular, a background row in `working` whose process is gone (an open question, section 15) is listed as `working` and is never aged.
 
 ## 6. Ordering and limits
 
@@ -460,6 +487,16 @@ Content-Type: application/json; charset=utf-8
 {"v":1,"error":{"code":"rate_limited","message":"Too many requests.","retryAfterSeconds":12}}
 ```
 
+### 8.1.1 Request details fixed in revision 3
+
+- `Authorization` is read as `Bearer`, case-insensitive, followed by exactly one space and a token of 1 to 512 printable ASCII characters (`0x21` to `0x7E`). Anything else is `401`: no header, another scheme, an empty or over-long token, extra spaces, and a repeated `Authorization` header (checked on the raw header list, so a duplicate cannot hide behind the first value).
+- Every request that is answered `401` counts as a failed authentication toward `rateLimit.maxAuthFailures`, including a request with no `Authorization` header and a request for an unknown path.
+- `Host` must be present exactly once. A missing or repeated `Host` header is `421`. The comparison is on the whole value, case-insensitive: `agents.lan` and `agents.lan:8787` are two different entries, `agents.lan.:8787` (trailing dot) is not `agents.lan:8787`, and an IPv6 literal is written with its brackets (`[::1]:8787`).
+- The limiter counts per client IP over a sliding window: the server never allows more than `rateLimit.maxRequests` accepted requests in any `rateLimit.windowSeconds` for one client. IPv4-mapped IPv6 addresses count as the IPv4 address, and IPv6 clients are counted per `/64` prefix, so rotating the lower 64 bits does not give a client fresh budget. A request answered `421` is not counted. A request rejected with `429` is not counted either, so waiting out `Retry-After` is enough.
+- `Retry-After` and `retryAfterSeconds` are a whole number of seconds, at least `1`: the time until the limit has room again.
+- Once `rateLimit.maxAuthFailures` failed authentications are recorded for a client in the window, every further request from it is `429` (including a request with a valid token and `GET /healthz`) until the oldest failure leaves the window. The `401` that makes the count reach the limit is still a `401`.
+- HTTP-level problems that the HTTP parser rejects before the application sees the request (a malformed request line or header, a header block larger than 16 KiB, an unsupported method token, a request that does not complete within the server's header and request timeouts) are answered by Node itself with a bare `400`, `408` or `431` status and no body, or the connection is closed. Clients MUST NOT expect the JSON error body for those.
+
 ### 8.2 Request pipeline
 
 Checks run in this order and the first failure answers the request. Earlier checks reveal less to an unauthenticated caller.
@@ -469,7 +506,7 @@ Checks run in this order and the first failure answers the request. Earlier chec
 3. `GET /healthz`: answered here, no authentication.
 4. Bearer token: `401`. Failed attempts count toward `rateLimit.maxAuthFailures`.
 5. Method: `405`.
-6. Route: `404` for unknown paths.
+6. Route: `404` unless the path is exactly one of those in section 2 (case-sensitive, no trailing slash, no extra segment, query string not included).
 7. Query validation and scope: `400`, `403`.
 8. Conditional request: `304`, otherwise `200`.
 
@@ -494,7 +531,7 @@ Threat model: a trusted home or office LAN, a read-only sanitised feed, plain HT
 | Rate limiting | Per client IP, in memory: at most `rateLimit.maxRequests` requests per `rateLimit.windowSeconds` (default 60 per 60 s) and at most `rateLimit.maxAuthFailures` failed authentications in the same window (default 10). Exceeding either yields `429` with `Retry-After`. |
 | GET only | Other methods yield `405`. There is no request body handling. |
 | No CORS | No CORS headers are sent, so browser pages on other origins cannot read the API. A browser client would require an explicit later decision. |
-| Client IP | The socket address is used. `server.trustedProxies` is empty by default (forwarded headers are ignored). If a reverse proxy is ever placed in front, list only its address there; `X-Forwarded-For` is client-controlled and can be trusted only because the app port is closed to everyone but that proxy. |
+| Client IP | The socket address is used. `server.trustedProxies` is empty by default (forwarded headers, including `X-Forwarded-For`, `X-Real-IP` and `X-Forwarded-Host`, are ignored). If a reverse proxy is ever placed in front, list only its address there; `X-Forwarded-For` is client-controlled and can be trusted only because the app port is closed to everyone but that proxy. The `Host` check never reads a forwarded header, so such a proxy must pass the original `Host` (with its port) through. |
 | Security headers | `X-Content-Type-Options: nosniff` on every response. |
 
 ### 9.3 Fail-closed startup
@@ -655,7 +692,7 @@ The service reads one JSON file. Its path comes from the environment variable `B
 
 | Key | Type, default | Meaning |
 |---|---|---|
-| `server.bind` | string, required | The single address to listen on. |
+| `server.bind` | string, required | The single address to listen on. It MUST be an IP address literal (IPv6 may be written with brackets). A host name is refused at startup, because it can resolve to a wildcard form (`0`, `0x0`) or to several addresses, which would defeat the single-address rule. |
 | `server.port` | integer, `8787` | TCP port. |
 | `server.allowWildcardBind` | boolean, `false` | Must be `true` to accept `0.0.0.0`, `::`, `*`. |
 | `server.allowedHosts` | string[], required | Accepted `Host` header values (section 9.2). |
@@ -676,7 +713,16 @@ The service reads one JSON file. Its path comes from the environment variable `B
 | `limits.maxAgents` | integer, `50` | 1 to 200. |
 | `rateLimit.*` | integers | Section 9.2. |
 | `state.path` | string or `null` | Path of the state file. `null` means a default under the user's state directory (`$XDG_STATE_HOME` or `~/.local/state/claude-agent-bridge/state.json`). |
-| `docs.enabled` | boolean, `false` | Serve the generated API documentation UI. Off by default; refused unless `server.bind` is a loopback address (the documentation routes bypass the bearer guard). |
+| `docs.enabled` | boolean, `false` | Serve the generated API documentation UI. Off by default; refused at startup unless `server.bind` is a loopback address (`127.0.0.0/8` or `::1`), because the documentation routes bypass the bearer guard (section 2). |
+
+Further startup rules fixed in revision 3 (each only ever makes startup refuse more, never less):
+
+- Unknown keys anywhere in the file are refused, so a mistyped `allowedHost` or `allowWildcardbind` cannot be ignored and silently weaken a control. Only key names that look like identifiers are echoed in the message.
+- `ids.secret` equal to the placeholder in `config.example.json` is refused, although it is longer than 32 characters: it is publicly known.
+- `server.trustedProxies` entries MUST be an IP address or a CIDR range, so `*`, `true` and other trust-all spellings are refused.
+- `sources.cli.command` is an executable name without slashes, or an absolute path; a relative path that contains a slash is refused.
+- Ranges the table does not give: `server.port` 1 to 65535, `sources.cli.timeoutMs` 100 to 60000, `poll.staleAfterMs` 1 to 3600000 (and at least twice `poll.intervalMs`), `rateLimit.windowSeconds` 1 to 3600, `rateLimit.maxRequests` 1 to 10000, `rateLimit.maxAuthFailures` 1 to 1000, at most 32 tokens, 64 allowed hosts and 256 alias rules.
+- Messages name the setting and the rule, never a configured value.
 
 Fixed, not configurable: the command arguments (`agents --json --all`), the child environment (only `PATH` and `HOME` are passed), the state enum and the mapping.
 
@@ -696,6 +742,8 @@ The bridge MUST run as the same operating-system user as the agents it reports o
 ## 13. Logging
 
 Logged: startup summary (bind address, port, token `id` labels, enabled sources, aging values), poll failures (`code` only), rejected requests (status, `error.code`, client IP, token `id` for scope failures, never the token), rate-limit hits, state-file errors.
+
+A rejection line carries only the status, the error `code` and the client IP (plus the token `id` for a scope failure); it never carries the request path, query string or any header. Repeats of the same `code` from the same client within one rate-limit window are collapsed into one line with a count, so a flood cannot flood the log.
 
 Never logged: tokens, token hashes, `ids.secret`, request headers, `cwd`, raw rows, raw session identifiers, `name`, command output or stderr (stderr can contain paths).
 
@@ -718,7 +766,7 @@ Items the contract does not assume and that the implementation must verify again
 1. **Other `waitingFor` strings.** Only `permission prompt` has been observed. The documented categories input needed, sandbox request, worker request and dialog open have not, so their raw strings and their latency are unmeasured. Section 4.4 matches by substring to cope, and anything unmatched becomes `reason: unknown`.
 2. **Esc outside vim mode.** The interrupt measurement (section 4.7) was taken in a terminal UI in vim mode, where a first Esc only left insert mode and a second Esc interrupted. A single Esc outside vim mode is untested but expected to behave the same.
 3. Whether the same session can appear as two rows (a background row plus an interactive row for the same `sessionId`). Section 4.5 defines a merge; the case is unobserved.
-4. How a background row in state `working` behaves after its process exits.
+4. How a background row in state `working` behaves after its process exits. Until it is observed, the bridge lists such a row as `working` and never ages it (section 5.4).
 5. Whether `sessionId` is stable across resume of the same session.
 6. Calling the command as a different OS user (undocumented).
 7. **Running under a real systemd service.** `systemd-run --user` could not be tested on the research host (no user bus). The command worked with no TTY, with an empty environment, under `nohup` and under `setsid -w`, so a service is expected to work, but that is unconfirmed.
@@ -738,3 +786,5 @@ Decisions taken by the user on 2026-12-02. They replace the open questions of re
 |---|---|---|
 | 1 | 2026-12-02 | Initial draft of the v1 contract. |
 | 2 | 2026-12-02 | Recorded the user decisions (section 16): token detail scope, fields of the reserved fuller level, LAN-only v1.0 with gated internet exposure (new 9.5), poll-only. Folded in spikes 1 to 4 (new 4.7, worked mapping rows, 4.6 on headless runs, new 12.1 deployment notes) and trimmed section 15. Listed the token `detail` check among the fail-closed startup rules (9.3). No response shape, endpoint or error code changed. |
+| 3 | 2026-12-02 | Clarification only; no endpoint, response shape, status code or error `code` changed, and every addition is additive. Pinned what the Phase 2a implementation does where revision 2 was silent: the stalled-poll formula and the order in which source health is decided (3.2), `lastOkAt` and `generatedAt` semantics (3.1, 3.2), the inclusive aging boundary and the unaged background `working` row (5.4, 15), a missing or unknown `kind` shown as `interactive` (3.4), what makes a poll `degraded` and that it has no memory (4.5), the `waitingFor` matching rules (4.4), and the configuration rules that refuse more at startup (`server.bind` must be an IP literal, the placeholder `ids.secret` is refused, `docs.enabled` needs a loopback bind, unknown keys are refused; 12). Recorded the request details fixed by the Phase 2b HTTP layer where revision 2 left them open: exact path matching, the `detail` parameter rules, a body on `GET` is `400`, the `Authorization` grammar, a missing `Host` or a repeated one is `421`, limiter semantics (sliding window, per-`/64` for IPv6, failed-authentication lock, `Retry-After` rounding), startup holds the listener until the first poll, the optional public documentation routes, and bare parser-level errors (2, 2.1, 3.2, 8.1.1, 9.2, 12). Reworded the status line: implemented. |
+| 4 | 2026-12-02 | Clarification only; no endpoint, response shape, status code or error `code` changed. States what the reference service does where revision 3 was silent: exact path matching covers every path, `/healthz` and the documentation routes included, and is the route check of step 6 (2, 8.2); a request with `?token=` is `401` without a valid `Authorization` header and `400` with one (2.1); a response to `HEAD` has no body, and a `Content-Length` there is the length of the error body (1). |
