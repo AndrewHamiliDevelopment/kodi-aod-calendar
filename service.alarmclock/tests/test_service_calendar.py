@@ -46,6 +46,11 @@ def test_build_makes_a_poller_that_reads_the_feeds_of_the_config_and_writes_next
     assert [(r["name"], r["enabled"], r["poll_minutes"]) for r in rows] == [("Work", True, 30)]
 
 
+def test_build_wires_the_poller_to_the_window_property_the_tv_reads(tmp_path):
+    services = make_services(tmp_path)
+    assert services.calendar._publish is ipc.publish_calendar_polled
+
+
 def test_building_the_services_does_not_start_a_thread_or_touch_the_network(tmp_path):
     services = make_services(tmp_path)
     assert services.calendar._thread is None and not os.path.exists(services.calendar._cache_path)

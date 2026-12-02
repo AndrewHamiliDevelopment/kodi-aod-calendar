@@ -549,6 +549,7 @@ def test_the_calendar_gets_the_snooze_reader_and_the_alarms(cal_win):
     win.state["cfg"]["alarms"] = [{"id": "a1", "enabled": True, "time": "06:30", "days": [1]}]
     win.onInit()
     assert win._calendar._read_snooze is ipc.read_snooze
+    assert win._calendar._read_polled is ipc.read_calendar_polled                  # the service's live "Updated" summary
     assert win._calendar._alarms == win.state["cfg"]["alarms"]
 
 

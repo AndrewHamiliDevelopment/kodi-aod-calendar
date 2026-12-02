@@ -1,6 +1,8 @@
 """AOD calendar mode: the thin Kodi class that drives the calendar's three views (month, day and week).
 
-What it owns: the 1 Hz header (clock, date, next alarm), polling the event cache the service writes
+What it owns: the 1 Hz header (clock, date, next alarm), the small "Updated 09:29" label on the colour key row (set only
+when its text changes, from the service's live window property, else from the cache file; never part of the body key),
+polling the event cache the service writes
 (`calendar_cache.CacheReader`), deciding WHEN the body of the active view must be redrawn, and the never-raise failure
 handling (a failure of one control is logged once and does not stop the others; a failed rebuild is retried on the next
 tick). What it does not own: every decision about what is drawn where (calendar_layout, calendar_grid; pure and
@@ -17,14 +19,15 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from resources.lib import calendar_cache, config, scheduler
 from resources.lib.aod import calendar_geometry as g
 from resources.lib.aod import formats
 from resources.lib.aod.calendar_grid import (alarm_days, cell_left, cell_top, grid_cell, month_grid,  # noqa: F401
                                              today_index, today_position, week_numbers, weekday_order)
-from resources.lib.aod.calendar_layout import clamp_dim, key_entries
+from resources.lib.aod.calendar_layout import (clamp_dim, key_entries, stamp_from_cache, stamp_markup,
+                                               stamp_text)
 from resources.lib.aod.calendar_views import Body, DayView, MonthView, Surface, Textures, WeekView
 
 ID_GROUP = g.ID_GROUP
@@ -67,12 +70,13 @@ class CalendarMode:
 
     def __init__(self, window, cfg: dict, *, alarms, names: Optional[formats.Names] = None,
                  read_snooze: Optional[Callable[[], Optional[datetime]]] = None, addon_dir: str = "",
-                 reader=None, dim_level=None):
+                 reader=None, dim_level=None, read_polled: Optional[Callable[[], Any]] = None):
         self._window = window
         self._cfg = dict(cfg)
         self._alarms = list(alarms or [])
         self._names = names
         self._read_snooze = read_snooze
+        self._read_polled = read_polled             # ipc.read_calendar_polled: the service's live "last poll" summary
         self._addon_dir = addon_dir
         self._reader = reader                       # calendar_cache.CacheReader (or None: an empty calendar)
         self._dim = dim_level                       # the explicit common.dim_level (None: see dim_from)
@@ -81,6 +85,7 @@ class CalendarMode:
         self._view = self._views[view_name(self._cfg)]
         self._generation = 0                        # counts cache replacements; a change redraws the body
         self._built_key: Optional[tuple] = None
+        self._stamp_shown: Optional[str] = None     # the text of the "Updated" label as last set (None: set it again)
 
     # -- helpers ---------------------------------------------------------------------------
 
@@ -112,6 +117,7 @@ class CalendarMode:
             self._dim = dim_level
         self._surface.dim_level = dim_from(self._cfg, self._dim)
         self._built_key = None                      # rebuild the body on the next tick
+        self._stamp_shown = None                    # and set the stamp label of the (maybe other) view again
         name = view_name(self._cfg)
         self._view = self._views[name]
         self._surface.do("view property", lambda: self._window.setProperty(VIEW_PROPERTY, name))
@@ -124,6 +130,7 @@ class CalendarMode:
     def tick(self, now: datetime) -> None:
         self._poll()
         self._tick_header(now)
+        self._tick_stamp(now)
         self._tick_body(now)
 
     def _poll(self) -> None:
@@ -165,6 +172,26 @@ class CalendarMode:
         if text is not None:
             surface.label(date_id, text)
         surface.label(next_id, self._next_alarm_text(now, names))
+
+    def _tick_stamp(self, now: datetime) -> None:
+        """The "Updated 09:29" label on the key row. Set only when its text changes, and it is not part of the body key:
+        a poll landing never rebuilds the grid."""
+        text = self._call("stamp text", lambda: self._stamp_text(now), "")
+        if text == self._stamp_shown:
+            return
+        if self._surface.markup_label(self._view.stamp_id, text):
+            self._stamp_shown = text
+
+    def _stamp_text(self, now: datetime) -> str:
+        """The label for the newest successful poll: the service's live summary, else (after a restart, before its first
+        publish) what the cache file knows. "" hides the label."""
+        polled = self._call("polled", self._read_polled, None) if self._read_polled is not None else None
+        if polled is not None:
+            last_ok, failing = polled.last_ok, polled.failing
+        else:
+            last_ok, failing = stamp_from_cache(self._cache())
+        text, warn = stamp_text(last_ok, failing, now, self._time_format(), self._call("names", self._get_names, None))
+        return stamp_markup(text, warn)
 
     def _next_alarm_text(self, now: datetime, names) -> str:
         snooze = None

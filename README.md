@@ -23,7 +23,7 @@ playback is never touched except when an alarm fires: the alarm takes over, then
    python service.alarmclock/tools/build_zip.py
    ```
 
-   It writes `dist/service.alarmclock-<version>.zip` (for example `dist/service.alarmclock-1.2.1.zip`) and prints its path, size and file count.
+   It writes `dist/service.alarmclock-<version>.zip` (for example `dist/service.alarmclock-1.2.2.zip`) and prints its path, size and file count.
    It never overwrites an existing zip, so older versions stay in `dist/`.
 2. Copy the zip to the box (or to a USB stick or a network share Kodi can see).
 3. In Kodi: Settings > Add-ons > Install from zip file, pick the zip. If Kodi asks, allow installing from unknown sources

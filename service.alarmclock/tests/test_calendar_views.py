@@ -13,6 +13,35 @@ from resources.lib.aod.calendar_views import Body, DayView, MonthView, Surface, 
 from tests.calendar_fakes import FakeWindow, all_day_event, cache_of, day_pill, event, month_pill, week_pill
 from tests.helpers import T, make_alarm
 
+def test_every_view_names_its_own_stamp_control():
+    s = Surface(FakeWindow())
+    assert (MonthView(s).stamp_id, DayView(s).stamp_id, WeekView(s).stamp_id) == (g.M_STAMP, g.D_STAMP, g.W_STAMP)
+
+
+def test_markup_label_keeps_the_color_markup_that_label_strips():
+    w = FakeWindow()
+    s = Surface(w)
+    s.markup_label(g.D_STAMP, "Updated 09:29[COLOR FFFF4D4D] · 1 calendar not updating[/COLOR]")
+    assert w.getControl(g.D_STAMP).label == "Updated 09:29[COLOR FFFF4D4D] · 1 calendar not updating[/COLOR]"
+    s.label(g.D_NEXT, "[COLOR red]x[/COLOR]")
+    assert w.getControl(g.D_NEXT).label == "(COLOR red)x(/COLOR)"                        # everything else stays neutralised
+
+
+def test_markup_label_failure_is_reported_and_never_raised(monkeypatch):
+    errors = []
+    monkeypatch.setattr(log, "error", lambda *a: errors.append(a))
+    s = Surface(FakeWindow({g.D_STAMP: ("setLabel",)}))
+    assert s.markup_label(g.D_STAMP, "Updated 09:29") is False
+    assert s.markup_label(g.D_STAMP, "Updated 09:30") is False
+    assert len(errors) == 1                                                              # logged once per control
+
+
+def test_markup_label_of_a_non_string_clears_the_label():
+    w = FakeWindow()
+    Surface(w).markup_label(g.D_STAMP, None)
+    assert w.getControl(g.D_STAMP).label == ""
+
+
 TEX = Textures(white="/a/white.png", pill="/a/pill.png")
 BLACK, WHITE = "FF000000", "FFFFFFFF"
 BLUE = "#4FC3F7"

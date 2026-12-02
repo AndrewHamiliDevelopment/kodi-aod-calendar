@@ -98,8 +98,10 @@ class Rig:
         self.feeds = [] if feeds is None else feeds
         self.path = str(tmp_path / calendar_cache.CACHE_FILE)
         self.pending = []
+        self.published = []                 # what the publish callback was given, in order: (last_ok, failing)
         self.poller = CalendarPoller(lambda: copy.deepcopy(self.feeds), self.path, fetch=self.fetch,
-                                     mono=self.clock.mono, wall=self.clock.wall, local_tz=tz, spawn=lambda job: job())
+                                     mono=self.clock.mono, wall=self.clock.wall, local_tz=tz, spawn=lambda job: job(),
+                                     publish=lambda last_ok, failing: self.published.append((last_ok, failing)))
         for f in self.feeds:
             self.fetch.set(f["url"], ok())
 
@@ -724,3 +726,166 @@ def test_a_slow_feed_does_not_hold_up_another_one(tmp_path):
     finally:
         gate.set()
         poller.stop()
+
+
+# --- the freshness summary for the TV's "Updated" label (1.2.2) ---------------------------------------------------------
+
+def test_the_first_pass_publishes_the_newest_success_and_no_failures(rig):
+    rig.step()
+    assert rig.published == [("2026-11-26T09:00:00", 0)]
+
+
+def test_the_summary_is_published_only_when_it_changes(rig):
+    rig.step()
+    rig.step(60)                                                              # nothing is due: nothing changed
+    rig.step(60)
+    assert rig.published == [("2026-11-26T09:00:00", 0)]
+    rig.step(28 * 60)                                                         # 09:30: a is due again and succeeds
+    assert rig.published == [("2026-11-26T09:00:00", 0), ("2026-11-26T09:30:00", 0)]
+
+
+def test_the_stamp_is_the_newest_success_across_the_enabled_feeds(rig):
+    rig.step()
+    rig.step(30 * 60)                                                         # only a (30 min) polled again; b is 60 min
+    assert rig.published[-1] == ("2026-11-26T09:30:00", 0)
+    rig.step(30 * 60)                                                         # now both are due: the later stamp wins
+    assert rig.published[-1][0] == "2026-11-26T10:00:00"
+
+
+def test_a_not_modified_poll_counts_as_a_successful_poll(tmp_path):
+    rig = Rig(tmp_path, [feed("a", poll=15)])
+    rig.fetch.set(rig.feeds[0]["url"], ok(etag='"v1"'), not_modified())
+    rig.step()
+    rig.step(15 * 60)
+    assert rig.published == [("2026-11-26T09:00:00", 0), ("2026-11-26T09:15:00", 0)]
+    assert rig.cache()["feeds"][0]["last_ok"] == "2026-11-26T09:00:00"        # the file is not rewritten: only the property is
+
+
+def test_a_poll_with_the_same_content_counts_and_the_stamp_moves_without_a_cache_write(tmp_path):
+    rig = Rig(tmp_path, [feed("a", poll=15)])
+    rig.step()
+    rig.step(15 * 60)                                                         # the same body again: "nothing changed"
+    assert [p[0] for p in rig.published] == ["2026-11-26T09:00:00", "2026-11-26T09:15:00"]
+    assert rig.cache()["feeds"][0]["last_ok"] == "2026-11-26T09:00:00"
+
+
+def test_a_feed_that_never_succeeded_counts_as_failing_and_gives_no_stamp(tmp_path):
+    rig = Rig(tmp_path, [feed("a", poll=15)])
+    rig.fetch.set(rig.feeds[0]["url"], err("HTTP 404"))
+    rig.step()
+    assert rig.published == [(None, 1)]
+
+
+def test_failures_are_counted_per_enabled_feed_and_the_stamp_comes_from_the_ones_that_work(tmp_path):
+    rig = Rig(tmp_path, [feed("a", poll=15), feed("b", poll=15), feed("c", poll=15)])
+    rig.fetch.set(rig.feeds[0]["url"], err())
+    rig.fetch.set(rig.feeds[1]["url"], err())
+    rig.step()
+    assert rig.published == [("2026-11-26T09:00:00", 2)]
+
+
+def test_a_feed_that_fails_after_a_success_keeps_the_last_stamp_and_counts_as_failing(tmp_path):
+    rig = Rig(tmp_path, [feed("a", poll=15)])
+    rig.fetch.set(rig.feeds[0]["url"], ok(), err("HTTP 503"), ok())
+    rig.step()
+    rig.step(15 * 60)
+    assert rig.published == [("2026-11-26T09:00:00", 0), ("2026-11-26T09:00:00", 1)]
+    rig.step(60)                                                              # recovery after the 60 s backoff
+    assert rig.published[-1] == ("2026-11-26T09:16:00", 0)
+
+
+def test_a_disabled_feed_is_not_part_of_the_summary(tmp_path):
+    rig = Rig(tmp_path, [feed("a", poll=15), feed("b", poll=15)])
+    rig.fetch.set(rig.feeds[1]["url"], err())
+    rig.step()
+    assert rig.published[-1] == ("2026-11-26T09:00:00", 1)
+    rig.change(lambda feeds: feeds[1].update(enabled=False))                  # the failing one is switched off
+    rig.step()
+    assert rig.published[-1] == ("2026-11-26T09:00:00", 0)
+    rig.change(lambda feeds: feeds[0].update(enabled=False))                  # and now there is no enabled feed at all
+    rig.step()
+    assert rig.published[-1] == (None, 0)
+
+
+def test_no_feeds_at_all_publishes_an_empty_summary_once(tmp_path):
+    rig = Rig(tmp_path, [])
+    rig.step()
+    rig.step(10)
+    assert rig.published == [(None, 0)]
+
+
+def test_a_publish_callback_that_raises_is_logged_once_and_tried_again(tmp_path, logs):
+    rig = Rig(tmp_path, [feed("a", poll=15)])
+    attempts = []
+
+    def broken(last_ok, failing):
+        attempts.append((last_ok, failing))
+        raise RuntimeError("window gone")
+
+    rig.poller._publish = broken
+    rig.step()
+    rig.step(60)
+    rig.step(60)
+    assert len(attempts) == 3                                                 # not accepted, so offered again each step
+    assert len([m for m in logs if "calendar update stamp" in m]) == 1        # but logged once
+    assert rig.status("a")["event_count"] == 1                                # and the scheduler carried on
+    rig.poller._publish = lambda last_ok, failing: rig.published.append((last_ok, failing))
+    rig.step(60)
+    assert rig.published == [("2026-11-26T09:00:00", 0)]
+
+
+def test_the_publish_callback_runs_without_the_scheduler_lock(tmp_path):
+    rig = Rig(tmp_path, [feed("a")])
+    free = []
+
+    def probe(last_ok, failing):
+        got = rig.poller._cond.acquire(False)
+        free.append(got)
+        if got:
+            rig.poller._cond.release()
+
+    rig.poller._publish = probe
+    rig.step()
+    assert free == [True]
+
+
+def test_the_default_publish_callback_does_nothing(tmp_path):
+    poller = CalendarPoller(lambda: [feed("a")], str(tmp_path / calendar_cache.CACHE_FILE), fetch=FakeFetch(),
+                            spawn=lambda job: job())
+    poller.step()
+
+
+def test_after_a_restart_the_cache_stamps_are_published_before_any_fetch_ends(tmp_path):
+    first = Rig(tmp_path, [feed("a"), feed("b")])
+    first.fetch.set(first.feeds[1]["url"], err("HTTP 500"))
+    first.step()
+    second = Rig(tmp_path, [feed("a"), feed("b")])
+    jobs = []
+    second.poller._spawn = jobs.append                                        # no fetch finishes
+    second.poller.load_cache()
+    second.step()
+    assert len(jobs) == 2
+    assert second.published == [("2026-11-26T09:00:00", 1)]                   # feed b's last attempt had failed
+
+
+def test_an_unreadable_stamp_in_the_cache_file_is_not_published(tmp_path):
+    document = calendar_cache.build_cache(
+        [{"id": "a", "name": "Feed a", "color": "#4FC3F7", "last_ok": "yesterday-ish", "last_error": None},
+         {"id": "b", "name": "Feed b", "color": "#4FC3F7", "last_ok": "2026-11-25T08:00:00+02:00", "last_error": None}],
+        {}, "2026-11-26T08:00:00")
+    calendar_cache.write_cache(str(tmp_path / calendar_cache.CACHE_FILE), document)
+    rig = Rig(tmp_path, [feed("a"), feed("b")])
+    rig.poller._spawn = lambda job: None
+    rig.poller.load_cache()
+    rig.step()
+    assert rig.published == [(None, 0)]
+
+
+def test_a_new_url_drops_the_old_stamp_until_the_new_address_answers(tmp_path):
+    rig = Rig(tmp_path, [feed("a", poll=15)])
+    rig.step()
+    assert rig.published[-1] == ("2026-11-26T09:00:00", 0)
+    rig.fetch.set("https://cal.example.com/other.ics", err("HTTP 404"))
+    rig.change(lambda feeds: feeds[0].update(url="https://cal.example.com/other.ics"))
+    rig.step()
+    assert rig.published[-1] == (None, 1)

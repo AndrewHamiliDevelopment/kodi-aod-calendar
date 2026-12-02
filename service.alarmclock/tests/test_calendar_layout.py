@@ -1278,3 +1278,110 @@ def test_the_month_cell_still_holds_three_pills_and_the_plus_n_line():
         assert pills[0].top >= box.top + g.NUM_HEIGHT                                       # below the number / "+N" line
         assert pills[-1].top + pills[-1].height <= box.top + box.height
     assert cell_rect(41).top + cell_rect(41).height < g.KEY_TOP
+
+
+# --- the "Updated" stamp (1.2.2) -------------------------------------------------------------------------------------------
+
+STAMP_NOW = T(2026, 11, 26, 10, 5, 33)                 # a Thursday
+DOT = " · "
+
+
+def test_stamp_text_of_a_poll_today_is_just_the_clock_time():
+    assert lay.stamp_text(T(2026, 11, 26, 9, 29, 58), 0, STAMP_NOW, "24h", formats.ENGLISH) == ("Updated 09:29", "")
+
+
+def test_stamp_text_names_the_weekday_when_the_poll_was_not_today():
+    assert lay.stamp_text(T(2026, 11, 25, 9, 29), 0, STAMP_NOW, "24h", formats.ENGLISH) == ("Updated Wed 09:29", "")
+    assert lay.stamp_text(T(2026, 11, 22, 23, 59), 0, STAMP_NOW, "24h", formats.ENGLISH) == ("Updated Sun 23:59", "")
+
+
+def test_stamp_text_today_is_decided_by_the_date_not_by_24_hours():
+    just_before_midnight = T(2026, 11, 25, 23, 58)
+    assert lay.stamp_text(just_before_midnight, 0, T(2026, 11, 26, 0, 1), "24h", formats.ENGLISH)[0] == "Updated Wed 23:58"
+    assert lay.stamp_text(T(2026, 11, 26, 0, 0), 0, T(2026, 11, 26, 23, 59), "24h", formats.ENGLISH)[0] == "Updated 00:00"
+
+
+def test_stamp_text_follows_the_12_hour_setting():
+    assert lay.stamp_text(T(2026, 11, 26, 9, 29), 0, STAMP_NOW, "12h", formats.ENGLISH)[0] == "Updated 9:29 AM"
+    assert lay.stamp_text(T(2026, 11, 26, 0, 5), 0, STAMP_NOW, "12h", formats.ENGLISH)[0] == "Updated 12:05 AM"
+    assert lay.stamp_text(T(2026, 11, 26, 12, 0), 0, STAMP_NOW, "12h", formats.ENGLISH)[0] == "Updated 12:00 PM"
+    assert lay.stamp_text(T(2026, 11, 25, 21, 7), 0, STAMP_NOW, "12h", formats.ENGLISH)[0] == "Updated Wed 9:07 PM"
+
+
+def test_stamp_text_never_shows_seconds():
+    assert lay.stamp_text(T(2026, 11, 26, 9, 29, 58), 0, STAMP_NOW, "24h")[0] == "Updated 09:29"
+
+
+@pytest.mark.parametrize("failing,expect", [(0, ""), (1, DOT + "1 calendar not updating"),
+                                            (2, DOT + "2 calendars not updating"),
+                                            (8, DOT + "8 calendars not updating")])
+def test_stamp_text_counts_the_calendars_that_are_not_updating(failing, expect):
+    text, warn = lay.stamp_text(T(2026, 11, 26, 9, 29), failing, STAMP_NOW, "24h", formats.ENGLISH)
+    assert text == "Updated 09:29" and warn == expect
+
+
+def test_stamp_text_without_a_stamp_is_empty_even_when_calendars_fail():
+    assert lay.stamp_text(None, 0, STAMP_NOW, "24h", formats.ENGLISH) == ("", "")
+    assert lay.stamp_text(None, 3, STAMP_NOW, "24h", formats.ENGLISH) == ("", "")
+    assert lay.stamp_text("2026-11-26T09:29:00", 0, STAMP_NOW, "24h", formats.ENGLISH) == ("", "")      # not a datetime
+
+
+@pytest.mark.parametrize("bad", [-1, None, "2", 1.5, True])
+def test_stamp_text_ignores_a_bad_failing_count(bad):
+    assert lay.stamp_text(T(2026, 11, 26, 9, 29), bad, STAMP_NOW, "24h", formats.ENGLISH) == ("Updated 09:29", "")
+
+
+def test_stamp_text_uses_the_localized_short_weekday_and_keeps_markup_out_of_it():
+    class Names:
+        def weekday_short(self, i):
+            return "[B]Mi[/B]"
+
+    text, _ = lay.stamp_text(T(2026, 11, 25, 9, 29), 0, STAMP_NOW, "24h", Names())
+    assert text == "Updated (B)Mi(/B) 09:29"
+    assert "[" not in text and "]" not in text
+
+
+def test_stamp_text_without_names_falls_back_to_english():
+    assert lay.stamp_text(T(2026, 11, 25, 9, 29), 0, STAMP_NOW, "24h", None)[0] == "Updated Wed 09:29"
+
+
+def test_stamp_text_rejects_a_time_format_the_caller_did_not_validate():
+    with pytest.raises(ValueError):
+        lay.stamp_text(T(2026, 11, 26, 9, 29), 0, STAMP_NOW, "military", formats.ENGLISH)
+
+
+def test_stamp_markup_draws_only_the_warning_in_red():
+    assert lay.stamp_markup("Updated 09:29", "") == "Updated 09:29"
+    assert lay.stamp_markup("Updated 09:29", DOT + "1 calendar not updating") == (
+        "Updated 09:29[COLOR FFFF4D4D]" + DOT + "1 calendar not updating[/COLOR]")
+    assert lay.stamp_markup("", "") == "" and lay.stamp_markup("", DOT + "1 calendar not updating") == ""
+    assert g.STAMP_WARN_COLOR == "FFFF4D4D"
+
+
+def test_every_stamp_text_fits_the_stamp_box():
+    worst = []
+    for fmt in ("24h", "12h"):
+        for ok in (T(2026, 11, 26, 12, 59), T(2026, 11, 25, 12, 59)):
+            for failing in (0, 1, 8):
+                text, warn = lay.stamp_text(ok, failing, STAMP_NOW, fmt, formats.ENGLISH)
+                worst.append(len(text + warn))
+    assert max(worst) * g.CHAR_PX <= g.STAMP_RECT.width
+
+
+def test_parse_stamp_accepts_naive_iso_text_only():
+    assert lay.parse_stamp("2026-11-26T09:29:58") == T(2026, 11, 26, 9, 29, 58)
+    for bad in (None, "", "yesterday", 5, ["2026-11-26T09:29:58"], "2026-11-26T09:29:58+00:00"):
+        assert lay.parse_stamp(bad) is None
+
+
+def test_stamp_from_cache_takes_the_newest_last_ok_and_counts_the_failed_feeds():
+    feeds = [{"id": "a", "last_ok": "2026-11-26T09:00:00", "last_error": None},
+             {"id": "b", "last_ok": "2026-11-26T09:45:10", "last_error": "HTTP 500"},
+             {"id": "c", "last_ok": None, "last_error": "HTTP 404"}]
+    assert lay.stamp_from_cache({"feeds": feeds}) == (T(2026, 11, 26, 9, 45, 10), 2)
+
+
+@pytest.mark.parametrize("cache", [None, {}, {"feeds": None}, {"feeds": "x"}, {"feeds": []}, {"feeds": [None, 5, "x", {}]},
+                                   {"feeds": [{"last_ok": "garbage", "last_error": ""}]}, "cache", []])
+def test_stamp_from_cache_tolerates_anything(cache):
+    assert lay.stamp_from_cache(cache) == (None, 0)
