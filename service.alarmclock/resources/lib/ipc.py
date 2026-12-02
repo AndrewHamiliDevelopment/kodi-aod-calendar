@@ -15,6 +15,8 @@ from typing import Callable, NamedTuple, Optional, Tuple
 import xbmc
 import xbmcgui
 
+from resources.lib import claude_summary
+
 ADDON_ID = "service.alarmclock"
 COMMANDS = ("snooze", "dismiss", "close_aod")
 MAX_NOTIFICATION_BYTES = 4096  # real payloads are tiny; anything bigger is dropped unparsed
@@ -27,6 +29,8 @@ PROP_RINGING = "alarmclock.ringing"
 PROP_PREVIEW = "alarmclock.preview"
 PROP_SNOOZE_UNTIL = "alarmclock.snooze_until"
 PROP_CALENDAR_POLLED = "alarmclock.calendar_polled"   # {"last_ok": naive local ISO | null, "failing": int}
+PROP_CLAUDE_STATUS = "alarmclock.claude_status"   # claude_summary.to_json(): counts, short aliases, a code; never a secret
+MAX_CLAUDE_BYTES = claude_summary.MAX_BYTES        # 512; a bigger value is ignored unparsed
 PROP_AOD_OPEN = "alarmclock.aod_open"
 PROP_AOD_BEAT = "alarmclock.aod_beat"    # epoch seconds of the last sign of life of the open AOD window
 AOD_BEAT_FRESH_SECONDS = 6.0             # the window beats every ~1 s (its tick); this tolerates a stalled tick
@@ -213,6 +217,29 @@ def read_calendar_polled() -> Optional[CalendarPolled]:
         last_ok = datetime.fromisoformat(raw)
         return CalendarPolled(last_ok, failing) if last_ok.tzinfo is None else None
     except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def publish_claude_status(summary: Optional[claude_summary.Summary]) -> None:
+    """Publish what the TV shows about the Claude agents (`claude_summary.to_json`, at most MAX_CLAUDE_BYTES bytes); None
+    clears it. Window properties are readable by other add-ons, so the summary holds counts, cleaned aliases and fixed
+    codes only (see claude_summary). Callers publish only when it changed."""
+    if summary is None:
+        clear_claude_status()
+        return
+    _window().setProperty(PROP_CLAUDE_STATUS, claude_summary.to_json(summary))
+
+
+def clear_claude_status() -> None:
+    _window().clearProperty(PROP_CLAUDE_STATUS)
+
+
+def read_claude_status() -> Optional[claude_summary.Summary]:
+    """The published summary; None when absent, oversize, or anything but exactly what `publish_claude_status` writes. Never
+    raises."""
+    try:
+        return claude_summary.parse(_window().getProperty(PROP_CLAUDE_STATUS))
+    except Exception:  # noqa: BLE001  (a property read must never take the window or the service down)
         return None
 
 
