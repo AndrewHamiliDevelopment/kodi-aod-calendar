@@ -713,6 +713,199 @@ Device checks needed (none of this could be seen on a real screen when it was wr
     two side by side with only the time, the `+N` strip, the red now line once a minute, the hour labels of a 24 h range (25 lines, 29 px apart) and
     the last label clear of the color key.
 
+## 16. Claude agent status (service side)
+
+The service can poll a **Claude agent bridge** (contract: `docs/claude-bridge-api.md`, revision 4) on the LAN and tell the
+display how many Claude agents are working, waiting for the user, failed or idle. This section is the service half: the
+settings, the API, the fetcher, the poller and the one window property the display reads. The TV layout that shows it and
+the web page that edits it are separate work and use only what is written here.
+
+### 16.1 Config (`config.json`, version 3)
+
+`CURRENT_VERSION` is now `3`. The v2 to v3 migration adds a top-level `claude_bridge` section and keeps everything else. It is
+**outside `aod`** on purpose: `PUT /api/aod` replaces the whole display section and cannot touch it, and a body that carries a
+`claude_bridge` key inside `aod` has it dropped like any unknown key. Every writer edits only its own section through
+`ConfigStore.update`, so no route can reset it by omission.
+
+```json
+"claude_bridge": { "enabled": false, "url": "", "token": "", "poll_seconds": 5, "stale_after_seconds": 30 }
+```
+
+| Key | Rule |
+|---|---|
+| `enabled` | Boolean, default `false`. The API refuses `true` without a url and a token; a hand-edited file may hold it (the poller then reports `invalid_config`) so that the alarms in the same file are never invalidated. |
+| `url` | `""` (not set) or `scheme://host[:port]`: `http` or `https`, a host name or IP literal (IPv6 in brackets), nothing else (no user info, path, query or fragment), at most 200 characters. Stored lower case. The fetcher asks for the one fixed path `/v1/status` and sends the host and port written here as the `Host` header, so the bridge's `allowedHosts` must list **exactly that** `host[:port]`. |
+| `token` | `""` or 1 to 512 printable ASCII characters, no spaces (the bridge's rule), trimmed. |
+| `poll_seconds` | Integer 2 to 60, default 5. |
+| `stale_after_seconds` | Integer 10 to 300, default 30, and at least twice `poll_seconds`. |
+
+Errors are `claude_bridge.<field>: <rule>` and never contain the url or the token.
+
+### 16.2 The token is a secret
+
+The bridge token is stored in `config.json` (mode 0600, as is `config.json.last_good` and the `.corrupt` copy) as plain text,
+like the web password. It is **write-only**: no route returns it. It is not in `GET /api/state` (the section is returned
+without it), not in the preview sent to the TV, not in the cache, not in a window property, not in a notification, not in a log
+line and not in an exception message. Logs carry only `scheme://host[:port]`, a reason code and a fixed sentence. Window
+properties can be read by other add-ons, so the one property this feature publishes (16.6) holds counts, short cleaned
+aliases and fixed codes only. Plain `http` is for a trusted LAN: the token travels in the clear on it; use `https` when the bridge
+is behind a TLS proxy (certificates are verified).
+
+### 16.3 API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/claude-bridge` | The settings (no token) and the poller's status. |
+| PUT | `/api/claude-bridge` | Change settings. A **merge**: only the fields sent change. |
+| POST | `/api/claude-bridge/test` | One real check of the bridge with the saved or the given url and token. |
+
+`GET` and a successful `PUT` answer 200 with the same shape:
+
+```json
+{ "enabled": true, "url": "http://192.168.1.20:8787", "has_token": true, "poll_seconds": 5, "stale_after_seconds": 30,
+  "status": {
+    "polling": "active", "display_open": true, "fetching": false,
+    "result": "ok", "reason": null, "message": null, "http_status": 200,
+    "last_ok": "2026-12-02T10:15:04", "last_attempt": "2026-12-02T10:15:04", "stale": false,
+    "source": "ok", "source_code": null,
+    "counts": { "working": 2, "needs_you": 1, "idle": 3, "done": 0, "failed": 0, "stopped": 0 },
+    "shows": "ok" } }
+```
+
+`status` is `null` when the service has no poller. Its fields: `polling` is `off` (disabled), `needs_setup` (enabled without a
+url or token), `waiting` (display closed) or `active` (display open); `result` is `null` (no answer yet), `ok`, `source` (the
+bridge answered but its own source has nothing usable) or `error`; `reason` is one of the codes in 16.7 and `message` its fixed
+sentence; `last_ok` and `last_attempt` are naive device-local ISO times; `stale` is true when the last good answer is older than
+`stale_after_seconds`; `source` is `ok`, `degraded`, `off`, `error` or `unknown`; `shows` is what the TV shows (`ok`,
+`source`, `offline`, or `null` for nothing).
+
+`PUT` body: any of `enabled`, `url`, `token`, `poll_seconds`, `stale_after_seconds`, `clear_token`. Unknown fields are 422
+(`has_token` and `status` are read-only). Rules:
+
+ * omit `token` to keep the saved one; send a new one to replace it; `clear_token: true` removes it (it cannot be combined
+   with `token`); an empty or blank `token` is 422, not "no change";
+ * `enabled: true` needs a url and a token after the merge (422 `enabled: set the url and the token first`); so clearing the
+   token or the url of an enabled bridge needs `enabled: false` in the same request;
+ * a **changed `url` needs the `token` sent again** (422 `token: send the token again when the url changes`), so the saved
+   token is never sent to an address it was not saved with. The same address written differently, and clearing the url, need
+   nothing;
+ * 422 `invalid` messages name the field (`claude_bridge.url: must start with http:// or https://`) and never echo the value;
+ * a saved change wakes the poller; a refused one saves nothing and wakes nothing.
+
+`POST /api/claude-bridge/test` takes an optional body `{"url": ..., "token": ...}` (omitted fields use the saved ones; no body is
+fine); the same rule applies: a url that is not the saved one needs the token in the body. It always answers 200 once the values
+are valid:
+
+```json
+{ "ok": true, "reason": null, "message": null, "http_status": 200, "source": "ok", "source_code": null,
+  "counts": { "working": 2, "needs_you": 1, "idle": 0, "done": 0, "failed": 0, "stopped": 0 }, "elapsed_ms": 38 }
+```
+
+`ok` is true when the bridge answered with a valid document, even when its own source is down (`source` says so); otherwise `ok`
+is false and `reason` and `message` say why (a 421 names the `host:port` that was sent: copy that into the bridge's
+`allowedHosts`). With no url or token to use it answers `reason: "invalid_config"` without a request. One check runs at a time
+(409 `busy`) and at most one starts per 2 s (429 `rate_limited`, `Retry-After`); a check takes at most 3 s. Invalid values are 422.
+Without a poller it is 503 `unavailable`. Checking an address makes the device connect to it, so the answer can tell an open
+port from a closed one: the route needs auth like every other, and the limits above bound its use.
+
+### 16.4 The fetcher (`bridge_fetch.py`, `bridge_model.py`)
+
+One `GET /v1/status` (no query string: `detail=summary` is the default) with a hand-written request on a plain socket, so no
+proxy variable, redirect handler or cookie jar can change it. Headers: `Host`, `Authorization: Bearer`, `Accept: application/json`,
+`Accept-Encoding: identity`, `User-Agent`, `Connection: close` and `If-None-Match` when it has an ETag. Limits: **3 s for
+the whole exchange** (the socket timeout is set to the time that is left before every read, at most 0.25 s, and the abort flag is
+looked at each time, so a server that sends one byte a second cannot hold it and neither can a shutdown), 64 KiB of body (a bigger
+`Content-Length` is refused before a byte is read), about 16 KiB of headers. A redirect is never followed (the token cannot go
+elsewhere). Only a host name lookup cannot be interrupted from Python; the poller's watchdog covers it (16.5). The result is a
+small `Snapshot` (counts, up to 12 aliases cut to 24 characters, the source status); the body never leaves the module. Unknown
+fields and unknown states are ignored; a missing count or a wrong type is `bad_response`; a major version above 1 is
+`unsupported_version`. Failures are reduced to a stable code by their type, never by the text of an exception.
+
+Every text from the bridge that can reach the TV (aliases, the source code) goes through `bridge_model.clean_text`: control,
+zero-width, bidirectional and surrogate characters become spaces, `[` and `]` become `(` and `)` (they are Kodi label markup),
+whitespace collapses, and the text is cut to its limit.
+
+### 16.5 The poller (`claude_poller.py`)
+
+One scheduler thread (`alarmclock-claude`, daemon) and one short-lived daemon worker per fetch; the pattern of the calendar poller
+(injected clock, fetch and spawn; a generation counter drops late results). The service builds it with the other services, tells it
+when the config revision changes and stops it with a bounded join.
+
+ * **Display gate.** "Display open" is `ipc.is_aod_window_alive()`: an AOD window is up **and beating** (a flag left by a killed script
+   does not count). Only then is the bridge polled (every `poll_seconds`) and only then is anything published. Opening the
+   display polls at once; closing it clears the property. A disabled poller does nothing; an enabled one looks at the display once a
+   second. Enabling it, or saving a changed url or token, while the display is closed makes **one probe fetch** so the web page can
+   show whether the settings work; after that it waits for the display.
+ * **Backoff.** After a failure the next try is `poll_seconds * 2^(failures-1)` later, at most 60 s, stretched by up to 20 % jitter,
+   and not before a 429's `Retry-After` (at least 10 s without one). A problem that only a settings change fixes (`unauthorized`,
+   `forbidden`, `misdirected_host`, `unsupported_version`, `redirect_refused`, `invalid_config`) is retried **once a minute**: the bridge
+   locks a client out after 10 wrong tokens in 60 s. A changed config retries at once; reopening the display never fetches before the
+   retry time.
+ * **Stale and offline** (what the TV shows, 16.6): a transient failure keeps the last good summary for `stale_after_seconds` after
+   the last good answer, then `offline` with the reason and the time of that answer; a settings problem is `offline` at once; with no
+   answer and no failure yet nothing is published. A 304 counts as fresh. An empty agent list is never published as "idle" unless the
+   bridge's source is `ok` (a `degraded` source with agents is `ok` plus a hint; without agents it is `source`).
+ * **No pile-up.** A fetch is told to give up when the settings change or the service stops, and is written off as a timeout 2 s
+   after its own 3 s deadline; no new fetch starts while a worker is still alive, so a lookup that never returns costs one thread, not
+   one per poll. The scheduler is the only publisher, and publishes only when the summary changed.
+ * **Cost.** A fetch is one short-lived connection to a LAN host (`Connection: close`) and a document of a few hundred bytes to a few
+   KiB; a 304 is a few hundred bytes. The poll cost on the real device is a spike (12) and has not been measured.
+
+### 16.6 What the TV reads (`claude_summary.py`, `ipc.py`)
+
+One window property, `alarmclock.claude_status` (Window 10000), compact JSON, **at most 512 bytes** of UTF-8. Absent means "nothing to
+show": the feature is off or the display is not open. It is cleared at service start, when the display closes, when the feature is
+disabled and when the poller stops. The reader is `ipc.read_claude_status()`, which returns a `claude_summary.Summary` or `None`
+(oversize, not exactly what the writer produces, wrong version: all `None`); it never raises.
+
+```
+{"v":1,"s":"ok","c":[1,0,2,0,3,0],"a":[["Home Server","needs_you"],["Docs","working"]]}
+{"v":1,"s":"ok","c":[0,0,1,0,0,0],"a":[["Agent","working"]],"why":"degraded"}
+{"v":1,"s":"source","c":[0,0,0,0,0,0],"a":[],"why":"error","code":"command_timeout"}
+{"v":1,"s":"offline","c":[0,0,0,0,0,0],"a":[],"why":"unreachable","t":"2026-12-02T10:15"}
+```
+
+| Field | Meaning |
+|---|---|
+| `v` | Format version, `1`. |
+| `s` | What to show. `ok`: fresh data, show `c` and `a`. `source`: the bridge answered but its own source has nothing usable; show "unknown", **never "idle"** (`c` zeros, `a` empty). `offline`: no usable answer; show the reason (`c` zeros, `a` empty). |
+| `c` | Counts in the order `needs_you, failed, working, done, idle, stopped`, each 0 to 9999. |
+| `a` | Up to 12 `[alias, state]` rows, most urgent first (the order of `c`). Cut from the end until the line fits, so `sum(c) - len(a)` agents are not named (`Summary.unnamed`). An alias is 1 to 24 characters, printable, with no brackets or control characters: it can be used in a label as it is. |
+| `why` | `ok`: `"degraded"` (a hint, not an error). `source`: `error`, `off`, `degraded` or `unknown`. `offline`: a reason code (16.7). |
+| `code` | Only with `source`: the bridge's own failure code (for example `command_timeout`), at most 32 characters. |
+| `t` | Only with `offline`: the minute of the last good answer, naive local time, `YYYY-MM-DDTHH:MM`. Left out when there was none. |
+
+`ok` changes only when an agent changes state, so the property is written a few times an hour, not every poll. The reader accepts no
+other key.
+
+### 16.7 Failure codes
+
+| Code | Meaning | Retried |
+|---|---|---|
+| `unauthorized`, `forbidden` | HTTP 401 or 403: the token is wrong, or not allowed | every 60 s |
+| `misdirected_host` | HTTP 421: the bridge's `allowedHosts` does not list the `host:port` written in the url | every 60 s |
+| `unsupported_version` | the bridge's `v` is above 1 | every 60 s |
+| `redirect_refused` | the address answered with a redirect | every 60 s |
+| `invalid_config` | enabled without a url or token | when the config changes |
+| `rate_limited` | HTTP 429 | after its `Retry-After` |
+| `server_error` | HTTP 5xx | backoff |
+| `unreachable` | refused, no route, or the name does not resolve | backoff |
+| `timeout` | no answer within 3 s (or a fetch written off) | backoff |
+| `bad_response` | not a status document, a missing field, a status that is none of the above | backoff |
+| `too_large` | more than 64 KiB | backoff |
+| `tls_error` | `https` with an untrusted or mismatching certificate | backoff |
+| `aborted` | cancelled (shutdown, changed settings); never shown or counted as a failure | in 5 s |
+
+`bridge_model.explain(code, url)` has the fixed English sentence for each (no data from the bridge; a `misdirected_host` sentence
+names the `host:port` that was sent).
+
+### 16.8 Tests
+
+`test_config_claude_bridge.py` (the section, the migration, the file modes), `test_bridge_model.py`, `test_bridge_fetch.py` (against a
+real loopback server: redirects, oversize, slow-drip deadline, abort, proxy variables, no token anywhere), `test_claude_summary.py`,
+`test_ipc_claude.py`, `test_claude_poller.py` (fake clock: gate, backoff, stale, watchdog, secrecy), `test_api_claude_bridge.py` and
+`test_service_claude.py`.
+
 ---
 
 ## Deviations and corrections (as built, v1.0.0)
@@ -737,3 +930,4 @@ The text above is the original plan and is kept as written. Where the shipped ad
 - **"Updated" stamp under the calendar (1.2.2):** a small right-aligned label on the colour key row (`STAMP_RECT`, ids 9248, 9396, 11458; the key is narrower by `KEY_WIDTH`) shows the newest successful poll of any enabled calendar ("Updated 09:29", "Updated Wed 09:29" when not today, in the calendar's 12h/24h format), plus a red " · N calendars not updating" when a feed's latest attempt failed (`calendar_layout.stamp_text`). The cache file only rewrites `last_ok` hourly, so the poller publishes `{"last_ok": naive local ISO | null, "failing": N}` through the window property `alarmclock.calendar_polled` (`ipc.publish_calendar_polled`, only on change; cleared at service start); the TV reads it every tick and falls back to the cache's feeds until the first publish. The label is not part of the body key.
 - **Switching the calendar view with the remote (1.2.3):** as a program (not the screensaver), in calendar mode and not ringing, `ACTION_MOVE_LEFT`/`ACTION_MOVE_RIGHT` cycle day, week, month (`modes_calendar.next_view`). The choice is a `ViewOverride` owned by the window, never written to `config.json`; it ends with the window, is dropped when the saved `aod.calendar.view` changes (hot reload) or while a web preview is up (`AodController.preview_active`), and survives other config changes. `CalendarMode.switch` redraws the header and rebuilds the body once; a shared hint group (ids 9204-9206, outside the three view groups, visible while the window property `calendar_hint` is not empty) shows the view's name for `HINT_SECONDS` (2 s, hidden by the 1 Hz tick, so 2 to 3 s on screen). No API change.
 - **Calendar week view and readability (after 1.1.0):** `aod.calendar.view` also accepts `week` (a third group 9203 with its own id block 11000-11459, a time grid fitted to the week's events, hour and half-hour lines), the day view gained half-hour lines (9700-9711), pill text colors are chosen as seen under the dim overlay (formula in 15.6; `text_color_for(fill, dim=0.0)`), and pills are never shorter than 28 px (month pills were 26 px). New code: `calendar_grid.week_dates`/`alarm_dates`, the week functions of `calendar_layout.py`, `WeekView`.
+- **Claude agent status (config version 3):** a top-level `claude_bridge` section (outside `aod`), `CURRENT_VERSION` is 3 (the migration adds it), and three routes (`GET, PUT /api/claude-bridge`, `POST /api/claude-bridge/test`). The service owns a second background poller (`claude_poller.py`) that polls a Claude agent bridge only while the AOD window is up and beating and publishes one window property, `alarmclock.claude_status` (at most 512 bytes, `ipc.publish_claude_status`, cleared at service start). The bridge token is write-only (never returned, logged or published). Validation errors are 422 `invalid`, like every other route in this API (the bridge contract's own errors are 400). Section 16 describes all of it.

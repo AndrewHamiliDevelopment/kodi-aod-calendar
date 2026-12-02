@@ -49,8 +49,7 @@ from typing import Any, Callable, Dict, Optional
 
 from resources.lib import bridge_fetch, bridge_model, claude_summary, config, log
 from resources.lib.bridge_fetch import FetchResult
-from resources.lib.bridge_model import (
-    AUTH_REASONS, BAD_RESPONSE, CONFIG_REASONS, INVALID_CONFIG, RATE_LIMITED, TIMEOUT)
+from resources.lib.bridge_model import BAD_RESPONSE, CONFIG_REASONS, INVALID_CONFIG, RATE_LIMITED, TIMEOUT
 
 DISPLAY_CHECK_SECONDS = 1.0        # how often an enabled poller looks at the display
 MAX_BACKOFF = 60.0                 # the longest wait after a transient failure

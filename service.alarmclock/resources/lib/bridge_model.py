@@ -27,8 +27,8 @@ TLS_ERROR, ABORTED, INVALID_CONFIG = "tls_error", "aborted", "invalid_config"
 
 REASONS = (UNAUTHORIZED, FORBIDDEN, MISDIRECTED_HOST, RATE_LIMITED, SERVER_ERROR, UNREACHABLE, TIMEOUT, BAD_RESPONSE,
            TOO_LARGE, UNSUPPORTED_VERSION, REDIRECT_REFUSED, TLS_ERROR, ABORTED, INVALID_CONFIG)
-# A failure that retrying will not fix: the settings (or the add-on version) have to change. The TV shows `error`, not
-# `offline`, for these, and they are retried slowly.
+# A failure that retrying will not fix: the settings (or the add-on version) have to change. The TV shows `offline` for
+# these at once (old data from before the problem would mislead), and they are retried only once a minute.
 CONFIG_REASONS = (UNAUTHORIZED, FORBIDDEN, MISDIRECTED_HOST, UNSUPPORTED_VERSION, REDIRECT_REFUSED, INVALID_CONFIG)
 # The bridge counts failed authentications per client and refuses EVERY request of a client that reaches its limit, so these
 # two are never retried quickly.
