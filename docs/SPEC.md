@@ -675,7 +675,7 @@ reports a replaced file; a missing file is an empty calendar and both views rend
 control call is guarded, a failure is logged once per control until it works again, and a failed redraw is retried on the next tick.
 
 **Control ids** (group 9200 holds the month group 9201, the day group 9202 and the week group 9203; the rest are in `calendar_geometry.py`;
-9000 - 9199 and 9400 - 9403 belong to the window, the analog clock, the ringing UI and the music band):
+9000 - 9199, 9400 - 9403 and 9410 - 9412 belong to the window, the analog clock, the ringing UI, the music band and the Claude status strip):
 
 | Range | Month view | Day view | Week view |
 |---|---|---|---|
@@ -719,6 +719,7 @@ The service can poll a **Claude agent bridge** (contract: `docs/claude-bridge-ap
 display how many Claude agents are working, waiting for the user, failed or idle. This section is the service half: the
 settings, the API, the fetcher, the poller and the one window property the display reads. The TV layout that shows it and
 the web page that edits it are separate work and use only what is written here.
+The TV strip is described in 16.9.
 
 ### 16.1 Config (`config.json`, version 3)
 
@@ -905,6 +906,74 @@ names the `host:port` that was sent).
 real loopback server: redirects, oversize, slow-drip deadline, abort, proxy variables, no token anywhere), `test_claude_summary.py`,
 `test_ipc_claude.py`, `test_claude_poller.py` (fake clock: gate, backoff, stale, watchdog, secrecy), `test_api_claude_bridge.py` and
 `test_service_claude.py`.
+
+### 16.9 The TV strip (`aod/status_strip.py`, group 9410 of `aod.xml`)
+
+A thin strip at the **bottom right** of the AOD shows what the service published (16.6). It is the mirror of the music band
+(which holds the bottom left, x 96 to 656): the same two rows, y 930 to 974 and 974 to 1018, at **x 1264 to 1824** (560 px, the
+right edge of the safe area; 1264 is 1920 minus the band's 656). Nothing else lives there: the calendar's grid and color key end at
+930, the clock, the date and the alarm line of the built-in modes end at 855, the ringing UI is in the middle, and the opaque
+pixels of the shipped analog dials end at x 1259 in the first row and x 1216 in the second (a test measures all three faces).
+No existing element was moved or resized.
+
+ * **Build.** `plan_strip(summary, now)` is pure (the `Summary` of `ipc.read_claude_status()`, or `None`, and the time in; a
+   `StripView` of two lines and their colors out). `StatusStrip` is the thin driver: the window calls `tick` from its own once-a-second
+   tick, which reads the property (one property read and a parse of at most 512 bytes), plans, and **writes a label only when its
+   text or color changed**, so a steady tick makes no control call. No thread, no network, nothing that can block. Every Kodi call is
+   guarded and logged once; a failed write is retried on the next tick. The group is inside root group 9000, so it takes the
+   burn-in shift and the dim overlay like every XML control, and it is **hidden while an alarm rings** by the same condition as
+   the music band (`!String.IsEqual(Window.Property(ringing),true)`); it is not read at all while ringing. Its window property is
+   `claude_strip` (on the AOD window, not the service's `alarmclock.claude_status`). Control ids: group 9410, main line 9411,
+   detail line 9412 (the label is `font37`, right aligned, never scrolling).
+ * **Absent property: hidden.** The feature is off, the display is not open yet, or nothing has been published.
+ * **Colors.** Amber `FFFFD000` when something needs you (the amber of the focused ringing button), red `FFFF5A4F` when something
+   failed and nothing needs you, white while agents are working, `B3FFFFFF` (dimmer) when nothing needs attention, `80FFFFFF`
+   (dimmest) for "unknown" and "offline". The second line is `99FFFFFF`, except the names of agents that need you, which take the
+   urgent color. The quiet states are the only lines that stay up for hours; they are the dimmest, they move with the burn-in
+   shift, and no other text is added to the band: no icon, no border, no background.
+ * **Text budget.** Both lines are cut to 32 characters (560 px at about 17 px per character of `font37`, an estimate, see the
+   device check below). Whole segments are dropped from the end, never half of one, so the most urgent part is always shown; a
+   line that still did not fit would be shortened by the label itself.
+
+| Published | Main line | Second line |
+|---|---|---|
+| none | hidden | hidden |
+| `ok`, 1 needs you, 2 working | `Claude: 1 needs you · 2 working` (amber) | the names that need you: `Docs` or `Docs, Home Server +1` |
+| `ok`, counts | `Claude: ` and the non-zero counts, most urgent first: `N needs you`, `N failed`, `N working`, `N done`, `N idle`, joined with ` · `, as many as fit | the names of the agents that need you (as many as fit, then `+N`); empty when none needs you |
+| `ok`, only stopped agents | `Claude: N stopped` (stopped agents are left out when anything else is counted) | |
+| `ok`, no agent at all | `Claude: idle` (the source is ok, so the empty list is real) | |
+| `ok` with `why: degraded` | as above | `bridge source degraded` when there are no names to show |
+| `source` | `Claude: status unknown` (never idle, never counts) | `bridge source error`, `bridge source is off`, `bridge source degraded` or `no data from the bridge` |
+| `offline`, `unauthorized`, `forbidden`, `misdirected_host`, `unsupported_version`, `invalid_config`, `redirect_refused`, `tls_error` | `Claude: offline` | `check bridge settings` |
+| `offline`, `unreachable` | `Claude: offline` | `unreachable` |
+| `offline`, `timeout` | `Claude: offline` | `no answer` |
+| `offline`, `server_error`, `rate_limited`, `bad_response`, `too_large` | `Claude: offline` | `bridge error`, `rate limited`, `unexpected answer`, `answer too large` |
+| `offline` with a last good answer `t` | `Claude: offline` | the phrase above and, when it fits, ` · last ok 10:15` (today), `last ok yesterday` or `last ok N days ago` (2 to 99; a time in the future or older is left out) |
+
+The short phrases are the strip's own fixed table (the sentences of `bridge_model.explain` are too long for a line and one of them
+names a host); a test requires a phrase for every code in `bridge_model.REASONS` and `check bridge settings` for all of
+`CONFIG_REASONS`. The time is 24 hour, whatever the clock shows. The strings are fixed English text like the other XML text; there
+is no `strings.po` entry.
+
+**What never appears on the TV:** the token, the URL or host, the bridge's own failure text (`Summary.code`, for example
+`command_timeout`), agent ids, session text, or any text of the bridge other than the agent aliases. An alias is shown only after
+`bridge_model.clean_text` (control, zero-width and bidirectional characters become spaces, at most 24 characters) and
+`formats.neutralise_label` (`[` and `]` become parentheses, so `$INFO[...]` and `[COLOR]` cannot be injected); every other part of a
+line is a fixed template or an integer. The strip reads the property only through `ipc.read_claude_status()`.
+
+**Known limit.** In custom mode the user places the layers, so a clock or text at a bottom position (`bl`, `bc` or `br`, or a
+freeform layer over the lower right) is drawn above the strip, as it already is above the music band at the lower left. The built-in
+digital layout, the analog dial and the calendar never reach it.
+
+**Device checks needed** (none of this could be seen on a real screen): (1) that `font37` is about 17 px per character, so 32
+characters fit 560 px (if it is wider, lower `CHAR_PX` in `status_strip.py`; the label truncates meanwhile); (2) that
+`setLabel(text, textColor=...)` recolors the XML label (the calendar relies on the same call); (3) the legibility of the dimmest
+color at the device's dim level; (4) the cost of polling every 5 s, which is spike 5 and is still open.
+
+Tests: `test_status_strip.py` (every state and wording, zero, one and many, source never idle, the offline reasons and the last good
+time, hostile aliases, the size budget, no redraw of an unchanged summary, retries), and the layout and wiring tests in
+`test_aod_xml.py` (ids, safe area, below the calendar, clear of the band and of the dial pixels, hidden while ringing, ringing group
+still last) and `test_aod_window.py`.
 
 ---
 
