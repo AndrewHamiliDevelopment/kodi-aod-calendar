@@ -74,7 +74,7 @@ def test_the_xml_holds_no_label_for_digital_or_custom_mode():
     calendar and the ringing banner."""
     root = by_id(9000)
     top_level = [c.get("id") for c in root.findall("control")]
-    assert top_level == ["9001", "9100", "9200", "9400", "9004", "9003"]
+    assert top_level == ["9001", "9100", "9200", "9400", "9410", "9004", "9003"]
 
 
 def test_analog_layers_are_centred_1080_squares():
@@ -257,7 +257,8 @@ def test_the_calendar_pools_are_bounded():
 def test_calendar_ids_do_not_clash_with_the_other_groups():
     everything = [c.get("id") for c in controls() if c.get("id")]
     assert len(everything) == len(set(everything))
-    assert {"9001", "9003", "9004", "9100", "9400", "9401", "9402", "9403"} <= set(everything) - set(calendar_ids())
+    assert {"9001", "9003", "9004", "9100", "9400", "9401", "9402", "9403", "9410", "9411", "9412"} \
+        <= set(everything) - set(calendar_ids())
 
 
 def test_calendar_id_constants_match_the_window_and_the_mode():
@@ -666,6 +667,118 @@ def test_band_does_not_overlap_the_opaque_pixels_of_the_analog_dial_for_the_ship
 def test_text_does_not_run_into_the_cover():
     m = music_band
     assert m.TEXT_LEFT_WITH_COVER >= m.COVER_LEFT + m.COVER_SIZE
+
+
+# --- Claude status strip (group 9410, spec 16.9) --------------------------------------------------------------------
+
+from resources.lib.aod import status_strip  # noqa: E402
+
+STRIP_IDS = (9410, 9411, 9412)
+STRIP_BOX = (status_strip.LEFT, status_strip.MAIN_TOP, status_strip.WIDTH,
+             status_strip.DETAIL_TOP + status_strip.LINE_HEIGHT - status_strip.MAIN_TOP)
+
+
+def test_strip_group_holds_two_labels_in_order_inside_the_root_group():
+    group = by_id(9410)
+    assert group.get("type") == "group"
+    assert [(c.get("id"), c.get("type")) for c in group.findall("control")] == [("9411", "label"), ("9412", "label")]
+    assert "9410" in [c.get("id") for c in by_id(9000).findall("control")]      # shifted with the root by burn-in
+
+
+def test_strip_ids_are_unique_match_the_constants_and_clash_with_no_reserved_range():
+    ids = [c.get("id") for c in controls() if c.get("id")]
+    assert len(ids) == len(set(ids))
+    assert (status_strip.ID_GROUP, status_strip.ID_MAIN, status_strip.ID_DETAIL) == STRIP_IDS
+    for cid in STRIP_IDS:
+        by_id(cid)
+    taken = set(calendar_ids()) | {str(i) for i in range(9000, 9200)} | {str(i) for i in BAND_IDS} \
+        | {str(i) for i in RINGING_IDS}
+    assert not {str(c) for c in STRIP_IDS} & taken
+
+
+def test_strip_sits_after_the_music_band_and_before_the_dim_overlay_and_the_ringing_group():
+    assert order(9403) < order(9410) < order(9411) < order(9412) < order(9004) < order(9003)
+
+
+def test_strip_is_in_the_group_that_is_hidden_while_ringing_like_the_band():
+    cond = by_id(9410).find("visible").text
+    assert "String.IsEqual(Window.Property(claude_strip),true)" in cond
+    assert "!String.IsEqual(Window.Property(ringing),true)" in cond
+    assert status_strip.PROPERTY == "claude_strip"
+    assert by_id(9411).find("visible") is None and by_id(9412).find("visible") is None      # the group decides
+    # the same ringing condition as the music band's group, so both bands go and return together
+    assert "!String.IsEqual(Window.Property(ringing),true)" in by_id(9400).find("visible").text
+
+
+def test_strip_is_outside_the_ringing_group_and_the_ringing_group_stays_the_last_control():
+    assert "9410" not in [c.get("id") for c in by_id(9003).iter("control")]
+    ids = [c.get("id") for c in controls()]
+    assert ids[-6:] == ["9003"] + [str(i) for i in RINGING_IDS]
+
+
+def test_strip_geometry_matches_the_module_constants():
+    s = status_strip
+    assert rect(by_id(9411)) == (s.LEFT, s.MAIN_TOP, s.WIDTH, s.LINE_HEIGHT)
+    assert rect(by_id(9412)) == (s.LEFT, s.DETAIL_TOP, s.WIDTH, s.LINE_HEIGHT)
+
+
+def test_strip_labels_are_right_aligned_unscrolled_font37_and_start_empty():
+    for cid in (9411, 9412):
+        c = by_id(cid)
+        assert c.find("align").text == "right" and c.find("aligny").text == "center"
+        assert c.find("font").text == "font37"
+        assert c.find("scroll") is None                      # text that does not fit is truncated, never scrolled
+        assert c.find("label").text in (None, "")
+        assert len(c.find("textcolor").text) == 8 and c.find("textcolor").text == c.find("textcolor").text.upper()
+    assert by_id(9411).find("textcolor").text == status_strip.WHITE
+    assert by_id(9412).find("textcolor").text == status_strip.DETAIL_DIM
+
+
+def test_strip_stays_inside_the_strict_safe_area_and_below_y_930():
+    for cid in (9411, 9412):
+        left, top, width, height = rect(by_id(cid))
+        assert left >= 96 and top >= 930, cid
+        assert left + width <= 1824 and top + height <= 1026, cid
+
+
+def test_strip_starts_below_the_calendar_grid_and_the_color_key():
+    leaves = [c for c in by_id(9200).iter("control") if c.get("type") != "group"]
+    assert max(rect(c)[1] + rect(c)[3] for c in leaves) <= status_strip.MAIN_TOP
+    g = calendar_geometry
+    assert g.KEY_TOP + g.KEY_HEIGHT <= status_strip.MAIN_TOP
+
+
+def test_strip_does_not_overlap_the_music_band_in_either_text_position():
+    sx0, sy0, sw, sh = STRIP_BOX
+    for left, top, width, height in band_rects():
+        apart = left + width <= sx0 or sx0 + sw <= left or top + height <= sy0 or sy0 + sh <= top
+        assert apart, (left, top, width, height)
+    assert music_band.TEXT_LEFT_WITH_COVER + music_band.TEXT_WIDTH < status_strip.LEFT
+
+
+def test_strip_does_not_overlap_the_opaque_pixels_of_the_analog_dial_for_the_shipped_faces():
+    faces = sorted(p.name for p in (MEDIA / "analog").iterdir() if (p / "dial.png").is_file())
+    assert {"classic", "minimal", "bold"} <= set(faces)
+    dial = rect(by_id(9101))
+    left, top, width, height = STRIP_BOX
+    for face in faces:
+        with Image.open(MEDIA / "analog" / face / "dial.png") as raw:
+            alpha = raw.convert("RGBA").getchannel("A")
+        scale = dial[2] / alpha.size[0]
+        x0, y0 = (left - dial[0]) / scale, (top - dial[1]) / scale
+        x1, y1 = x0 + width / scale, y0 + height / scale
+        box = (max(0, int(x0)), max(0, int(y0)), min(alpha.size[0], int(x1) + 1), min(alpha.size[1], int(y1) + 1))
+        assert box[0] < box[2] and box[1] < box[3]
+        assert alpha.crop(box).getbbox() is None, face
+
+
+def test_strip_text_budget_fits_the_label_width():
+    assert status_strip.MAX_CHARS * status_strip.CHAR_PX <= status_strip.WIDTH
+
+
+def test_strip_is_far_from_the_ringing_ui_which_hides_it_anyway():
+    panel = rect(by_id(9010))
+    assert panel[1] + panel[3] <= status_strip.MAIN_TOP
 
 
 # --- :30 labels and clearer lines (1.2.1) ---------------------------------------------------------------------------

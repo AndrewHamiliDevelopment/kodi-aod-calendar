@@ -74,7 +74,7 @@ def test_the_id_pools_never_overlap_each_other_or_the_ids_of_other_groups():
         for cid in range(first, first + count):
             assert cid not in taken, (name, cid, taken.get(cid))
             taken[cid] = name
-    reserved = set(range(9000, 9200)) | set(range(9400, 9404))                 # window, analog, ringing and the music band
+    reserved = set(range(9000, 9200)) | set(range(9400, 9404)) | set(range(9410, 9413))   # window, analog, ringing, music band, Claude strip
     assert not reserved & set(taken)
 
 

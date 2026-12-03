@@ -8930,6 +8930,31 @@
           <label></label>
         </control>
       </control>
+      <control type="group" id="9410">
+        <visible>String.IsEqual(Window.Property(claude_strip),true) + !String.IsEqual(Window.Property(ringing),true)</visible>
+        <control type="label" id="9411">
+          <left>1264</left>
+          <top>930</top>
+          <width>560</width>
+          <height>44</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9412">
+          <left>1264</left>
+          <top>974</top>
+          <width>560</width>
+          <height>44</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>99FFFFFF</textcolor>
+          <label></label>
+        </control>
+      </control>
       <control type="image" id="9004">
         <left>-16</left>
         <top>-16</top>

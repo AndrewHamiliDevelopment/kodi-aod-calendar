@@ -1805,6 +1805,159 @@ def test_the_band_moves_with_the_burn_in_offset_because_it_lives_in_the_root_gro
 import xml.etree.ElementTree as ET  # noqa: E402
 
 
+# --- Claude status strip (group 9410, spec 16.9) --------------------------------------------------------------
+
+from resources.lib.aod import status_strip  # noqa: E402
+from resources.lib.claude_summary import COUNT_ORDER, Summary  # noqa: E402
+
+STRIP_CONTROLS = (status_strip.ID_MAIN, status_strip.ID_DETAIL)
+BUSY = Summary("ok", tuple({"needs_you": 1, "working": 2}.get(n, 0) for n in COUNT_ORDER), (("Docs", "needs_you"),))
+
+
+class StripRig:
+    """The window with a scripted Claude status: `summary` is what ipc.read_claude_status would return."""
+
+    def __init__(self, win, summary=BUSY):
+        for cid in STRIP_CONTROLS:
+            win.controls[cid] = FakeControl()
+        self.win, self.summary, self.reads, self.ringing = win, summary, 0, None
+        win.onInit()
+        win._controller._read_ringing = lambda: self.ringing
+        win._strip._read_status = self.read
+        win._is_ringing = lambda: self.ringing is not None
+
+    def read(self):
+        self.reads += 1
+        return self.summary
+
+    def tick(self):
+        self.win._tick_once()
+
+    def strip_calls(self):
+        return [(cid, c) for cid in STRIP_CONTROLS for c in self.win.controls[cid].calls]
+
+
+def test_the_window_builds_the_strip_with_the_one_reader_of_the_property(win):
+    win.onInit()
+    assert win._strip is not None and win._strip._read_status == ipc.read_claude_status
+
+
+def test_the_strip_is_drawn_by_the_window_tick_and_shown_through_its_property(win):
+    r = StripRig(win)
+    assert "claude_strip" not in win.props
+    r.tick()
+    assert win.props["claude_strip"] == "true"
+    assert ("setLabel", "Claude: 1 needs you · 2 working") in win.controls[status_strip.ID_MAIN].calls
+    assert ("setLabel", "Docs") in win.controls[status_strip.ID_DETAIL].calls
+
+
+def test_a_steady_window_tick_makes_no_strip_call_but_reads_the_property_each_time(win):
+    r = StripRig(win)
+    r.tick()
+    before, reads = len(r.strip_calls()), r.reads
+    for _ in range(4):
+        r.tick()
+    assert len(r.strip_calls()) == before and r.reads == reads + 4
+
+
+def test_nothing_published_shows_no_strip_and_touches_no_control(win):
+    r = StripRig(win, summary=None)
+    for _ in range(3):
+        r.tick()
+    assert win.props.get("claude_strip", "") == "" and r.strip_calls() == []
+
+
+def test_ringing_hides_the_strip_and_it_returns_with_its_text_unchanged(win):
+    r = StripRig(win)
+    r.tick()
+    reads, calls = r.reads, len(r.strip_calls())
+    r.ringing = {"alarm_id": "a1", "label": "x"}
+    r.tick()
+    assert win.props["ringing"] == "true" and win.props["claude_strip"] == "" and r.reads == reads
+    r.ringing = None
+    r.tick()
+    assert win.props["ringing"] == "" and win.props["claude_strip"] == "true" and len(r.strip_calls()) == calls
+
+
+def test_the_strip_and_the_music_band_are_independent(win):
+    r = StripRig(win)
+    r.tick()
+    assert "music_band" not in win.props and win.props["claude_strip"] == "true"
+
+
+def test_video_closes_an_auto_opened_window_without_drawing_the_strip(win):
+    r = StripRig(win)
+    win._controller._auto_opened = True
+    win._controller._playing_kind = lambda: "video"
+    win._controller._is_playing = lambda: True
+    r.tick()
+    assert win._native_close == ["close"] and r.strip_calls() == []
+
+
+def test_the_strip_survives_a_hot_swap_through_every_mode(win, monkeypatch):
+    from collections import defaultdict
+    state = {"cfg": mode_config("digital")}
+    monkeypatch.setattr(window.config, "read_config", lambda path: copy.deepcopy(state["cfg"]))
+    pool = defaultdict(FakeControl, win.controls)
+    win.getControl = pool.__getitem__
+    win.controls = pool
+    r = StripRig(win)
+    r.tick()
+    n = len(r.strip_calls())
+    assert n and win.props["claude_strip"] == "true"
+    for mode in ("analog", "calendar", "custom", "digital", "calendar", "analog", "digital"):
+        state["cfg"] = mode_config(mode)
+        win.reload_view()
+        assert win.props["mode"] == mode and win.props["claude_strip"] == "true", mode
+        r.tick()
+        assert len(r.strip_calls()) == n, mode               # no strip control was touched by the swap or a tick
+    assert win._native_close == []
+
+
+def test_oninit_reentry_redraws_the_strip_and_starts_no_new_thread(win):
+    r = StripRig(win)
+    r.tick()
+    win.props.clear()                                   # Kodi rebuilt the window: the properties are gone
+    for cid in STRIP_CONTROLS:
+        win.controls[cid].calls.clear()
+    win.onInit()
+    assert win.props["claude_strip"] == "true"
+    assert ("setLabel", "Claude: 1 needs you · 2 working") in win.controls[status_strip.ID_MAIN].calls
+    assert len(FakeThread.started) == 1
+
+
+def test_a_failing_strip_never_stops_the_window_tick(win, monkeypatch):
+    errors = []
+    monkeypatch.setattr(window.log, "error", lambda *a: errors.append(a))
+    r = StripRig(win)
+
+    def boom(*a):
+        raise RuntimeError("strip broke")
+
+    win._strip.tick = boom
+    r.tick()
+    assert errors and win.props["ringing"] == ""
+
+
+def test_strip_controls_missing_from_the_skin_do_not_break_the_tick(win):
+    r = StripRig(win)
+    for cid in STRIP_CONTROLS:
+        del win.controls[cid]
+    r.tick()
+    assert win.props["ringing"] == ""
+
+
+def test_the_strip_moves_with_the_burn_in_offset_because_it_lives_in_the_root_group():
+    from resources.lib.aod import window as w
+    tree = ET.parse(w.__file__.replace("resources/lib/aod/window.py", "resources/skins/Default/1080i/aod.xml")).getroot()
+    root = [c for c in tree.iter("control") if c.get("id") == "9000"][0]
+    assert "9410" in [c.get("id") for c in root.findall("control")]
+
+
+def test_the_window_reads_the_status_only_through_the_ipc_reader():
+    assert "read_claude_status" in SOURCE and "alarmclock.claude_status" not in SOURCE and "PROP_CLAUDE" not in SOURCE
+
+
 # --- screensaver mode (Task 24c): started by screensaver.py ---------------------------------------------
 
 from resources.lib.aod import ringing as ringing_rules  # noqa: E402
