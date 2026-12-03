@@ -1825,6 +1825,19 @@ class StripRig:
         win._controller._read_ringing = lambda: self.ringing
         win._strip._read_status = self.read
         win._is_ringing = lambda: self.ringing is not None
+        # no Kodi JSON-RPC in tests: stub both player reads (which one tick makes depends on the music setting)
+        win._controller._is_playing = lambda: False
+        win._controller._playing_kind = lambda: None
+        # fail loudly: the window swallows a controller tick exception into an 'AOD tick failed' log line
+        self.tick_errors, real_tick = [], win._controller.tick
+
+        def tick():
+            try:
+                return real_tick()
+            except Exception as exc:
+                self.tick_errors.append(exc)
+                raise
+        win._controller.tick = tick
 
     def read(self):
         self.reads += 1
@@ -1832,6 +1845,7 @@ class StripRig:
 
     def tick(self):
         self.win._tick_once()
+        assert not self.tick_errors, "controller tick failed (swallowed by the window): %r" % self.tick_errors
 
     def strip_calls(self):
         return [(cid, c) for cid in STRIP_CONTROLS for c in self.win.controls[cid].calls]
