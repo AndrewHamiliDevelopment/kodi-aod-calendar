@@ -13,9 +13,10 @@ import { createPreviewSync } from './preview_sync.js';
 import { createPreviewView } from './preview_view.js';
 import { createCustomPanel } from './custom.js';
 import { createMusicPanel } from './music_panel.js';
+import { createClaudePanel } from './claude_panel.js';
 import { createCalendarHook } from './calendar_hook.js';
 import { withCalendarDefaults, tvDraft } from './calendar_model.js';
-import { leaveMessage } from './music_model.js';
+import { leaveMessageAll } from './claude_model.js';
 import { keepFocusAfterSave } from './save_focus.js';
 import {
   MODES, FIELD_OPTIONS, cloneJson, isDirty, getPath, setPath, normalizeHex, percent,
@@ -90,6 +91,7 @@ function createDisplay(container, ctx) {
   let saving = false;
   let customView = null;
   let music = null;                              // the Music playback card: its own draft, Save and Discard (music_panel.js)
+  let claude = null;                             // the Claude status card, the same way (claude_panel.js)
   let feedsView = null;                          // the Calendars section of the calendar panel (calendar_feeds.js)
   const refreshers = [];
   const memory = { solid: '#000000', image: '' };
@@ -412,12 +414,14 @@ function createDisplay(container, ctx) {
     clear(container);
     if (music) music.destroy();
     music = createMusicPanel({ onChange: (options) => view.setMusic(options) });
+    if (claude) claude.destroy();
+    claude = createClaudePanel({ ctx, onSample: (id) => view.setClaude(id) });
     lock.append(modePicker(), digitalPanel(), analogPanel(), calendarPanel(), customPanel(), commonPanel());
     const layout = h('div', { class: 'display' },
       h('div', { class: 'display-preview' }, view.el, viewNote, tvNote),
       h('form', { class: 'display-form', onSubmit: (event) => event.preventDefault() },
         lock),
-      h('div', { class: 'display-music' }, music.el),
+      h('div', { class: 'display-music' }, music.el, claude.el),
       bar);
     container.append(layout);
     refreshAll();
@@ -425,6 +429,7 @@ function createDisplay(container, ctx) {
     view.setDraft(cloneJson(draft));
     feedsView.start();
     music.load();                                // independent of the display: it loads its own settings
+    claude.load();
   }
 
   async function load() {
@@ -454,8 +459,9 @@ function createDisplay(container, ctx) {
     load,
     async canLeave() {
       const musicDirty = Boolean(music) && music.dirty();
-      if (!dirty() && !musicDirty) return true;
-      return ctx.confirm({ title: 'Unsaved changes', message: leaveMessage(dirty(), musicDirty), confirmLabel: 'Leave and discard', cancelLabel: 'Keep editing' });
+      const claudeDirty = Boolean(claude) && claude.dirty();
+      if (!dirty() && !musicDirty && !claudeDirty) return true;
+      return ctx.confirm({ title: 'Unsaved changes', message: leaveMessageAll(dirty(), musicDirty, claudeDirty), confirmLabel: 'Leave and discard', cancelLabel: 'Keep editing' });
     },
     flush: () => sync.clear(),
     destroy() {
@@ -466,6 +472,7 @@ function createDisplay(container, ctx) {
       if (customView) customView.destroy();
       if (feedsView) feedsView.destroy();
       if (music) music.destroy();
+      if (claude) claude.destroy();
       view.stop();
       sync.clear();
     },
