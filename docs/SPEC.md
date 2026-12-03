@@ -306,6 +306,38 @@ Small SPA built to static files committed under `resources/web/` (vanilla JS or 
 - **Display:** mode picker with thumbnails; per-mode settings panel; **live preview** in a 16:9 box scaled from 1920x1080
 - **Custom:** template picker and parameters; media upload; ASCII textarea with monospace preview; later, the drag-and-drop canvas with a numeric X/Y fallback for touch
 - **Status header:** next alarm, ringing state, connection state
+- **Display, Claude status card:** the settings of the Claude agent bridge (section 16), see 9.1
+
+### 9.1 Claude status card (Display tab)
+
+A card below "Music playback" with its own Save and Discard (like the music card, and counted by the Display tab's unsaved-changes
+question). It uses only the three routes of 16.3 and builds nothing server-side.
+
+- **Fields:** the on/off switch, the bridge address, the token, "ask every" (2 to 60 s) and "show offline after" (10 to 300 s, at least
+  twice the first). The page checks the same ranges and the same rules before it sends, and shows the server's 422 text on the field it
+  names. Project aliases are **not** edited here: they live in the bridge's own configuration (the card says so).
+- **Request body:** the PUT is a merge and the page sends only what changed. `token` is sent only when one was typed, `has_token` and
+  `status` never; so a Save that does not touch the token keeps the saved one.
+- **The token is write-only:** the field is never filled in, the page shows "A token is saved" with **Replace token** and **Clear token**,
+  reads the field only when a request is made, empties it after a successful Save and keeps it in no variable, storage, URL, attribute,
+  log or error text. A refused request leaves the typed text in the field so it need not be typed again.
+- **Order rules shown on the page:** changing the address asks for the token again (no way to keep the saved one while the address
+  differs; putting the old address back puts the field away again). Turning it off is what lets the address be cleared; **Clear token** on
+  a bridge that is on asks first and sends `clear_token: true` with `enabled: false` in one request.
+- **Check connection:** `POST /api/claude-bridge/test` with a changed address and a typed token only (nothing else; `{}` uses the saved
+  ones), so the form can be checked before it is saved. Off while a check runs and for 2 s after (409 and 429 are explained, 429 counts
+  down from `Retry-After`; 503 says the service is not running). It shows ok / the bridge's own source / the counts, or the reason with the
+  fixed sentence (a 421 names the `host:port` to list in `allowedHosts`; a TLS error says plain http on a trusted LAN is the supported mode).
+- **Status block:** polling state in words, last good answer, last check, the bridge's own source, the problem sentence, the six counts and
+  what the TV shows, from `GET /api/claude-bridge`. It is read when the card opens, then every 10 s (every 2 s while a fetch is in flight
+  and for a few looks after a Save), one request at a time, and not at all while the page is hidden or the Display tab is left. A refresh
+  changes the status block only, never what is being typed.
+- **Preview:** while the switch is on, the preview shows a **sample** of the TV's Claude line (a menu picks needs you, failed, working, idle,
+  status unknown or offline), with a caption under the box saying it is a sample. The wording and the position are an assumption about
+  the TV skin, kept in one table (`js/claude_strip_text.js`, `js/claude_preview.js`) so they can be aligned with it.
+- **Dev server:** `tools/dev_server.py` answers the three routes with a stub poller; the scenario comes from the host name of the address
+  (`unauthorized.bridge.local`, `misdirected.local`, `tls.local`, `sourceerror.local`, `slow.local`, `closed.local`, ...), the token
+  `wrong-token`, or `ALARMCLOCK_DEV_CLAUDE=<scenario>` for the whole run (list in the docstring of the tool).
 
 ---
 
