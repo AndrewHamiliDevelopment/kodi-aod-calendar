@@ -120,7 +120,7 @@ NO_SETTINGS = object()
 
 
 class Rig:
-    def __init__(self, tmp_path, media=VIDEO, alarms=True, settings=None, calendar=None):
+    def __init__(self, tmp_path, media=VIDEO, alarms=True, settings=None, calendar=None, claude=None):
         self.path = str(tmp_path / "config.json")
         self.store = CountingStore(self.path)
         self.store.load()
@@ -137,7 +137,8 @@ class Rig:
         self.settings = MemorySettings() if settings is None else (None if settings is NO_SETTINGS else settings)
         self.router = Router()
         register_routes(self.router, ApiDeps(self.store, self.engine, self.aod, self.playback, clock=self.clock,
-                                             now=lambda: self.now, settings=self.settings, calendar=calendar))
+                                             now=lambda: self.now, settings=self.settings, calendar=calendar,
+                                             claude=claude))
         register_upload_routes(self.router, Sounds(str(tmp_path / "data"), DEFAULT_WAV), Media(str(tmp_path / "data")))
         self.server = ApiServer(host="127.0.0.1", port=0, password=PW, web_root=str(tmp_path), builtin_root=str(tmp_path),
                                 router=self.router, poll_interval=0.01)
@@ -462,9 +463,24 @@ def test_deleting_a_ringing_alarm_is_cancelled_by_the_engine(rig):
 def test_state_shape(rig):
     s = rig.get("/api/state").json()
     assert set(s) == {"config", "next_alarm", "ringing", "playing", "config_error", "using_last_good"}
-    assert s["config"] == rig.store.get()
+    expected = rig.store.get()
+    del expected["claude_bridge"]["token"]                      # write-only: never part of a response
+    assert s["config"] == expected and "token" not in s["config"]["claude_bridge"]
     assert s["next_alarm"] == {"id": "a1", "fire_at": "2026-11-16T06:30:00"}
     assert s["ringing"]["state"] == "idle" and s["config_error"] is None and s["using_last_good"] is False
+
+
+def test_state_never_contains_the_claude_bridge_token_but_shows_the_rest_of_the_section(rig):
+    token = "TOK-state-0123456789"
+    rig.store.update(lambda c: c.__setitem__("claude_bridge", {
+        "enabled": True, "url": "http://192.168.1.20:8787", "token": token, "poll_seconds": 5, "stale_after_seconds": 30}))
+    r = rig.get("/api/state")
+    assert token not in r.text
+    assert r.json()["config"]["claude_bridge"] == {
+        "enabled": True, "url": "http://192.168.1.20:8787", "poll_seconds": 5, "stale_after_seconds": 30}
+    assert rig.store.get()["claude_bridge"]["token"] == token                                   # the store keeps it
+    for path in ("/api/aod", "/api/alarms", "/api/playback", "/api/music"):
+        assert token not in rig.get(path).text
 
 
 def test_state_without_enabled_alarms_has_null_next_alarm(rig):
@@ -697,6 +713,7 @@ BODIES = {
     ("POST", "/api/aod/expand"): ({"template": "clock", "params": {}}, 200),
     ("POST", "/api/aod/controls"): ({"aod": aod_cfg()}, 200),
     ("PUT", "/api/playback"): (make_cfg()["playback"], 200),
+    ("PUT", "/api/claude-bridge"): ({"poll_seconds": 5}, 200),
     ("PUT", "/api/music"): ({"aod_during_music": True, "music_show_now_playing": True,
                              "music_show_cover_art": False}, 200),
     ("PATCH", "/api/sounds/{id}"): ({"name": "x"}, 409),             # the default sound cannot be renamed
@@ -718,6 +735,8 @@ NO_BODY = {
     ("GET", "/api/aod/templates"): 200,
     ("GET", "/api/playback"): 200,
     ("GET", "/api/music"): 200,
+    ("GET", "/api/claude-bridge"): 200,
+    ("POST", "/api/claude-bridge/test"): 503,                        # this rig has no Claude poller (see test_api_claude_bridge)
     ("GET", "/api/calendar/status"): 503,                            # this rig has no calendar poller (see test_api_calendar)
     ("POST", "/api/calendar/refresh"): 503,
     ("POST", "/api/calendar/feeds/{id}/refresh"): 503,

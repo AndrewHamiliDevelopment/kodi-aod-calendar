@@ -8,7 +8,7 @@ export const NAME_MAX = 60;
 export const URL_MAX = 2048;
 export const POLL = Object.freeze({ min: 15, max: 1440, default: 30 });
 export const DEFAULT_VIEW = 'day';
-export const VIEWS = Object.freeze([['day', 'Day'], ['month', 'Month']]);
+export const VIEWS = Object.freeze([['day', 'Day'], ['week', 'Week'], ['month', 'Month']]);
 // "#FFB000" marks alarm days on the TV (and in the preview), so no feed may use it.
 export const RESERVED_COLOR = '#FFB000';
 export const PALETTE = Object.freeze(['#4FC3F7', '#81C784', '#F06292', '#BA68C8', '#FF8A65', '#DCE775', '#4DB6AC', '#9FA8DA']);
@@ -66,22 +66,31 @@ function channel(value) {
   return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 }
 
+const luminanceOf = (r, g, b) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+
 /** WCAG relative luminance of "#RRGGBB" (0 for anything else). */
 export function luminance(hex) {
   const color = normColor(hex);
   if (!color) return 0;
   const n = parseInt(color.slice(1), 16);
-  return 0.2126 * channel(n >> 16) + 0.7152 * channel((n >> 8) & 255) + 0.0722 * channel(n & 255);
+  return luminanceOf(n >> 16, (n >> 8) & 255, n & 255);
 }
 
 /**
  * The text colour for a pill of that colour: "#000000" or "#FFFFFF", whichever has the higher WCAG contrast ratio.
- * (Black wins when the luminance is above about 0.179.) The TV draws its pills with the same rule.
+ * The TV dims everything with a black overlay of alpha `dim` (aod.common.dim_level), so the contrast is taken against
+ * what the viewer sees: the fill and a white text are both scaled by (1 - dim), black stays black. With dim 0 this is
+ * the plain rule (black wins when the luminance is above about 0.179). The TV draws its pills with the same rule.
  */
-export function pillTextColor(hex) {
-  const lum = luminance(hex);
-  const onBlack = (lum + 0.05) / 0.05;
-  const onWhite = 1.05 / (lum + 0.05);
+export function pillTextColor(hex, dim = 0) {
+  const color = normColor(hex);
+  const level = typeof dim === 'number' && Number.isFinite(dim) ? Math.min(1, Math.max(0, dim)) : 0;
+  const keep = 1 - level;
+  const n = color ? parseInt(color.slice(1), 16) : 0;
+  const fill = luminanceOf(((n >> 16) & 255) * keep, ((n >> 8) & 255) * keep, (n & 255) * keep);
+  const white = luminanceOf(255 * keep, 255 * keep, 255 * keep);
+  const onBlack = (fill + 0.05) / 0.05;
+  const onWhite = (white + 0.05) / (fill + 0.05);
   return onBlack >= onWhite ? '#000000' : '#FFFFFF';
 }
 

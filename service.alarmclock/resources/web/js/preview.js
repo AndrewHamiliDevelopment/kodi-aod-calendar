@@ -244,7 +244,7 @@ export function monthGrid(year, month, firstDay) {
   return cells;
 }
 
-function isoWeek(date) {
+export function isoWeek(date) {
   const dow = (date.getUTCDay() + 6) % 7;
   const thursday = new Date(date.getTime() + (3 - dow) * DAY_MS);
   const jan1 = utcDate(thursday.getUTCFullYear(), 1, 1);

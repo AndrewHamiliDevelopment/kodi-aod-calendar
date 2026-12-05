@@ -447,7 +447,8 @@ def test_migrate_returns_new_dict_and_keeps_content():
     src = {"alarms": [{"id": "x"}], "extra": 1}
     out = migrate(src)
     assert out is not src and "version" not in src
-    assert out == {"version": config_mod.CURRENT_VERSION, "alarms": [{"id": "x"}], "extra": 1}
+    assert out == {"version": config_mod.CURRENT_VERSION, "alarms": [{"id": "x"}], "extra": 1,
+                   "claude_bridge": DEFAULT_CONFIG["claude_bridge"]}          # the v3 step adds only its own default
     assert migrate(DEFAULT_CONFIG) == DEFAULT_CONFIG and migrate(DEFAULT_CONFIG) is not DEFAULT_CONFIG
 
 
@@ -513,16 +514,83 @@ def test_load_missing_file_into_missing_directory(tmp_path):
     assert s.load() == DEFAULT_CONFIG and (tmp_path / "newdir" / "config.json").exists()
 
 
-def test_load_existing_valid_file_does_not_rewrite_even_if_migrated(tmp_path):
+def test_load_writes_an_older_file_back_once_migrated(tmp_path):
     path = tmp_path / "config.json"
-    text = json.dumps({"alarms": [make_alarm()]})  # v0: no version, partial
-    path.write_text(text)
-    st_before = os.stat(path)
+    path.write_text(json.dumps({"alarms": [make_alarm()]}))  # v0: no version, partial
     s = ConfigStore(str(path))
     got = s.load()
     assert got["version"] == config_mod.CURRENT_VERSION and len(got["alarms"]) == 1 and got["aod"] == DEFAULT_CONFIG["aod"]
-    assert path.read_text() == text and os.stat(path).st_mtime_ns == st_before.st_mtime_ns
-    assert not list(tmp_path.glob("*.tmp")) and s.last_error is None
+    assert json.loads(path.read_text()) == got               # the file on disk is the migrated config
+    assert read_last_good(tmp_path) == got                   # and last_good follows the usual convention
+    assert not list(tmp_path.glob("*.tmp")) and s.last_error is None and not s.using_last_good
+    assert s.reload_if_changed() is False                    # our own write is not seen as a hand edit
+
+
+def test_load_writes_a_v1_file_back_as_the_current_version(tmp_path):
+    path = tmp_path / "config.json"
+    v1 = copy.deepcopy(DEFAULT_CONFIG)
+    v1["version"] = 1
+    del v1["aod"]["calendar"]["view"], v1["aod"]["calendar"]["feeds"], v1["claude_bridge"]
+    path.write_text(json.dumps(v1))
+    ConfigStore(str(path)).load()
+    on_disk = json.loads(path.read_text())
+    assert on_disk["version"] == config_mod.CURRENT_VERSION == 3
+    assert on_disk["aod"]["calendar"]["view"] == "day" and on_disk["aod"]["calendar"]["feeds"] == []
+    assert on_disk["claude_bridge"] == DEFAULT_CONFIG["claude_bridge"]
+
+
+def test_load_does_not_rewrite_a_current_version_file(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    text = json.dumps(cfg_with_alarm(), indent=4)            # not our own formatting: any write would change it
+    path.write_text(text)
+    ConfigStore(str(path)).load()                            # first load: last_good appears
+    st_before = os.stat(path)
+    writes = []
+    real = config_mod.atomic_write_json
+    monkeypatch.setattr(config_mod, "atomic_write_json", lambda p, d: writes.append(p) or real(p, d))
+    ConfigStore(str(path)).load()
+    assert path.read_text() == text and os.stat(path).st_mtime_ns == st_before.st_mtime_ns and writes == []
+
+
+@pytest.mark.parametrize("text", ["{not json", json.dumps({"version": 7, "alarms": []}),
+                                  json.dumps({"version": 1, "alarms": [{"time": "25:99"}]})])
+def test_a_failed_or_invalid_load_never_writes_the_config(tmp_path, text):
+    path = tmp_path / "config.json"
+    path.write_text(text)
+    s = ConfigStore(str(path))
+    s.load()
+    assert s.last_error and path.read_text() == text
+    assert not list(tmp_path.glob("*.tmp")) and not (tmp_path / "config.json.corrupt").exists()
+
+
+def test_an_older_file_is_not_rewritten_when_the_load_dropped_stored_params(tmp_path):
+    path = tmp_path / "config.json"
+    text = json.dumps({"version": 1, "alarms": [], "aod": {"custom": {"params": {"ok": 1, "bad": {"a": {"b": 1}}}}}})
+    path.write_text(text)
+    store = ConfigStore(str(path))
+    assert store.load()["aod"]["custom"]["params"] == {"ok": 1}
+    assert path.read_text() == text                          # what the user wrote is kept as it was
+
+
+def test_a_failing_migration_write_is_logged_and_the_service_keeps_the_migrated_config(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    text = json.dumps({"alarms": [make_alarm()]})
+    path.write_text(text)
+    real = config_mod.atomic_write_json
+
+    def failing(p, data, *a):
+        if p == str(path):
+            raise OSError("read-only")
+        real(p, data, *a)
+
+    warned = []
+    monkeypatch.setattr(config_mod, "atomic_write_json", failing)
+    monkeypatch.setattr(config_mod.log, "warning", lambda msg, *a: warned.append(msg % a if a else msg))
+    s = ConfigStore(str(path))
+    got = s.load()                                           # does not raise
+    assert got["version"] == config_mod.CURRENT_VERSION and s.last_error is None
+    assert path.read_text() == text and any("migrated config" in w for w in warned)
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_load_bumps_revision(tmp_path):

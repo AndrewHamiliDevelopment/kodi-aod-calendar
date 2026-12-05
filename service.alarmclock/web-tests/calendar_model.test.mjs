@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PALETTE, RESERVED_COLOR, POLL, MAX_FEEDS, withCalendarDefaults, nextPaletteColor, newFeed, luminance, pillTextColor, sharedColorWith,
   checkFeed, countProblems, parsePoll, tvDraft, mapSaveError, describeCalendarError, agoText, nextCheckText, statusLine, canRefresh,
-  statusById, anyFetching,
+  statusById, anyFetching, VIEWS,
 } from '../resources/web/js/calendar_model.js';
 
 const good = { id: 'a1', name: 'Work', url: 'https://calendar.example.com/work.ics', color: '#4FC3F7', enabled: true, poll_minutes: 30 };
@@ -26,7 +26,8 @@ test('withCalendarDefaults fills view, show_seconds and feeds and keeps what is 
   assert.deepEqual(withCalendarDefaults({ mode: 'calendar' }).calendar, { view: 'day', show_seconds: true, feeds: [] });
   const kept = withCalendarDefaults({ calendar: { view: 'month', show_seconds: false, feeds: [good], first_day: 'sun' } }).calendar;
   assert.deepEqual(kept, { view: 'month', show_seconds: false, feeds: [good], first_day: 'sun' });
-  assert.equal(withCalendarDefaults({ calendar: { view: 'week', feeds: 'x' } }).calendar.view, 'day');
+  assert.equal(withCalendarDefaults({ calendar: { view: 'year', feeds: 'x' } }).calendar.view, 'day');
+  assert.equal(withCalendarDefaults({ calendar: { view: 'week', feeds: 'x' } }).calendar.view, 'week');
   assert.deepEqual(withCalendarDefaults({ calendar: { feeds: [null, good, 3] } }).calendar.feeds, [good]);
   assert.equal(withCalendarDefaults(null).calendar.view, 'day');
 });
@@ -56,6 +57,53 @@ test('pillTextColor picks black or white by contrast, and agrees with the best o
     assert.ok(contrast(chosen, color) >= contrast(other, color), color);
   }
   assert.ok(luminance('#FFFFFF') > 0.99 && luminance('#000000') === 0);
+});
+
+// Reference for the dim rule: the black overlay of alpha `dim` scales the fill and a white text by (1 - dim); black stays black.
+function dimmedContrast(textHex, fillHex, dim) {
+  const scale = (hex) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - dim)).toString(16).padStart(2, '0')).join('');
+  const text = textHex === '#FFFFFF' ? scale('#FFFFFF') : '#000000';
+  return contrast(text, scale(fillHex));
+}
+
+test('pillTextColor with dim equals the better of black and dimmed white against the dimmed fill', () => {
+  for (const color of [...PALETTE, '#808080', '#FF0000', '#0000FF', '#00FF00', '#FFFFFF', '#000000']) {
+    for (const dim of [0, 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9]) {
+      const chosen = pillTextColor(color, dim);
+      const other = chosen === '#000000' ? '#FFFFFF' : '#000000';
+      assert.ok(dimmedContrast(chosen, color, dim) >= dimmedContrast(other, color, dim) - 0.1, `${color} @ ${dim}`);
+    }
+  }
+});
+
+test('pillTextColor with dim: known values (computed, not guessed)', () => {
+  assert.equal(pillTextColor('#4FC3F7', 0), '#000000');
+  assert.equal(pillTextColor('#4FC3F7', 0.6), '#000000');            // a bright blue stays black even when dimmed: white dims as well
+  assert.equal(pillTextColor('#BA68C8', 0), '#000000');
+  assert.equal(pillTextColor('#BA68C8', 0.2), '#000000');
+  assert.equal(pillTextColor('#BA68C8', 0.4), '#FFFFFF');            // a mid purple flips to white once dimmed
+  assert.equal(pillTextColor('#F06292', 0.4), '#000000');
+  assert.equal(pillTextColor('#F06292', 0.6), '#FFFFFF');
+  assert.equal(pillTextColor('#1A237E', 0.5), '#FFFFFF');
+});
+
+test('pillTextColor without a usable dim is the plain rule, and clamps a dim outside 0 to 1', () => {
+  for (const color of [...PALETTE, '#1A237E', '#808080']) {
+    assert.equal(pillTextColor(color, undefined), pillTextColor(color), color);
+    assert.equal(pillTextColor(color, null), pillTextColor(color), color);
+    assert.equal(pillTextColor(color, 'x'), pillTextColor(color), color);
+    assert.equal(pillTextColor(color, NaN), pillTextColor(color), color);
+    assert.equal(pillTextColor(color, -1), pillTextColor(color, 0), color);
+    assert.equal(pillTextColor(color, 7), pillTextColor(color, 1), color);
+  }
+  assert.equal(pillTextColor('#1A237E', 1), '#000000');             // fully dark: everything is black, the tie goes to black
+  assert.equal(pillTextColor('nonsense', 0.5), '#FFFFFF');
+});
+
+test('VIEWS lists day, week and month, in that order', () => {
+  assert.deepEqual([...VIEWS].map((v) => v[0]), ['day', 'week', 'month']);
+  assert.ok(VIEWS.some(([value]) => value === 'week'));
+  assert.equal(withCalendarDefaults({ calendar: { view: 'week' } }).calendar.view, 'week');
 });
 
 test('every palette colour is readable with its pill text (at least 4.5:1)', () => {

@@ -14,7 +14,7 @@ export const BAND = Object.freeze({
   lineTop: 974,
 });
 
-export const TEXT_CHARS = 24;          // longest text line the device hands to Kodi
+export const TEXT_MAX_CHARS = 200;     // safety cap on a text line the device hands to Kodi; the TV label scrolls text wider than the band
 export const SEPARATOR = ' - ';        // between artist and album on the second line
 // Shown under the preview box (never over it) while the sample band is drawn: the browser cannot know what is playing.
 export const SAMPLE_CAPTION = 'The music band in the preview is a sample: the TV shows the real track.';
@@ -36,8 +36,8 @@ export const SAMPLE = Object.freeze({ title: 'Song title', artist: 'Artist', alb
 const COVER_COLOR = '#5A6573';
 const str = (value) => (typeof value === 'string' ? value : '');
 
-/** One line for the band: brackets become parentheses and long text is clipped with "..." (music_band._clip). */
-export function clip(text, limit = TEXT_CHARS) {
+/** One line for the band: brackets become parentheses; only an absurdly long text is cut, with "..." (music_band._clip). */
+export function clip(text, limit = TEXT_MAX_CHARS) {
   const clean = str(text).replace(/\[/g, '(').replace(/\]/g, ')');
   return clean.length <= limit ? clean : `${clean.slice(0, limit - 3).trimEnd()}...`;
 }

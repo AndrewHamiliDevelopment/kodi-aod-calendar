@@ -7,6 +7,7 @@ file that does not validate never takes the service down and is never overwritte
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import math
 import os
@@ -21,7 +22,7 @@ from urllib.parse import urlsplit
 
 from resources.lib import log
 
-CURRENT_VERSION = 2
+CURRENT_VERSION = 3
 TEMPLATE_NAMES = ("clock", "clock_date", "image_clock", "ascii_clock", "split", "corner")
 MAX_LAYERS = 20
 SCREEN_W, SCREEN_H = 1920, 1080
@@ -44,6 +45,13 @@ MAX_FEED_URL = 2048
 RESERVED_COLOR = "#FFB000"  # the alarm marker amber of the calendar display: no feed may use it
 FEED_PALETTE = ("#4FC3F7", "#81C784", "#F06292", "#BA68C8", "#FF8A65", "#DCE775", "#4DB6AC", "#9FA8DA")
 FEED_SCHEMES = ("http", "https", "webcal")
+# Claude agent bridge (the top-level `claude_bridge` section, deliberately OUTSIDE `aod`: the preview sent to the TV carries
+# the `aod` section only, so nothing in this section can ever reach it)
+MAX_BRIDGE_URL = 200
+MAX_BRIDGE_TOKEN = 512      # the bridge rejects a longer token with 401 before it even hashes it
+BRIDGE_SCHEMES = ("http", "https")
+MIN_BRIDGE_POLL_SECONDS, MAX_BRIDGE_POLL_SECONDS, DEFAULT_BRIDGE_POLL_SECONDS = 2, 60, 5
+MIN_BRIDGE_STALE_SECONDS, MAX_BRIDGE_STALE_SECONDS, DEFAULT_BRIDGE_STALE_SECONDS = 10, 300, 30
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "version": CURRENT_VERSION,
@@ -62,6 +70,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                      "show_seconds": True, "view": "day", "feeds": []},
         "custom": {"template": "split", "params": {}, "layers": []},
     },
+    "claude_bridge": {"enabled": False, "url": "", "token": "", "poll_seconds": DEFAULT_BRIDGE_POLL_SECONDS,
+                      "stale_after_seconds": DEFAULT_BRIDGE_STALE_SECONDS},
 }
 
 
@@ -386,6 +396,104 @@ def _feeds(v, path):
     return out
 
 
+# --- the Claude agent bridge -----------------------------------------------------------
+
+_BRIDGE_LABEL_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?")   # one DNS label (underscores occur on LANs)
+
+
+def normalize_bridge_url(value: Any) -> str:
+    """The stored form of the bridge address: `scheme://host[:port]` with the scheme and host in lower case, or "" for
+    "not set". Only `http` and `https`, a host name or IP literal (IPv6 in brackets), an optional port, nothing else: no user
+    info, path, query or fragment. The fetcher asks for the one fixed path `/v1/status` and sends the host and port written
+    here as the `Host` header, so the bridge's `allowedHosts` must list exactly that. Raises ValueError with a message that
+    never contains the URL."""
+    if not isinstance(value, str):
+        raise ValueError("must be a string")
+    text = value.strip()
+    if not text:
+        return ""
+    if len(text) > MAX_BRIDGE_URL:
+        raise ValueError("must be at most %d characters" % MAX_BRIDGE_URL)
+    if any(not 33 <= ord(c) <= 126 for c in text):
+        raise ValueError("must not contain spaces, control or non-ASCII characters")
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        raise ValueError("must be a valid URL") from None
+    scheme = parts.scheme.lower()
+    if scheme not in BRIDGE_SCHEMES or not text[len(parts.scheme):].startswith("://"):
+        raise ValueError("must start with http:// or https://")
+    if "@" in parts.netloc:
+        raise ValueError("must not contain a user name or password")
+    if "?" in text:
+        raise ValueError("must not contain a query string")
+    if "#" in text:
+        raise ValueError("must not contain a fragment")
+    if parts.path not in ("", "/"):
+        raise ValueError("must be only the address of the bridge (scheme, host and optional port), without a path")
+    try:
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise ValueError("must be a valid URL") from None
+    if not host:
+        raise ValueError("must include a host name")
+    if ":" in host:
+        try:
+            if "%" in host:
+                raise ValueError(host)
+            ipaddress.ip_address(host)
+        except ValueError:
+            raise ValueError("must have a valid IPv6 address") from None
+    elif len(host) > 253 or not all(_BRIDGE_LABEL_RE.fullmatch(label) for label in host.split(".")):
+        raise ValueError("must have a valid host name")
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("must have a port between 1 and 65535")
+    netloc = "[%s]" % host if ":" in host else host
+    if port is not None:
+        netloc += ":%d" % port
+    return "%s://%s" % (scheme, netloc)
+
+
+def normalize_bridge_token(value: Any) -> str:
+    """The stored form of the bridge token: trimmed, "" for "not set". The bridge accepts 1 to 512 printable ASCII characters
+    (0x21 to 0x7E). Raises ValueError with a message that never contains the token."""
+    if not isinstance(value, str):
+        raise ValueError("must be a string")
+    text = value.strip()
+    if len(text) > MAX_BRIDGE_TOKEN:
+        raise ValueError("must be at most %d characters" % MAX_BRIDGE_TOKEN)
+    if any(not 33 <= ord(c) <= 126 for c in text):
+        raise ValueError("must contain only printable ASCII characters, no spaces")
+    return text
+
+
+def _bridge_url(v, path):
+    try:
+        return normalize_bridge_url(v)
+    except ValueError as exc:
+        _fail(path, str(exc))
+
+
+def _bridge_token(v, path):
+    try:
+        return normalize_bridge_token(v)
+    except ValueError as exc:
+        _fail(path, str(exc))
+
+
+def validate_claude_bridge(section: Any) -> Dict[str, Any]:
+    """Normalize one `claude_bridge` section (a copy; unknown keys dropped, gaps filled from the defaults). An enabled bridge
+    without a URL or token is still valid here (a hand-edited file must never invalidate the alarms in it): the poller reports
+    it as `invalid_config`, and the API refuses to save it."""
+    out = _section(section, "claude_bridge", DEFAULT_CONFIG["claude_bridge"], {
+        "enabled": _bool, "url": _bridge_url, "token": _bridge_token,
+        "poll_seconds": _int(MIN_BRIDGE_POLL_SECONDS, MAX_BRIDGE_POLL_SECONDS),
+        "stale_after_seconds": _int(MIN_BRIDGE_STALE_SECONDS, MAX_BRIDGE_STALE_SECONDS)})
+    if out["stale_after_seconds"] < 2 * out["poll_seconds"]:
+        _fail("claude_bridge.stale_after_seconds", "must be at least twice poll_seconds (%d)" % out["poll_seconds"])
+    return out
+
+
 # --- the whole config ------------------------------------------------------------------
 
 def _background(v, path):
@@ -443,7 +551,7 @@ def _aod(src, path):
         "analog": {"face": _enum("classic", "minimal", "bold"), "show_seconds": _bool, "smooth_seconds": _bool,
                    "hand_color": _color, "show_date": _bool},
         "calendar": {"first_day": _enum("mon", "sun", "sat"), "week_numbers": _bool, "mark_alarm_days": _bool,
-                     "time_format": _FORMAT_24_12, "show_seconds": _bool, "view": _enum("day", "month"),
+                     "time_format": _FORMAT_24_12, "show_seconds": _bool, "view": _enum("day", "week", "month"),
                      "feeds": _feeds},
         "custom": {"template": _enum(*(TEMPLATE_NAMES + ("freeform",))), "params": _params, "layers": _layers},
     }
@@ -464,6 +572,7 @@ def validate(cfg: Dict[str, Any]) -> Dict[str, Any]:
             "yield_aod_to_playback": _bool, "grace_minutes": _int(0, MAX_GRACE_MINUTES)}),
         "alarms": _alarms(src.get("alarms", []), "alarms"),
         "aod": _aod(src.get("aod", {}), "aod"),
+        "claude_bridge": validate_claude_bridge(src.get("claude_bridge", {})),
     }
 
 
@@ -495,7 +604,14 @@ def _v1_to_v2(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return cfg
 
 
-MIGRATIONS: Dict[int, Callable[[Dict[str, Any]], Dict[str, Any]]] = {0: _v0_to_v1, 1: _v1_to_v2}
+def _v2_to_v3(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """v3 adds the top-level `claude_bridge` section (disabled, no URL, no token); one that is already there is kept."""
+    cfg.setdefault("claude_bridge", copy.deepcopy(DEFAULT_CONFIG["claude_bridge"]))
+    cfg["version"] = 3
+    return cfg
+
+
+MIGRATIONS: Dict[int, Callable[[Dict[str, Any]], Dict[str, Any]]] = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3}
 
 
 def migrate(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -540,16 +656,16 @@ def atomic_write_json(path: str, data: Any, indent: Optional[int] = 2) -> None:
 _warned_params: set = set()   # (path, dropped keys) already reported: the window reads the file again and again
 
 
-def _drop_bad_stored_params(raw: Any, path: str) -> None:
+def _drop_bad_stored_params(raw: Any, path: str) -> bool:
     """A stored config (hand-edited, or written by an older version) whose `aod.custom.params` holds a nested, oversized
     or non-finite value must not become wholly invalid: the alarms in it would stop ringing. Drop just the offending
     entries (or all of them when `params` is not an object) in place, with one WARNING per distinct problem. The API and
-    `update` still reject such values with an error (they call `validate` directly)."""
+    `update` still reject such values with an error (they call `validate` directly). True when something was dropped."""
     try:
         custom = raw["aod"]["custom"]
         params = custom["params"]
     except (KeyError, TypeError):
-        return
+        return False
     if isinstance(params, dict):
         kept, dropped = {}, []
         for key, value in params.items():
@@ -562,7 +678,7 @@ def _drop_bad_stored_params(raw: Any, path: str) -> None:
                 continue
             kept[key] = value
         if not dropped:
-            return
+            return False
     else:
         kept, dropped = {}, ["(not an object)"]
     custom["params"] = kept
@@ -571,6 +687,7 @@ def _drop_bad_stored_params(raw: Any, path: str) -> None:
         _warned_params.add(marker)
         log.warning("config %s: dropping %d invalid entr%s of aod.custom.params (%s); the rest of the config is used",
                     path, len(dropped), "y" if len(dropped) == 1 else "ies", ", ".join(dropped[:5]))
+    return True
 
 
 def _load_validated(path: str) -> Dict[str, Any]:
@@ -675,8 +792,28 @@ class ConfigStore:
                     cfg = copy.deepcopy(DEFAULT_CONFIG)
             self._adopt(cfg)
             if existed and self._last_error is None:
+                self._persist_migrated(cfg)
                 self._save_last_good(cfg)
             return copy.deepcopy(cfg)
+
+    def _persist_migrated(self, cfg: Dict[str, Any]) -> None:
+        """After a successful load of the main file: when it still holds an older schema version, write the migrated
+        config back once (atomic), so the file on disk matches what the API reports instead of staying old until the
+        first save. Never called for a failed load; a failing write only logs (the in-memory config is already right).
+        Caller holds the lock."""
+        try:
+            with open(self._path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            stored = raw.get("version", 0)
+            if not _is_int(stored) or stored >= CURRENT_VERSION:
+                return
+            if _drop_bad_stored_params(raw, self._path):
+                return      # the load dropped entries the user wrote: leave their file as it is (see test)
+            atomic_write_json(self._path, cfg)
+            self._sig = self._signature()
+            log.info("config %s migrated from version %d to %d and saved", self._path, stored, CURRENT_VERSION)
+        except Exception as exc:
+            log.warning("cannot save the migrated config to %s: %r", self._path, exc)
 
     def get(self) -> Dict[str, Any]:
         with self._lock:
@@ -690,6 +827,10 @@ class ConfigStore:
             new = validate(work)
             if self._last_error is not None and os.path.exists(self._path):
                 shutil.copyfile(self._path, self._path + ".corrupt")  # keep the user's text we are replacing
+                try:
+                    os.chmod(self._path + ".corrupt", 0o600)          # it may hold the bridge token: owner only, like the config
+                except OSError:
+                    pass
             atomic_write_json(self._path, new)
             self._sig = self._signature()
             self._last_error = None

@@ -1,47 +1,17 @@
-// Pure layout of the calendar mode in the Display preview: the Month view and the Day view, in 1920x1080 stage pixels
-// (the same controls {kind: label|rect, x, y, w, h, ...} the other preview modes use, see preview.js).
-// It is a sketch of the TV, not a copy: the preview has no real events, so it draws clearly marked SAMPLE events in the
-// colours of the enabled feeds (the caption under the preview says so). No DOM, no network.
+// Pure layout of the calendar mode in the Display preview: the Month view and the Day view (the Week view is in
+// calendar_week.js), in 1920x1080 stage pixels (the same controls {kind: label|rect, x, y, w, h, ...} the other preview
+// modes use, see preview.js). It is a sketch of the TV, not a copy: the preview has no real events, so it draws clearly
+// marked SAMPLE events in the colours of the enabled feeds (the caption under the preview says so). No DOM, no network.
 import {
   monthGrid, weekdayOrder, weekNumbers, alarmDays, formatLongDate, formatMonthTitle, nextAlarmText, WEEKDAY_SHORT,
 } from './preview.js';
-import { normColor, pillTextColor, PALETTE } from './calendar_model.js';
+import {
+  SAMPLE_CAPTION, FIRST_DAYS, alpha, WHITE, NOW_LINE, ALARM, label, rect, pill, sampleFeeds, hasSamples, clockText, layoutColumns, hourLabel, halfHourLabel,
+  halfLabelsFit, gridLine, gridLabel, sampleStamp,
+} from './calendar_draw.js';
+import { weekControls } from './calendar_week.js';
 
-export const SAMPLE_CAPTION = 'The coloured events in the preview are samples: the TV shows the real events of your calendars.';
-
-const FIRST_DAYS = ['mon', 'sun', 'sat'];
-const pad2 = (value) => String(value).padStart(2, '0');
-const alpha = (hex) => Math.round((parseInt(hex, 16) / 255) * 100) / 100;
-
-const WHITE = '#FFFFFF';
-const NOW_LINE = '#FF5252';
-const ALARM = '#FFB000';
-
-const label = (x, y, w, h, text, size, align, opacity = 1, color = WHITE) => ({ kind: 'label', x, y, w, h, text, size, color, align, opacity });
-const rect = (x, y, w, h, color, opacity = 1, radius = 0) => ({ kind: 'rect', x, y, w, h, color, opacity, radius });
-
-/** The feeds that would show events: enabled ones with a usable colour, as [{color}] (at most 8, as saved). */
-export function sampleFeeds(cfg) {
-  const feeds = cfg && Array.isArray(cfg.feeds) ? cfg.feeds : [];
-  return feeds
-    .filter((feed) => feed && typeof feed === 'object' && feed.enabled !== false)
-    .map((feed, index) => ({ color: normColor(feed.color) || PALETTE[index % PALETTE.length] }));
-}
-
-/** True when the preview draws sample events for this calendar section (it has an enabled feed). */
-export const hasSamples = (cfg) => sampleFeeds(cfg).length > 0;
-
-/** "06:30:05", "6:30 AM": the clock text, with seconds when asked. */
-export function clockText(now, timeFormat, showSeconds) {
-  const seconds = showSeconds ? `:${pad2(now.second || 0)}` : '';
-  if (timeFormat === '12h') return `${now.hour % 12 || 12}:${pad2(now.minute)}${seconds} ${now.hour < 12 ? 'AM' : 'PM'}`;
-  return `${pad2(now.hour)}:${pad2(now.minute)}${seconds}`;
-}
-
-function pill(x, y, w, h, color, text, size) {
-  const textColor = pillTextColor(color);
-  return [rect(x, y, w, h, color, 1, Math.min(8, h / 2)), label(x + 10, y, w - 20, h, text, size, 'left', 1, textColor)];
-}
+export { SAMPLE_CAPTION, sampleFeeds, hasSamples, clockText, layoutColumns };
 
 // --- month --------------------------------------------------------------------------------------------------
 
@@ -77,7 +47,7 @@ function monthHeader(cfg, now, nextAlarm, snoozeUntilIso) {
   ];
 }
 
-export function monthControls(cfg, now, alarms, nextAlarm, snoozeUntilIso) {
+export function monthControls(cfg, now, alarms, nextAlarm, snoozeUntilIso, dim = 0) {
   const firstDay = FIRST_DAYS.includes(cfg.first_day) ? cfg.first_day : 'mon';
   const cells = monthGrid(now.year, now.month, firstDay);
   const daysInMonth = Math.max(...cells.filter((c) => c !== null));
@@ -105,10 +75,11 @@ export function monthControls(cfg, now, alarms, nextAlarm, snoozeUntilIso) {
     if (marked.has(value)) list.push(rect(x + 84, y + 17, 14, 14, ALARM, 1, 7));
     const colors = events[value] || [];
     colors.slice(0, MAX_PILLS).forEach((color, slot) => {
-      list.push(...pill(x + MONTH.pillInset, y + MONTH.pillTop + slot * MONTH.pillPitch, MONTH.cellW - 2 * MONTH.pillInset, MONTH.pillH, color, 'Sample', 20));
+      list.push(...pill(x + MONTH.pillInset, y + MONTH.pillTop + slot * MONTH.pillPitch, MONTH.cellW - 2 * MONTH.pillInset, MONTH.pillH, color, 'Sample', 20, dim));
     });
     if (colors.length > MAX_PILLS) list.push(label(x + MONTH.cellW - 96, y + 4, 84, 40, `+${colors.length - MAX_PILLS}`, 26, 'right', alpha('CC')));
   });
+  list.push(...sampleStamp(cfg));
   return list;
 }
 
@@ -119,35 +90,6 @@ export const SAMPLE_TIMED = Object.freeze([
   { from: -0.5, hours: 1.25 }, { from: 1.5, hours: 1 }, { from: 3, hours: 1.5 }, { from: 3.5, hours: 1 }, { from: 6, hours: 2 },
 ]);
 
-/**
- * Side-by-side columns for events that overlap in time: [{column, columns}] in the order given (greedy, first free column;
- * `columns` is the widest overlap group the event belongs to).
- */
-export function layoutColumns(events) {
-  const placed = events.map((event, index) => ({ index, start: event.from, end: event.from + event.hours, column: 0, columns: 1 }));
-  const order = [...placed].sort((a, b) => a.start - b.start || a.end - b.end);
-  const groupEnds = [];
-  let group = [];
-  let groupEnd = -Infinity;
-  const closeGroup = () => {
-    const width = Math.max(1, ...group.map((p) => p.column + 1));
-    for (const p of group) p.columns = width;
-    group = [];
-    groupEnds.length = 0;
-  };
-  for (const p of order) {
-    if (group.length && p.start >= groupEnd) closeGroup();
-    let column = 0;
-    while (groupEnds[column] !== undefined && groupEnds[column] > p.start) column += 1;
-    p.column = column;
-    groupEnds[column] = p.end;
-    groupEnd = group.length ? Math.max(groupEnd, p.end) : p.end;
-    group.push(p);
-  }
-  closeGroup();
-  return placed.map(({ column, columns }) => ({ column, columns }));
-}
-
 /** The hour labels of the 12-hour timeline: [{hour, offset}] with `offset` in hours from the top (start = now - 1 h). */
 export function timelineHours(now) {
   const nowH = now.hour + now.minute / 60 + (now.second || 0) / 3600;
@@ -157,12 +99,14 @@ export function timelineHours(now) {
   return out;
 }
 
-function hourLabel(hour, timeFormat) {
-  if (timeFormat === '12h') return `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
-  return `${pad2(hour)}:00`;
+/** Offsets (hours from the top) of the fainter lines at :30: the middle of each hour, and before the first full hour. */
+export function halfHourOffsets(hours) {
+  const out = hours.map((h) => h.offset + 0.5).filter((offset) => offset < DAY.hours);
+  if (hours.length && hours[0].offset >= 0.5) out.unshift(hours[0].offset - 0.5);
+  return out;
 }
 
-export function dayControls(cfg, now, nextAlarm, snoozeUntilIso) {
+export function dayControls(cfg, now, nextAlarm, snoozeUntilIso, dim = 0) {
   const feeds = sampleFeeds(cfg);
   const list = [
     label(80, 40, 800, 100, formatLongDate(now.year, now.month, now.day), 52, 'left'),
@@ -172,12 +116,23 @@ export function dayControls(cfg, now, nextAlarm, snoozeUntilIso) {
   const width = DAY.right - DAY.left;
   const allDay = feeds.slice(0, 3);
   const slot = allDay.length ? Math.floor((width - 16 * (allDay.length - 1)) / allDay.length) : 0;
-  allDay.forEach((feed, i) => list.push(...pill(DAY.left + i * (slot + 16), DAY.allDayTop, slot, DAY.allDayH, feed.color, 'Sample all-day event', 26)));
+  allDay.forEach((feed, i) => list.push(...pill(DAY.left + i * (slot + 16), DAY.allDayTop, slot, DAY.allDayH, feed.color, 'Sample all-day event', 26, dim)));
 
   const y = (offset) => DAY.timeTop + offset * DAY.hourH;
-  for (const { hour, offset } of timelineHours(now)) {
-    list.push(label(DAY.left, y(offset) - 20, DAY.labelW, 40, hourLabel(hour, cfg.time_format), 26, 'right', alpha('99')));
-    list.push(rect(DAY.gridLeft, y(offset), DAY.right - DAY.gridLeft, 2, WHITE, alpha('30')));
+  const hours = timelineHours(now);
+  const lineW = DAY.right - DAY.gridLeft;
+  for (const { hour, offset } of hours) {
+    list.push(gridLabel(DAY.left, y(offset), DAY.labelW, hourLabel(hour, cfg.time_format), 26, false));
+    list.push(gridLine(DAY.gridLeft, y(offset), lineW, false));
+  }
+  const startH = now.hour + now.minute / 60 + (now.second || 0) / 3600 - DAY.lead;
+  const halfLabels = halfLabelsFit(1);
+  for (const offset of halfHourOffsets(hours)) {
+    list.push(gridLine(DAY.gridLeft, y(offset), lineW, true));
+    if (halfLabels) {
+      const hour = ((Math.floor(Math.round((startH + offset) * 2) / 2) % 24) + 24) % 24;
+      list.push(gridLabel(DAY.left, y(offset), DAY.labelW, halfHourLabel(hour, cfg.time_format), 26, true));
+    }
   }
   if (feeds.length) {
     const layout = layoutColumns(SAMPLE_TIMED);
@@ -189,19 +144,20 @@ export function dayControls(cfg, now, nextAlarm, snoozeUntilIso) {
       const { column, columns } = layout[i];
       const colW = Math.floor((gridW - 8 * (columns - 1)) / columns);
       const feed = feeds[i % feeds.length];
-      list.push(...pill(DAY.gridLeft + 6 + column * (colW + 8), y(top) + 3, colW, Math.max(30, (end - top) * DAY.hourH - 6), feed.color, 'Sample event', 28));
+      list.push(...pill(DAY.gridLeft + 6 + column * (colW + 8), y(top) + 3, colW, Math.max(30, (end - top) * DAY.hourH - 6), feed.color, 'Sample event', 28, dim));
     });
   }
   const nowY = y(DAY.lead);
   list.push(rect(DAY.gridLeft - 8, nowY - 1, DAY.right - DAY.gridLeft + 8, 3, NOW_LINE, 1, 0));
   list.push(rect(DAY.gridLeft - 14, nowY - 7, 14, 14, NOW_LINE, 1, 7));
+  list.push(...sampleStamp(cfg));
   return list;
 }
 
 /** The controls of the calendar mode for the section's `view` ("day" is the default, as on the server). */
-export function calendarViewControls(section, now, alarms, nextAlarm, snoozeUntilIso) {
+export function calendarViewControls(section, now, alarms, nextAlarm, snoozeUntilIso, dim = 0) {
   const cfg = section && typeof section === 'object' ? section : {};
-  return cfg.view === 'month'
-    ? monthControls(cfg, now, alarms, nextAlarm, snoozeUntilIso)
-    : dayControls(cfg, now, nextAlarm, snoozeUntilIso);
+  if (cfg.view === 'month') return monthControls(cfg, now, alarms, nextAlarm, snoozeUntilIso, dim);
+  if (cfg.view === 'week') return weekControls(cfg, now, alarms, nextAlarm, snoozeUntilIso, dim);
+  return dayControls(cfg, now, nextAlarm, snoozeUntilIso, dim);
 }

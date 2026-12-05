@@ -9,6 +9,8 @@
 import { h, applyStyle } from './dom.js';
 import { createMusicSample } from './music_sample.js';
 import { SAMPLE_CAPTION, bandPlacement } from './music_preview.js';
+import { createClaudeSample } from './claude_sample.js';
+import { STRIP_CAPTION } from './claude_strip_text.js';
 import {
   scaleFor, controlToCss, cssUrl, mediaUrl, normColor, localNaiveIso, nowParts, analogControls,
 } from './preview.js';
@@ -25,11 +27,14 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   const stage = h('div', { class: 'preview-stage' });
   const dim = h('div', { class: 'preview-dim' });
   const band = createMusicSample();          // the sample music band: above the clock (or under a covering picture), below the dim
+  const strip = createClaudeSample();         // the sample Claude status line: bottom edge, above the stage, below the dim
   const box = h('div', { class: 'preview-box', role: 'img', 'aria-label': 'Preview of the display' }, bg, stage, band.el, dim);
+  box.insertBefore(strip.el, band.el);
   const caption = h('p', { class: 'hint music-caption', hidden: true }, SAMPLE_CAPTION);   // under the box, never over it
   const coveredCaption = h('p', { class: 'hint music-caption', hidden: true });
   const eventsCaption = h('p', { class: 'hint music-caption', hidden: true }, EVENTS_CAPTION);   // the calendar's sample events
-  const el = h('div', { class: 'preview-wrap' }, box, caption, coveredCaption, eventsCaption);
+  const claudeCaption = h('p', { class: 'hint music-caption', hidden: true }, STRIP_CAPTION);
+  const el = h('div', { class: 'preview-wrap' }, box, caption, coveredCaption, eventsCaption, claudeCaption);
 
   let draft = null;
   let controls = [];
@@ -45,6 +50,11 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   const mode = () => (draft && typeof draft.mode === 'string' ? draft.mode : 'digital');
   const section = (name) => (draft && draft[name] && typeof draft[name] === 'object' ? draft[name] : {});
 
+  function dimLevel() {
+    const level = section('common').dim_level;
+    return typeof level === 'number' && Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
+  }
+
   function paintBackground() {
     const common = section('common');
     const back = common.background && typeof common.background === 'object' ? common.background : {};
@@ -56,8 +66,12 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       props.backgroundColor = normColor(back.value) || '#000000';
     }
     applyStyle(bg, props);
-    const level = typeof common.dim_level === 'number' && Number.isFinite(common.dim_level) ? Math.min(1, Math.max(0, common.dim_level)) : 0;
-    applyStyle(dim, { opacity: level });
+    applyStyle(dim, { opacity: dimLevel() });
+  }
+
+  function describeBox() {                     // the box's name says which samples it holds
+    const parts = [band.el.hidden ? '' : 'a sample of the music band', strip.el.hidden ? '' : 'a sample of the Claude status line'].filter(Boolean);
+    box.setAttribute('aria-label', parts.length ? `Preview of the display, with ${parts.join(' and ')}` : 'Preview of the display');
   }
 
   /** Puts the sample band above or under the stage and shows the "a picture covers it" caption when it is under. */
@@ -72,6 +86,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   function render() {
     scale = scaleFor(box.clientWidth);
     band.render(scale);
+    strip.render(scale);
     controls.forEach((control, index) => {
       let node = nodes[index];
       if (!node) {
@@ -125,7 +140,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       controls = analogControls(section('analog'), now);
       render();
     } else if (current === 'calendar') {
-      controls = calendarViewControls(section('calendar'), now, getAlarms(), getNextAlarm(), getSnoozeUntil());
+      controls = calendarViewControls(section('calendar'), now, getAlarms(), getNextAlarm(), getSnoozeUntil(), dimLevel());
       render();
     } else if (!document.hidden) {
       refetch();
@@ -159,7 +174,13 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       band.set(options, scaleFor(box.clientWidth));
       caption.hidden = band.el.hidden;
       placeBand();
-      box.setAttribute('aria-label', band.el.hidden ? 'Preview of the display' : 'Preview of the display, with a sample of the music band');
+      describeBox();
+    },
+    /** The sample id of the Claude status line (or null): shows or hides the sample line; no request is made. */
+    setClaude(sampleId) {
+      strip.set(sampleId, scaleFor(box.clientWidth));
+      claudeCaption.hidden = strip.el.hidden;
+      describeBox();
     },
     /** A new draft (a private copy): redraws at once, and refetches the planned controls for digital and custom. */
     setDraft(next) {

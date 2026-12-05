@@ -3,7 +3,9 @@
 Runs in its own script process. It only READS player state, through PlaybackReader (is_playing, and with the
 opt-in music setting playing_kind and now_playing); it never starts, stops or changes anything that plays
 (rules 4/5, spec section 2). The music band (aod/music_band.py, XML group 9400) is updated every tick and lives
-inside root group 9000, so the burn-in shift moves it with the rest of the XML content.
+inside root group 9000, so the burn-in shift moves it with the rest of the XML content. The Claude status strip
+(aod/status_strip.py, XML group 9410) is the same kind of band on the right; it reads the one window property the service
+publishes (ipc.read_claude_status) on this window's own tick.
 """
 from __future__ import annotations
 
@@ -23,10 +25,12 @@ from resources.lib.aod import formats, ringing
 from resources.lib.aod.controller import AodController, TickResult, view_textures
 from resources.lib.aod.music_band import MusicBand
 from resources.lib.aod.music_settings import MusicSettingsReader
+from resources.lib.aod.status_strip import StatusStrip
 from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
                                             ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
                                             ID_MINUTE as ID_ANALOG_MINUTE, ID_SECOND as ID_ANALOG_SECOND)
-from resources.lib.aod.modes_calendar import CalendarMode, ID_GROUP as ID_CALENDAR
+from resources.lib.aod.modes_calendar import (CalendarMode, ID_GROUP as ID_CALENDAR, ViewOverride,
+                                              direction_for_action)
 from resources.lib.aod.modes_custom import LayerRenderer, RenderContext, make_resolver, select_layers
 from resources.lib.media import Media
 from resources.lib.playback import PlaybackReader
@@ -53,6 +57,21 @@ ACTION_NAV_BACK = ringing.ACTION_NAV_BACK
 CLOSE_ACTIONS = (ACTION_PREVIOUS_MENU, ACTION_NAV_BACK, ACTION_STOP)
 
 TICK_SECONDS = 1.0
+ADDON_GONE_TICKS = 2     # consecutive failed add-on probes (about two seconds) before the window gives up
+
+
+def addon_available() -> bool:
+    """False when Kodi no longer knows this add-on (disabled, uninstalled or being replaced by an upgrade).
+
+    A fresh `xbmcaddon.Addon()` raises RuntimeError("Unknown addon id") then (seen on the device, 1.0.0 -> 1.1.0). Any
+    other error is not evidence that the add-on is gone, so it counts as available. Never raises."""
+    try:
+        xbmcaddon.Addon()
+    except RuntimeError:
+        return False
+    except Exception:  # noqa: BLE001
+        return True
+    return True
 
 
 class _AodMonitor(xbmc.Monitor):
@@ -87,8 +106,10 @@ class AodWindow(xbmcgui.WindowXML):
         self._controller: Optional[AodController] = None
         self._monitor: Optional[_AodMonitor] = None
         self._band: Optional[MusicBand] = None         # now-playing text and cover art (group 9400)
+        self._strip: Optional[StatusStrip] = None      # the Claude agent status line (group 9410)
         self._analog: Optional[AnalogMode] = None
         self._calendar: Optional[CalendarMode] = None
+        self._view_override = ViewOverride()           # the calendar view chosen with the remote: lives and dies with this window
         self._layers: Optional[LayerRenderer] = None   # digital and custom modes
         self._layer_alarms: list = []                  # the alarms of the last view, for the next-alarm line
         self._names: Optional[formats.Names] = None
@@ -98,6 +119,8 @@ class AodWindow(xbmcgui.WindowXML):
         self._ringing = False                          # the ringing UI is up (set by the tick thread)
         self._actions: Optional[tuple] = None          # (ok, back) read when ringing starts
         self._flag_cleared = False  # aod_open=False has been published
+        self._addon_probe: Callable[[], bool] = addon_available   # test seam
+        self._addon_missing = 0                        # consecutive failed probes
         self._native_close_requested = False  # the native close() has been called
 
     # --- lifecycle -----------------------------------------------------------------
@@ -112,6 +135,9 @@ class AodWindow(xbmcgui.WindowXML):
                 band = self._band
                 if band is not None:            # the XML controls and window properties may have been rebuilt
                     self._safe("music band", band.reset, None)
+                strip = self._strip
+                if strip is not None:
+                    self._safe("claude strip", strip.reset, None)
                 self.setProperty("ringing", "true" if self._ringing else "")
                 x, y = self._controller.current_offset()
                 self.getControl(ID_ROOT).setPosition(x, y)
@@ -133,6 +159,7 @@ class AodWindow(xbmcgui.WindowXML):
                 playing_kind=reader.playing_kind, read_music=MusicSettingsReader().read,
                 screensaver=self._screensaver)
             self._band = MusicBand(self, reader.now_playing)
+            self._strip = StatusStrip(self, ipc.read_claude_status)
             self.apply_view()
             self._monitor = _AodMonitor(self)
             ipc.publish_aod_open(True)
@@ -166,8 +193,18 @@ class AodWindow(xbmcgui.WindowXML):
                 self._ringing_action(action_id)
             elif self._screensaver or action_id in CLOSE_ACTIONS:
                 self.close()          # as the screensaver, any input wakes (Kodi also stops the script, see _run)
+            else:
+                self._switch_calendar_view(action_id)     # Left/Right in the calendar; every other key does nothing
         except Exception:
             log.error("AOD action handler failed: %s", traceback.format_exc())
+
+    def _switch_calendar_view(self, action_id) -> None:
+        """Left/Right cycle the calendar view; only reached as a program (not the screensaver) and not ringing. Does
+        nothing outside calendar mode (no CalendarMode then) and while a web preview is up (CalendarMode refuses)."""
+        direction = direction_for_action(action_id)
+        calendar_mode = self._calendar
+        if direction is not None and calendar_mode is not None:
+            calendar_mode.switch(direction, datetime.now())
 
     def onClick(self, controlId):
         try:
@@ -212,6 +249,9 @@ class AodWindow(xbmcgui.WindowXML):
             addon = xbmcaddon.Addon()
             return ringing.normalize_actions(addon.getSetting("ringing_ok_action"),
                                              addon.getSetting("ringing_back_action"))
+        except RuntimeError as exc:         # the add-on is gone (disabled or being upgraded): the tick closes the window
+            log.warning("AOD cannot read the ringing settings, the add-on is not available: %s", exc)
+            return ringing.normalize_actions(None, None)
         except Exception:
             log.error("AOD cannot read the ringing settings: %s", traceback.format_exc())
             return ringing.normalize_actions(None, None)
@@ -308,8 +348,10 @@ class AodWindow(xbmcgui.WindowXML):
                 if self._calendar is None:
                     self._calendar = CalendarMode(self, view["calendar"], alarms=view["alarms"],
                                                   read_snooze=ipc.read_snooze, addon_dir=self._addon_path,
-                                                  reader=self._cache_reader())
-                self._calendar.apply(view["calendar"], view["alarms"])
+                                                  reader=self._cache_reader(), read_polled=ipc.read_calendar_polled,
+                                                  dim_level=view["dim_level"], override=self._view_override)
+                self._calendar.apply(view["calendar"], view["alarms"], dim_level=view["dim_level"],
+                                     previewing=self._controller.preview_active())
         except Exception:
             log.error("AOD calendar mode failed: %s", traceback.format_exc())
         if mode in LAYER_MODES:
@@ -415,6 +457,10 @@ class AodWindow(xbmcgui.WindowXML):
     def _run(self):
         monitor = xbmc.Monitor()
         while not self._stop.is_set() and not monitor.abortRequested():
+            if self._addon_is_gone():
+                break                   # closed by _addon_is_gone
+            if not self._stop.is_set():
+                self._safe("heartbeat", ipc.publish_aod_beat, None)   # the service start reads it (is_aod_window_alive)
             self._tick_once()
             if self._stop.wait(TICK_SECONDS):
                 break
@@ -425,6 +471,28 @@ class AodWindow(xbmcgui.WindowXML):
             log.info("AOD %s: Kodi asked the script to stop, closing the window",
                      "screensaver" if self._screensaver else "window")
             self.close()
+
+    def _addon_is_gone(self) -> bool:
+        """True (after closing the window, one INFO line) once the add-on has been unavailable for ADDON_GONE_TICKS
+        probes in a row. A window of an upgraded or disabled add-on is old code running without its add-on: every
+        `xbmcaddon.Addon()` raises, so it must go, not keep ticking (and tracing) until somebody presses Back. The
+        service need not be asked: Kodi stops it too when the add-on is disabled, and a service that merely restarts
+        leaves the add-on available, so the window correctly stays. A single failed probe is forgiven (the ringing UI
+        must not vanish on a hiccup)."""
+        try:
+            available = bool(self._addon_probe())
+        except Exception:  # noqa: BLE001
+            available = True
+        if available:
+            self._addon_missing = 0
+            return False
+        self._addon_missing += 1
+        if self._addon_missing < ADDON_GONE_TICKS:
+            return False
+        log.info("AOD %s: the add-on is no longer available (disabled or being replaced), closing the window",
+                 "screensaver" if self._screensaver else "window")
+        self.close()
+        return True
 
     def _check_preview_expiry(self) -> None:
         """A preview nobody refreshes lapses silently (no notification): reload in place to the saved config."""
@@ -443,6 +511,9 @@ class AodWindow(xbmcgui.WindowXML):
         band = self._band
         if band is not None and result is not None and not result.close:
             self._safe("music band", lambda: band.tick(result.music, result.playing_kind, result.ringing), None)
+        strip = self._strip
+        if strip is not None and result is not None and not result.close:
+            self._safe("claude strip", lambda: strip.tick(bool(result.ringing)), None)
         analog = self._analog
         if analog is not None:
             try:
@@ -477,6 +548,10 @@ class AodWindow(xbmcgui.WindowXML):
 def run_aod(auto_opened: bool = False, screensaver: bool = False) -> None:
     """Show the AOD, blocking. `screensaver=True` (screensaver.py): the window is Kodi's screensaver; it counts as
     auto-opened (video playback closes it), never holds the screensaver off and closes when the script is stopped."""
+    if ipc.is_aod_window_alive():
+        # a live window of this or another process (service-opened, screensaver, script): never stack a second one
+        log.info("AOD: a window is already open, not opening another")
+        return
     addon_path = xbmcaddon.Addon().getAddonInfo("path")
     # Positional arguments only (the shape verified on the device); the flag is set before doModal.
     win = AodWindow("aod.xml", addon_path, "Default", "1080i")

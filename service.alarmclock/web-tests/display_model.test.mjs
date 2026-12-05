@@ -34,7 +34,7 @@ test('the mode list and enum options match the config validator', () => {
   assert.deepEqual(FIELD_OPTIONS.face.map((o) => o[0]), ['classic', 'minimal', 'bold']);
   assert.deepEqual(FIELD_OPTIONS.first_day.map((o) => o[0]), ['mon', 'sun', 'sat']);
   assert.deepEqual(FIELD_OPTIONS.time_format.map((o) => o[0]), ['24h', '12h']);
-  assert.deepEqual(FIELD_OPTIONS.view, [['day', 'Day'], ['month', 'Month']]);
+  assert.deepEqual(FIELD_OPTIONS.view, [['day', 'Day'], ['week', 'Week'], ['month', 'Month']]);
 });
 
 test('friendlyLabel names positions and falls back to readable words', () => {

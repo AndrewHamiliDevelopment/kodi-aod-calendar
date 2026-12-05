@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BAND, BAND_RECT, SAMPLE, TEXT_CHARS, clip, planBand, bandControls, bandCss, bandCovered, bandPlacement, SAMPLE_CAPTION, COVERED_CAPTION } from '../resources/web/js/music_preview.js';
+import { BAND, BAND_RECT, SAMPLE, TEXT_MAX_CHARS, clip, planBand, bandControls, bandCss, bandCovered, bandPlacement, SAMPLE_CAPTION, COVERED_CAPTION } from '../resources/web/js/music_preview.js';
 import { STAGE, scaleFor } from '../resources/web/js/preview.js';
 
 const opts = (aod, now, cover) => ({ aod_during_music: aod, music_show_now_playing: now, music_show_cover_art: cover });
@@ -13,7 +13,7 @@ test('geometry mirrors group 9400 of aod.xml (1920x1080 stage pixels)', () => {
   assert.equal(BAND.lineHeight, 44);
   assert.equal(BAND.titleTop, 930);
   assert.equal(BAND.lineTop, 974);
-  assert.equal(TEXT_CHARS, 24);
+  assert.equal(TEXT_MAX_CHARS, 200);
   assert.ok(BAND.textLeft + BAND.textWidth <= 656 && BAND.lineTop + BAND.lineHeight <= STAGE.h);
 });
 
@@ -69,17 +69,15 @@ test('nothing to show: text wanted but the sample is empty and there is no cover
   assert.deepEqual(withCover.lines, ['', '']);
 });
 
-test('lines are clipped to 24 characters with an ellipsis, like the device', () => {
-  const long = 'x'.repeat(40);
-  const plan = planBand(opts(true, true, false), { title: long, artist: long, album: long });
-  for (const line of plan.lines) {
-    assert.equal(line.length, TEXT_CHARS);
-    assert.ok(line.endsWith('...'));
-  }
-  assert.equal(clip('x'.repeat(24)), 'x'.repeat(24));
-  assert.equal(clip('x'.repeat(25)), `${'x'.repeat(21)}...`);
-  assert.equal(clip('abcdefghij klmnopqrstuvwxyz extra'), 'abcdefghij klmnopqrst...');
-  assert.equal(clip('ab cd ef gh ij kl mn op qr  stuvw'), 'ab cd ef gh ij kl mn...');
+test('normal lines are kept whole (the TV label scrolls them); only an absurdly long one is capped with an ellipsis', () => {
+  const title = 'Everybody Wants To Rule The World (Extended Remix)';
+  const second = 'Tears For Fears - Songs From The Big Chair (Deluxe Edition)';
+  const plan = planBand(opts(true, true, false), { title, artist: 'Tears For Fears', album: 'Songs From The Big Chair (Deluxe Edition)' });
+  assert.deepEqual(plan.lines, [title, second]);
+  assert.equal(clip('x'.repeat(TEXT_MAX_CHARS)), 'x'.repeat(TEXT_MAX_CHARS));
+  const capped = clip('x'.repeat(TEXT_MAX_CHARS + 1));
+  assert.equal(capped.length, TEXT_MAX_CHARS);
+  assert.ok(capped.endsWith('...'));
   assert.equal(clip(''), '');
 });
 

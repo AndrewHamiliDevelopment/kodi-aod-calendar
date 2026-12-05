@@ -42,7 +42,8 @@ def make_cfg(alarms=None, **playback_overrides) -> dict:
     playback = dict(_PLAYBACK)
     playback.update(playback_overrides)
     return {
-        "version": 2,
+        "version": 3,
+        "claude_bridge": {"enabled": False, "url": "", "token": "", "poll_seconds": 5, "stale_after_seconds": 30},
         "playback": playback,
         "alarms": list(alarms) if alarms is not None else [],
         "aod": {

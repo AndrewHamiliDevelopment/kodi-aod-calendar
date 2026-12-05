@@ -387,6 +387,7 @@ def test_run_clears_stale_aod_open_ringing_and_snooze_before_the_loop(monkeypatc
     monkeypatch.setattr(ipc, "publish_aod_open", lambda is_open: events.append(("aod_open", is_open)))
     monkeypatch.setattr(ipc, "publish_ringing", lambda info: events.append(("ringing", info)))
     monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
+    monkeypatch.setattr(ipc, "clear_calendar_polled", lambda: events.append(("calendar_polled", None)))
 
     class OneShotMonitor:
         def __init__(self, engine, on_settings_changed=None):
@@ -409,7 +410,7 @@ def test_run_clears_stale_aod_open_ringing_and_snooze_before_the_loop(monkeypatc
     monkeypatch.setattr(service, "build", lambda data_dir: NoopServices())
     monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
     service.run()
-    assert events == [("aod_open", False), ("ringing", None), ("snooze", None)]
+    assert events == [("aod_open", False), ("ringing", None), ("snooze", None), ("calendar_polled", None)]
 
 
 def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypatch, tmp_path):
@@ -423,6 +424,7 @@ def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypat
     monkeypatch.setattr(ipc, "publish_aod_open", boom)
     monkeypatch.setattr(ipc, "publish_ringing", lambda info: events.append(("ringing", info)))
     monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
+    monkeypatch.setattr(ipc, "clear_calendar_polled", lambda: events.append(("calendar_polled", None)))
 
     class OneShotMonitor:
         def __init__(self, engine, on_settings_changed=None):
@@ -445,7 +447,7 @@ def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypat
     monkeypatch.setattr(service, "build", lambda data_dir: NoopServices())
     monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
     service.run()
-    assert events == [("ringing", None), ("snooze", None)]
+    assert events == [("ringing", None), ("snooze", None), ("calendar_polled", None)]
 
 
 def test_build_provides_the_media_store_for_the_web_server(tmp_path):
@@ -556,3 +558,76 @@ def test_run_shuts_the_engine_down_even_when_the_loop_fails(monkeypatch, tmp_pat
 def test_a_failing_engine_shutdown_does_not_keep_the_web_server_running(monkeypatch, tmp_path):
     events = run_with_lifecycle(monkeypatch, tmp_path, fail_shutdown=True)
     assert [e[0] for e in events][-2:] == ["shutdown", "web_stop"]
+
+
+# --- upgrade lifecycle: the flag under a live window, the migrated config ------------------------------------
+
+def _run_once(monkeypatch, tmp_path, events):
+    """service.run() with a stub service that stops after the stale-state clearing."""
+    import xbmcvfs
+    monkeypatch.setattr(xbmcvfs, "translatePath", lambda p: str(tmp_path))
+    monkeypatch.setattr(ipc, "publish_aod_open", lambda is_open: events.append(("aod_open", is_open)))
+    monkeypatch.setattr(ipc, "publish_ringing", lambda info: events.append(("ringing", info)))
+    monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
+
+    class OneShotMonitor:
+        def __init__(self, engine, on_settings_changed=None):
+            pass
+
+        def waitForAbort(self, t):
+            return True
+
+    class NoopServices:
+        class store:
+            @staticmethod
+            def get():
+                return {"alarms": []}
+
+        engine = None
+
+        def poll(self):
+            pass
+
+    monkeypatch.setattr(service, "build", lambda data_dir: NoopServices())
+    monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
+    service.run()
+
+
+def test_run_keeps_the_aod_open_flag_while_a_window_is_beating(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(ipc, "is_aod_window_alive", lambda: True)
+    _run_once(monkeypatch, tmp_path, events)
+    assert events == [("ringing", None), ("snooze", None)]       # the flag is untouched, the others are still cleared
+
+
+def test_run_clears_the_aod_open_flag_when_no_window_is_beating(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(ipc, "is_aod_window_alive", lambda: False)
+    _run_once(monkeypatch, tmp_path, events)
+    assert events == [("aod_open", False), ("ringing", None), ("snooze", None)]
+
+
+def test_run_clears_the_flag_when_the_liveness_check_itself_fails(monkeypatch, tmp_path):
+    events = []
+
+    def boom():
+        raise RuntimeError("no window")
+
+    monkeypatch.setattr(ipc, "is_aod_window_alive", boom)
+    _run_once(monkeypatch, tmp_path, events)
+    assert events == [("aod_open", False), ("ringing", None), ("snooze", None)]
+
+
+def test_a_kept_flag_means_the_ringing_opener_sees_an_open_window_and_launches_nothing(monkeypatch, tmp_path):
+    """With the flag kept, the ringing opener (it reads ipc.is_aod_open) never stacks a second window."""
+    launched = []
+    monkeypatch.setattr(ipc, "is_aod_open", lambda: True)               # the flag survived the service start
+    monkeypatch.setattr(ipc, "read_ringing", lambda: {"label": "x"})
+    monkeypatch.setattr(ipc, "open_aod", lambda auto=False: launched.append(auto))
+    clock = Clock(T(2026, 11, 16, 6, 0))
+    services = service.build(str(tmp_path), FakeKodi(), now=clock, ui=FakeUi())
+    services.ringing_opener.tick()
+    for _ in range(4):
+        clock.value = clock.value + timedelta(seconds=3)
+        assert services.ringing_opener.tick() is False
+    assert launched == []

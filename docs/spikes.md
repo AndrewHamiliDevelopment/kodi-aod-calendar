@@ -1,15 +1,19 @@
 # On-device spike results
 
 Environment: LibreELEC 12.2.1, Kodi 21.3 (Omega), x86_64, skin.estuary, 1920x1080. Add-on dir `/storage/.kodi/addons/service.alarmclock`, data dir `/storage/.kodi/userdata/addon_data/service.alarmclock`, log `/storage/.kodi/temp/kodi.log`.
-Remote access: SSH as root with a key; Kodi TCP JSON-RPC on `localhost:9090` needs no credentials from the box itself (HTTP on 8080 requires a login). Screenshot folder (`debug.screenshotpath`) is already `/storage/screenshots/`.
+**Warning: never use the JSON-RPC TCP port 9090 for scripted tests (it crashed Kodi once; see "INCIDENT and rules for driving this Kodi" below). Use HTTP JSON-RPC on `http://localhost:8080/jsonrpc` from the box instead (Basic auth, `Connection: close`).**
+Remote access: SSH as root with a key; Kodi TCP JSON-RPC on `localhost:9090` needs no credentials from the box itself (HTTP on 8080 requires a login; use it, not 9090, for anything scripted). Screenshot folder (`debug.screenshotpath`) is already `/storage/screenshots/`.
 Throwaway spike add-on and analysis scripts: `service.alarmclock/tools/spikes/` (excluded from the zip).
 
 ## Deploy loop (no Kodi restart needed)
 
 1. `tar` the add-on (excluding `tests/`, `tools/`, caches) and unpack it over SSH into the add-ons dir.
+1a. **Run `sync` on the box right after replacing the add-on folder** (before anything else, and before any reboot or power cut). A hard reset
+    during the 1.2.0 install left the freshly copied files at 0 bytes: the data was still in the page cache, never flushed to disk.
 2. `kodi-send --action="UpdateLocalAddons"` makes Kodi register a new folder (first install only).
 3. `Addons.SetAddonEnabled {"addonid": "service.alarmclock", "enabled": true}` over JSON-RPC (first install only).
 4. For code changes to a running service: disable then enable the add-on over JSON-RPC.
+   - Upgrade note: from the version with the upgrade-lifecycle fix on, an open AOD window closes itself about two seconds after the add-on is disabled (it probes `xbmcaddon.Addon()` every tick), and a restarted service keeps the `aod_open` flag while a window is beating (no second window stacks). The old window of 1.1.0 and earlier has neither behaviour: when upgrading FROM 1.1.0 (or older) close it manually (`Input.Back` over HTTP JSON-RPC) and reopen it afterwards, or a second window can stack on it; expect the `Unknown addon id` traceback lines from it in the log.
 5. `Addons.ExecuteAddon {"addonid", "params": [...]}` runs the script; `params` arrive as `sys.argv[1:]`.
 6. `Input.ExecuteAction {"action": "screenshot"}` writes `screenshotNNNNN.png` (1920x1080) to the screenshot folder; pull with `ssh ... 'tar -cf - ...'`.
 

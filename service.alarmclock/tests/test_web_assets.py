@@ -2,6 +2,7 @@
 the real server serves it with the right types and headers, and the Node test suite passes."""
 from __future__ import annotations
 
+import copy
 import http.client
 import json
 import re
@@ -258,7 +259,15 @@ def test_js_calendar_feed_limits_and_palette_equal_the_servers():
     assert js["POLL"] == {"min": config.MIN_POLL_MINUTES, "max": config.MAX_POLL_MINUTES, "default": config.DEFAULT_POLL_MINUTES}
     assert js["RESERVED_COLOR"] == config.RESERVED_COLOR
     assert js["PALETTE"] == list(config.FEED_PALETTE)
-    assert [view for view, _label in js["VIEWS"]] == ["day", "month"]
+    assert [view for view, _label in js["VIEWS"]] == ["day", "week", "month"]
+    for view, _label in js["VIEWS"]:            # every view the page offers is one the server accepts
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        cfg["aod"]["calendar"]["view"] = view
+        assert config.validate(cfg)["aod"]["calendar"]["view"] == view
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["aod"]["calendar"]["view"] = "year"
+    with pytest.raises(config.ConfigError):
+        config.validate(cfg)
     assert js["DEFAULT_VIEW"] == config.DEFAULT_CONFIG["aod"]["calendar"]["view"]
 
 
@@ -299,7 +308,7 @@ MUSIC_MODULES = ("music_model.js", "music_preview.js", "music_sample.js", "music
 def _js_music():
     script = ("import * as m from './resources/web/js/music_model.js';"
               "import * as p from './resources/web/js/music_preview.js';"
-              "console.log(JSON.stringify({KEYS: m.MUSIC_KEYS, DEFAULTS: m.MUSIC_DEFAULTS, BAND: p.BAND, CHARS: p.TEXT_CHARS}));")
+              "console.log(JSON.stringify({KEYS: m.MUSIC_KEYS, DEFAULTS: m.MUSIC_DEFAULTS, BAND: p.BAND, CHARS: p.TEXT_MAX_CHARS}));")
     result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ADDON), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -318,7 +327,7 @@ def test_js_music_keys_and_defaults_equal_the_servers():
 def test_js_music_band_geometry_equals_the_skin_and_the_band_module():
     from resources.lib.aod import music_band
     js = _js_music()
-    assert js["CHARS"] == music_band.TEXT_CHARS
+    assert js["CHARS"] == music_band.TEXT_MAX_CHARS
     band = js["BAND"]
     assert band["cover"] == {"x": music_band.COVER_LEFT, "y": music_band.COVER_TOP, "size": music_band.COVER_SIZE}
     assert band["textLeftWithCover"] == music_band.TEXT_LEFT_WITH_COVER and band["textLeft"] == music_band.TEXT_LEFT
@@ -349,6 +358,33 @@ def test_the_music_section_needs_no_change_to_index_html():
     assert "music" not in html.lower()          # it is built by js/music_panel.js inside the Display tab
     css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
     assert "music-band" in css and "music-tag" not in css
+
+
+CLAUDE_MODULES = ("claude_model.js", "claude_errors.js", "claude_status_text.js", "claude_refresh.js", "claude_token.js",
+                  "claude_form.js", "claude_status_view.js", "claude_test.js", "claude_layout.js", "claude_panel.js",
+                  "claude_strip_text.js", "claude_preview.js", "claude_sample.js")
+
+
+def test_the_claude_modules_exist_are_small_and_display_js_only_hooks_in():
+    for name in CLAUDE_MODULES:
+        lines = (WEB / "js" / name).read_text(encoding="utf-8").count("\n")
+        assert lines <= 400, "%s has %d lines" % (name, lines)
+    display = (WEB / "js" / "display.js").read_text(encoding="utf-8")
+    assert "createClaudePanel" in display and "api/claude-bridge" not in display
+    assert display.count("\n") <= 480, "display.js must stay a thin hook, it has %d lines" % display.count("\n")
+    view = (WEB / "js" / "preview_view.js").read_text(encoding="utf-8")
+    assert "createClaudeSample" in view and "STRIP_CAPTION" in view
+    assert "/api/claude-bridge" in (WEB / "js" / "claude_panel.js").read_text(encoding="utf-8")
+
+
+def test_the_claude_panel_needs_no_change_to_index_html_and_never_stores_the_token():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert "claude" not in html.lower()          # it is built by js/claude_panel.js inside the Display tab
+    for name in CLAUDE_MODULES:
+        text = (WEB / "js" / name).read_text(encoding="utf-8")
+        assert not re.search(r"(?:local|session)Storage|document\.cookie|console\.", text), name
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    assert "claude-band" in css and "claude-status" in css
 
 
 def test_the_sample_is_marked_outside_the_preview_box():
@@ -475,7 +511,7 @@ def test_server_serves_the_ui_with_types_and_csp(served):
     for rel in ("preview.js", "display.js", "api.js", "status.js", "tabs.js", "alarms.js", "alarm_form.js", "alarm_editor.js",
                 "sounds.js", "playback_options.js", "limits.js", "upload.js", "custom.js", "custom_form.js", "custom_model.js",
                 "ascii.js", "ascii_editor.js", "images.js", "media_model.js", "media_picker.js", "media_upload.js",
-                "music_model.js", "music_preview.js", "music_sample.js", "music_panel.js"):
+                "music_model.js", "music_preview.js", "music_sample.js", "music_panel.js", *CLAUDE_MODULES):
         status, headers, _ = fetch(served, "/js/" + rel)
         assert status == 200 and headers["Content-Type"].startswith("text/javascript"), rel
 

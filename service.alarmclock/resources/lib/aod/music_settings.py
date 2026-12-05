@@ -3,7 +3,8 @@
 The settings are the one source of truth: Kodi's settings dialog and the web UI (`/api/music`) edit the same ids.
 The AOD process and the service read them through a FRESH `xbmcaddon.Addon()` (a long-lived Addon caches its
 values), at most once per `CACHE_SECONDS`, three boolean reads each. Reading never raises: a value that is
-missing or not a boolean uses its default, and an Addon that cannot be made keeps the last values read.
+missing or not a boolean uses its default, and an Addon that cannot be made keeps the last values read. Kodi raises RuntimeError("Unknown addon id") for an add-on
+that is disabled or being replaced (an upgrade): that is an expected state, logged as one warning line (no traceback).
 """
 from __future__ import annotations
 
@@ -65,6 +66,10 @@ class MusicSettingsReader:
                 values[key] = raw if isinstance(raw, bool) else DEFAULTS[key]
             self._value = MusicSettings(**values)
             self._failing = False
+        except RuntimeError as exc:  # noqa: BLE001  (Kodi: the add-on is not available, e.g. disabled during an upgrade)
+            if not self._failing:
+                self._failing = True
+                log.warning("cannot read the music settings, the add-on is not available: %s", exc)
         except Exception:  # noqa: BLE001
             if not self._failing:
                 self._failing = True

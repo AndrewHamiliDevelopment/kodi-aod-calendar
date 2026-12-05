@@ -356,3 +356,83 @@ def test_the_size_cap_applies_to_the_aod_section_not_the_envelope(window):
     assert ipc.read_preview() is not None
     with pytest.raises(ValueError):
         ipc.publish_preview({"x": "y" * ipc.MAX_PREVIEW_BYTES})
+
+
+# --- the AOD window's heartbeat (upgrade lifecycle) ---------------------------------------------------------------
+
+def test_publish_aod_open_stamps_the_heartbeat_and_closing_clears_both(window):
+    ipc.publish_aod_open(True, now=lambda: 1000.0)
+    assert window["alarmclock.aod_open"] == "true" and float(window["alarmclock.aod_beat"]) == 1000.0
+    ipc.publish_aod_open(False)
+    assert window == {}
+
+
+def test_a_window_is_alive_while_its_heartbeat_is_fresh(window):
+    ipc.publish_aod_open(True, now=lambda: 1000.0)
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0) is True
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0 + ipc.AOD_BEAT_FRESH_SECONDS) is True
+    assert ipc.is_aod_window_alive(now=lambda: 1000.1 + ipc.AOD_BEAT_FRESH_SECONDS) is False
+    ipc.publish_aod_beat(now=lambda: 1010.0)                    # the tick thread beats again
+    assert ipc.is_aod_window_alive(now=lambda: 1012.0) is True
+
+
+def test_a_flag_without_a_heartbeat_is_not_a_live_window(window):
+    window["alarmclock.aod_open"] = "true"                      # what a window of an older version, or a killed script, leaves
+    assert ipc.is_aod_open() is True and ipc.is_aod_window_alive() is False
+
+
+@pytest.mark.parametrize("beat", ["", "soon", "nan", "inf", "-inf", "1e999"])
+def test_a_garbage_heartbeat_is_not_alive_and_never_raises(window, beat):
+    window["alarmclock.aod_open"] = "true"
+    window["alarmclock.aod_beat"] = beat
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0) is False
+
+
+def test_a_heartbeat_from_the_future_is_not_alive(window):
+    ipc.publish_aod_open(True, now=lambda: 5000.0)              # the clock stepped back since
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0) is False
+
+
+def test_a_heartbeat_without_the_flag_is_not_alive(window):
+    ipc.publish_aod_beat(now=lambda: 1000.0)
+    assert ipc.is_aod_window_alive(now=lambda: 1000.0) is False
+
+
+# --- the calendar freshness summary (1.2.2) ------------------------------------------------------------------------
+
+def test_calendar_polled_round_trip_and_the_documented_name_and_shape(window):
+    ipc.publish_calendar_polled("2026-11-26T09:29:58", 2)
+    assert ipc.PROP_CALENDAR_POLLED == "alarmclock.calendar_polled"
+    assert window["alarmclock.calendar_polled"] == '{"last_ok":"2026-11-26T09:29:58","failing":2}'   # compact JSON
+    assert ipc.read_calendar_polled() == ipc.CalendarPolled(T(2026, 11, 26, 9, 29, 58), 2)
+
+
+def test_calendar_polled_before_the_first_success_has_a_null_stamp(window):
+    ipc.publish_calendar_polled(None, 1)
+    assert json.loads(window["alarmclock.calendar_polled"]) == {"last_ok": None, "failing": 1}
+    assert ipc.read_calendar_polled() == ipc.CalendarPolled(None, 1)
+
+
+def test_calendar_polled_is_none_when_absent_and_after_clearing(window):
+    assert ipc.read_calendar_polled() is None
+    ipc.publish_calendar_polled("2026-11-26T09:29:58", 0)
+    ipc.clear_calendar_polled()
+    assert ipc.read_calendar_polled() is None and "alarmclock.calendar_polled" not in window
+
+
+@pytest.mark.parametrize("raw", [
+    "not json", "[]", "5", "null", '"x"', "{}", '{"failing": 1}', '{"last_ok": null}',
+    '{"last_ok": null, "failing": -1}', '{"last_ok": null, "failing": 1.5}', '{"last_ok": null, "failing": "1"}',
+    '{"last_ok": null, "failing": true}', '{"last_ok": 5, "failing": 0}', '{"last_ok": ["x"], "failing": 0}',
+    '{"last_ok": "yesterday", "failing": 0}', '{"last_ok": "", "failing": 0}',
+    '{"last_ok": "2026-11-26T09:29:58+00:00", "failing": 0}',               # a time zone: the TV compares naive times
+    "[" * 5000,                                                             # deep nesting must not raise
+])
+def test_calendar_polled_rejects_bad_payloads_without_raising(window, raw):
+    window["alarmclock.calendar_polled"] = raw
+    assert ipc.read_calendar_polled() is None
+
+
+def test_calendar_polled_larger_than_the_cap_is_ignored(window):
+    window["alarmclock.calendar_polled"] = json.dumps({"last_ok": None, "failing": 0, "pad": "x" * ipc.MAX_POLLED_BYTES})
+    assert ipc.read_calendar_polled() is None

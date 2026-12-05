@@ -508,22 +508,31 @@ class _Server(ThreadingHTTPServer):
             raise
 
     def _release(self, request: Any) -> None:
-        self._slots.release()
+        """Give back the slot of `request`, once: a request that holds no slot (refused, or already released) is a no-op."""
         with self._conns_lock:
-            key = self._keys.pop(request, None)
-            if key is not None:
-                left = self._per_ip.get(key, 0) - 1
-                if left > 0:
-                    self._per_ip[key] = left
-                else:
-                    self._per_ip.pop(key, None)
+            if request not in self._keys:
+                return
+            key = self._keys.pop(request)
+            left = self._per_ip.get(key, 0) - 1
+            if left > 0:
+                self._per_ip[key] = left
+            else:
+                self._per_ip.pop(key, None)
+            self._slots.release()
             self._active -= 1      # after the slot release: 0 active means every slot is back
+
+    def shutdown_request(self, request: Any) -> None:
+        """Release the slot before the socket closes, so a client that sees EOF finds its slot already back."""
+        try:
+            self._release(request)
+        finally:
+            super().shutdown_request(request)
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._release(request)
+            self._release(request)   # no-op when shutdown_request already did it
 
     @property
     def connections_by_ip(self) -> Dict[str, int]:

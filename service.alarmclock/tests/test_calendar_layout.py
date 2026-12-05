@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import random
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from resources.lib.aod import calendar_geometry as g
 from resources.lib.aod import calendar_layout as lay
+from resources.lib.aod import formats
 from resources.lib.aod.calendar_geometry import Rect
 from tests.calendar_fakes import all_day_event, cache_of, event
 from tests.helpers import T
@@ -181,7 +182,8 @@ def test_cap_events():
 
 def test_the_month_cap_is_three_and_the_pill_height_fits_one_line():
     assert g.MONTH_CAP == 3
-    assert g.MONTH_PILL_H >= 24                                                # one line of the small font
+    assert g.MONTH_PILL_H >= 30 and g.MONTH_PILL_H >= g.LINE_H + 6             # one line of the small font + descenders
+    assert lay.text_rect(lay.month_pill_rect(0, 0)).height == g.MONTH_PILL_H   # the label is as tall as the pill (aligny center)
 
 
 def test_month_days_orders_all_day_first_and_caps_with_a_count():
@@ -272,7 +274,7 @@ def test_month_pill_text_rect_is_inset_and_inside_the_pill():
     pill = lay.month_pill_rect(8, 1)
     text = lay.text_rect(pill)
     assert text.left == pill.left + g.PAD_X and text.width == pill.width - 2 * g.PAD_X
-    assert (text.top, text.height) == (pill.top, pill.height)
+    assert (text.top, text.height) == (pill.top - g.TEXT_NUDGE_Y, pill.height)        # nudged up: room under descenders
     assert lay.text_rect(Rect(0, 0, 10, 20)).width == 0
 
 
@@ -563,7 +565,7 @@ def test_a_free_column_is_reused_inside_a_cluster():
 
 
 def test_overlap_is_decided_on_the_drawn_extents_not_the_real_ones():
-    plan = plan_of(ev_at("A", 10, 0, 5), ev_at("B", 10, 10, 5))              # 10 min apart, each drawn 28 min
+    plan = plan_of(ev_at("A", 10, 0, 5), ev_at("B", 10, 10, 5))              # 10 min apart, each drawn 30 min
     assert spans(plan)["A"][1] == 2 and spans(plan)["B"][0] == 1
 
 
@@ -698,3 +700,688 @@ def test_all_timeline_geometry_is_inside_the_safe_area_and_above_the_color_key()
     assert g.KEY_TOP + g.KEY_HEIGHT < 930                                        # above the music band
     assert g.PILLS_RIGHT + g.MORE_WIDTH == g.SAFE_RIGHT
     assert g.ALLDAY_TOP + g.ALLDAY_HEIGHT <= g.TL_TOP - g.LINE_H // 2
+
+
+# --- dim-aware text color -------------------------------------------------------------------------------------------------
+
+DIMS = (0.0, 0.2, 0.4, 0.6, 0.8, 0.95)
+
+
+def seen(fill, dim):
+    """Independent restatement of the rule: (contrast of black text, contrast of white text) as seen under the overlay."""
+    k = 1.0 - dim
+    pill = lay.luminance(tuple(c * k for c in lay.parse_color(fill)))
+    return lay.contrast_ratio(pill, 0.0), lay.contrast_ratio(lay.luminance((255.0 * k,) * 3), pill)
+
+
+@pytest.mark.parametrize("color", PALETTE + ("#1565C0", "#000000", "#FFFFFF", "#FFB000", "#777777"))
+def test_text_color_for_without_a_dim_is_the_plain_rule(color):
+    assert lay.text_color_for(color) == lay.text_color_for(color, 0.0)
+    black, white = seen(color, 0.0)
+    assert lay.text_color_for(color) == (lay.BLACK_TEXT if black >= white else lay.WHITE_TEXT)
+
+
+@pytest.mark.parametrize("dim", DIMS)
+def test_the_text_color_is_the_better_contrast_as_seen_under_the_dim_overlay(dim):
+    steps = (0, 64, 128, 192, 255)
+    for r in steps:
+        for gr in steps:
+            for b in steps:
+                color = "#%02X%02X%02X" % (r, gr, b)
+                black, white = seen(color, dim)
+                chosen = lay.text_color_for(color, dim)
+                assert (black if chosen == lay.BLACK_TEXT else white) >= min(black, white) - 1e-9
+                assert (black if chosen == lay.BLACK_TEXT else white) == pytest.approx(max(black, white))
+
+
+def test_the_device_case_default_blue_under_a_60_percent_dim_measures_2_3_to_1_with_black_text():
+    black, white = seen("#4FC3F7", 0.6)
+    assert black == pytest.approx(2.33, abs=0.02) and white < black             # the best black or white can do there
+    assert lay.text_color_for("#4FC3F7", 0.6) == lay.BLACK_TEXT
+
+
+def test_under_a_dim_the_mid_tones_flip_to_white_text_that_measure_better():
+    assert lay.text_color_for("#F06292", 0.0) == lay.BLACK_TEXT                  # pink: black on the bright screen ...
+    assert lay.text_color_for("#F06292", 0.6) == lay.WHITE_TEXT                  # ... white once the overlay darkens it
+    assert lay.text_color_for("#BA68C8", 0.4) == lay.WHITE_TEXT
+    assert lay.text_color_for("#BA68C8", 0.0) == lay.BLACK_TEXT
+    black, white = seen("#F06292", 0.6)
+    assert white > black
+
+
+def test_a_darker_overlay_never_makes_a_dark_pill_flip_back_to_black():
+    for dim in DIMS:
+        assert lay.text_color_for("#1565C0", dim) == lay.WHITE_TEXT
+
+
+def test_a_full_dim_is_a_tie_and_black_wins_ties():
+    assert lay.text_color_for("#4FC3F7", 1.0) == lay.BLACK_TEXT == lay.text_color_for("#000000", 1.0)
+
+
+@pytest.mark.parametrize("bad,expect", [(None, 0.0), ("0.5", 0.0), (True, 0.0), (float("nan"), 0.0), (-1, 0.0),
+                                        (7, 1.0), (0.25, 0.25), (1, 1.0)])
+def test_clamp_dim(bad, expect):
+    assert lay.clamp_dim(bad) == expect
+
+
+def test_a_junk_dim_counts_as_no_dim():
+    assert lay.text_color_for("#F06292", "dark") == lay.text_color_for("#F06292")
+
+
+# --- pill_label for narrow pills -----------------------------------------------------------------------------------------
+
+def test_a_narrow_pill_shows_the_time_only_when_less_than_min_title_characters_of_the_title_fit():
+    ev = event("Busy", "2026-11-26T09:30:00", "2026-11-26T10:00:00")
+    assert lay.pill_label(ev, "24h", 10, 3) == "09:30 Busy"
+    assert lay.pill_label(ev, "24h", 9, 3) == "09:30 Bu…"                         # room 3: the title is cut, not dropped
+    assert lay.pill_label(ev, "24h", 8, 3) == "09:30"                            # room 2 < 3: time only
+    assert lay.pill_label(ev, "24h", 8) == "09:30 B…"                            # the default min_title is 1
+    assert lay.pill_label(ev, "24h", 5, 3) == "09:30" and lay.pill_label(ev, "24h", 4, 3) == "09:…"
+
+
+def test_min_title_does_not_touch_all_day_pills_or_12_hour_times():
+    assert lay.pill_label(all_day_event("Holiday", "2026-11-26"), "24h", 4, 3) == "Hol…"
+    ev = event("Busy", "2026-11-26T21:30:00", "2026-11-26T22:00:00")
+    assert lay.pill_label(ev, "12h", 7, 3) == "9:30pm"
+
+
+# --- half-hour marks and generalised hour marks ----------------------------------------------------------------------------
+
+def test_half_marks_of_a_window_between_hours():
+    marks = lay.half_marks(T(2026, 11, 26, 9, 5))
+    assert [m for _, m in marks] == [25 + 60 * i for i in range(12)]
+    assert marks[0][0] == T(2026, 11, 26, 9, 30) and marks[-1][0] == T(2026, 11, 26, 20, 30)
+    assert all(when.minute == 30 for when, _ in marks)
+
+
+def test_half_marks_of_a_window_that_starts_on_the_hour_or_on_the_half():
+    on_hour = lay.half_marks(T(2026, 11, 26, 9, 0))
+    assert [m for _, m in on_hour] == [30 + 60 * i for i in range(12)]
+    on_half = lay.half_marks(T(2026, 11, 26, 9, 30))
+    assert [m for _, m in on_half] == [60 * i for i in range(12)] and on_half[0][0] == T(2026, 11, 26, 9, 30)
+
+
+def test_half_marks_fall_between_the_hour_marks():
+    start = T(2026, 11, 26, 9, 5)
+    hours = [m for _, m in lay.hour_marks(start)]
+    halves = [m for _, m in lay.half_marks(start)]
+    assert all(h - 30 in halves or h + 30 in halves for h in hours)
+    assert sorted(hours + halves)[:4] == [25, 55, 85, 115]
+
+
+def test_half_marks_never_exceed_their_pool_and_cross_midnight():
+    for minute in range(0, 120):
+        assert len(lay.half_marks(T(2026, 11, 26, 3, 0) + timedelta(minutes=minute))) <= g.HALF_LINES
+    marks = lay.half_marks(T(2026, 11, 26, 20, 40))
+    assert [when.hour for when, _ in marks][:5] == [21, 22, 23, 0, 1]
+
+
+def test_marks_with_a_limit_and_an_inclusive_end():
+    start = T(2026, 11, 26, 8, 0)
+    assert [m for _, m in lay.hour_marks(start, 600)] == [60 * i for i in range(10)]                       # 18:00 excluded
+    inclusive = lay.hour_marks(start, 600, g.WEEK_HOUR_MARKS, True)
+    assert [m for _, m in inclusive] == [60 * i for i in range(11)] and inclusive[-1][0] == T(2026, 11, 26, 18)
+    assert len(lay.hour_marks(start, 600, 3, True)) == 3
+
+
+def test_a_24_hour_range_has_25_hour_marks_and_24_half_marks():
+    midnight = T(2026, 11, 26)
+    hours = lay.hour_marks(midnight, 1440, g.WEEK_HOUR_MARKS, True)
+    halves = lay.half_marks(midnight, 1440, g.WEEK_HALF_MARKS, True)
+    assert len(hours) == 25 and hours[-1] == (T(2026, 11, 27), 1440)
+    assert len(halves) == 24 and halves[0][1] == 30 and halves[-1][1] == 1410
+
+
+# --- plan_timed shared by both views -------------------------------------------------------------------------------------
+
+def test_the_default_plan_is_the_day_views():
+    evs = [ev_at("A", 10, 0, 120), ev_at("B", 10, 10, 120), ev_at("C", 10, 20, 120)]
+    assert {p.columns for p in plan_of(*evs).pills} == {3}
+    assert lay.plan_timed(evs, WS, columns=3).pills == plan_of(*evs).pills
+
+
+def test_plan_timed_takes_a_window_length_columns_and_a_minimum_in_minutes_for_the_week():
+    start = T(2026, 11, 26, 8, 0)                                             # a 10 hour range
+    evs = [ev_at("A", 10, 0, 60), ev_at("B", 10, 30, 60), ev_at("C", 10, 40, 30)]
+    plan = lay.plan_timed(evs, start, minutes=600, columns=2, min_minutes=26.0, limit=8, more_limit=4)
+    assert [(p.event["title"], p.column, p.columns) for p in plan.pills] == [("A", 0, 2), ("B", 1, 2)]
+    assert plan.more == [(120.0, 1)]                                          # C: the 10:00 band, 120 min into the range
+
+
+def test_a_fractional_minimum_keeps_the_minimum_extent_at_a_coarse_scale():
+    start = T(2026, 11, 26, 0, 0)
+    (pill,) = lay.plan_timed([ev_at("Short", 10, 0, 5)], start, minutes=1440, min_minutes=62.5).pills
+    assert (pill.start, pill.end) == (600.0, 662.5)
+
+
+def test_hidden_bands_beyond_more_limit_merge_into_the_last_label():
+    evs = [ev_at("A", 10, 0, 240), ev_at("B", 10, 5, 240),
+           ev_at("H1", 10, 15, 30), ev_at("H2", 11, 15, 30), ev_at("H3", 12, 15, 30), ev_at("H4", 13, 15, 30)]
+    full = plan_of(*evs, columns=2).more
+    assert full == [(60.0, 1), (120.0, 1), (180.0, 1), (240.0, 1)]
+    merged = plan_of(*evs, columns=2, more_limit=2).more
+    assert merged == [(60.0, 1), (120.0, 3)]                                  # nothing is lost, the tail is summed
+    assert plan_of(*evs, columns=2, more_limit=1).more == [(60.0, 4)]
+    assert plan_of(*evs, columns=2, more_limit=0).more == []
+
+
+def test_the_default_more_limit_is_the_day_views_label_count():
+    assert lay.plan_timed.__kwdefaults__["more_limit"] == g.MORE_LABELS
+
+
+# --- timed_pill_rect and line_y with an axis of their own -----------------------------------------------------------------
+
+def test_timed_pill_rect_for_another_axis():
+    pill = lay.TimedPill({}, 0, 1, 60.0, 180.0)
+    assert lay.timed_pill_rect(pill, left=500, width=200, top=100, px_per_minute=0.5) == Rect(500, 100 + 30 + 1, 200, 58)
+
+
+def test_timed_pill_rect_columns_in_a_narrow_area():
+    a, b = (lay.timed_pill_rect(lay.TimedPill({}, c, 2, 0.0, 60.0), left=500, width=200, top=0, px_per_minute=1.0)
+            for c in (0, 1))
+    assert a.width == b.width == (200 - g.COLUMN_GAP) // 2 and b.left == a.left + a.width + g.COLUMN_GAP
+    assert b.left + b.width <= 700
+
+
+def test_line_y_for_another_axis():
+    assert lay.line_y(60, 184, 2.0) == 304 and lay.line_y(0, 184, 0.5) == 184
+    assert lay.line_y(60) == g.TL_TOP + 60
+
+
+# --- the week view: the visible range ------------------------------------------------------------------------------------
+
+WEEK = [date(2026, 11, 23) + timedelta(days=i) for i in range(7)]               # Mon .. Sun, Thursday is the 26th
+
+
+def wk(*per_day):
+    """Per-day timed event lists for WEEK from {(day offset): [events]}."""
+    out = [[] for _ in WEEK]
+    for offset, events in per_day:
+        out[offset] = list(events)
+    return out
+
+
+def at(day, start, end, title="E"):
+    d = WEEK[day].isoformat()
+    return event(title, "%sT%s:00" % (d, start), "%sT%s:00" % (d, end))
+
+
+def test_an_empty_week_shows_the_default_range():
+    assert lay.week_range(WEEK, wk()) == g.WEEK_DEFAULT_RANGE == (480, 1080)
+
+
+def test_the_range_runs_from_the_earliest_start_to_the_latest_end_rounded_out_to_the_half_hour():
+    assert lay.week_range(WEEK, wk((0, [at(0, "08:10", "09:00")]), (4, [at(4, "17:20", "17:40")]))) == (480, 1080)
+    assert lay.week_range(WEEK, wk((1, [at(1, "07:00", "08:00")]), (4, [at(4, "19:00", "20:00")]))) == (420, 1200)
+    assert lay.week_range(WEEK, wk((2, [at(2, "06:59", "17:01")]))) == (390, 1050)
+
+
+def test_a_range_shorter_than_8_hours_is_expanded_around_the_events():
+    assert lay.week_range(WEEK, wk((3, [at(3, "09:30", "10:15")]))) == (360, 840)             # 06:00 - 14:00
+    assert lay.week_range(WEEK, wk((3, [at(3, "10:00", "17:00")]))) == (570, 1050)           # 7 h: 09:30 - 17:30
+    assert lay.week_range(WEEK, wk((3, [at(3, "09:00", "17:00")]))) == (540, 1020)           # exactly 8 h stays
+
+
+def test_an_expanded_range_is_clamped_to_the_day():
+    assert lay.week_range(WEEK, wk((0, [at(0, "00:00", "01:00")]))) == (0, 480)
+    assert lay.week_range(WEEK, wk((0, [at(0, "23:00", "23:59")]))) == (960, 1440)
+    assert lay.week_range(WEEK, wk((0, [at(0, "22:00", "23:30")]))) == (960, 1440)
+
+
+def test_a_zero_length_event_still_gets_a_range_that_holds_it():
+    lo, hi = lay.week_range(WEEK, wk((3, [at(3, "09:30", "09:30")])))
+    assert lo <= 570 and hi >= 571 and hi - lo >= 480
+
+
+def test_the_longest_range_is_24_hours():
+    assert lay.week_range(WEEK, wk((0, [at(0, "00:00", "23:59")]))) == (0, 1440)
+    assert lay.week_range(WEEK, wk((0, [at(0, "00:00", "00:30")]), (6, [at(6, "23:30", "23:59")]))) == (0, 1440)
+
+
+def test_an_event_over_midnight_is_clipped_to_each_of_its_days():
+    night = event("Night", "2026-11-25T22:00:00", "2026-11-26T02:00:00")
+    assert lay.week_range(WEEK, wk((2, [night]), (3, [night]))) == (0, 1440)       # 22:00-24:00 on Wed, 00:00-02:00 on Thu
+    early = event("Late", "2026-11-25T19:00:00", "2026-11-26T01:00:00")
+    assert lay.week_range(WEEK, wk((2, [early]))) == (960, 1440)                    # only Wednesday is in the lists
+
+
+def test_malformed_events_are_ignored_by_the_range():
+    junk = [{"start": "x", "end": "y", "title": "bad"}, {"title": "none"}]
+    assert lay.week_range(WEEK, wk((0, junk))) == g.WEEK_DEFAULT_RANGE
+
+
+def test_the_range_is_on_the_half_hour_between_8_and_24_hours_and_holds_every_event():
+    rng = random.Random(1126)
+    for _ in range(200):
+        per_day = [[] for _ in WEEK]
+        spans = []
+        for _ in range(rng.randrange(1, 6)):
+            day = rng.randrange(7)
+            start = rng.randrange(0, 1440)
+            end = min(1440, start + rng.choice((0, 5, 30, 60, 240, 900)))
+            per_day[day].append(at(day, "%02d:%02d" % divmod(start, 60), "%02d:%02d" % divmod(end, 60) if end < 1440
+                                   else "23:59"))
+            spans.append((start, min(end, 1439)))
+        lo, hi = lay.week_range(WEEK, per_day)
+        assert lo % 30 == 0 and hi % 30 == 0 and 0 <= lo < hi <= 1440
+        assert 480 <= hi - lo <= 1440
+        assert lo <= min(s for s, _ in spans) and hi >= max(e for _, e in spans)
+
+
+def test_the_scale_is_the_grid_height_over_the_range():
+    assert lay.week_scale(480, 1080) == pytest.approx(g.WEEK_GRID_H / 600.0)
+    assert lay.week_scale(0, 1440) == pytest.approx(g.WEEK_GRID_H / 1440.0)
+    assert lay.week_scale(0, 0) > 0                                                  # never a division by zero
+    assert lay.week_scale(480, 1080) * 600 == pytest.approx(g.WEEK_GRID_H)
+
+
+def test_the_minimum_pill_extent_in_minutes_follows_the_scale():
+    assert lay.week_min_minutes(1.0) == g.MIN_EXTENT_PX
+    assert lay.week_min_minutes(lay.week_scale(0, 1440)) * lay.week_scale(0, 1440) == pytest.approx(g.MIN_EXTENT_PX)
+
+
+def test_the_grid_lines_stay_inside_the_grid_for_every_range():
+    for lo, hi in ((480, 1080), (0, 1440), (0, 480), (960, 1440), (570, 1050)):
+        assert lay.week_line_y(0, lo, hi) == g.WEEK_GRID_TOP
+        assert lay.week_line_y(hi - lo, lo, hi) == g.WEEK_GRID_BOTTOM
+        assert g.WEEK_GRID_BOTTOM < g.KEY_TOP
+
+
+# --- the week view: columns, pills and labels ------------------------------------------------------------------------------
+
+def test_the_seven_columns_tile_the_grid_exactly():
+    lefts = [lay.week_column_left(i) for i in range(7)]
+    assert lefts[0] == g.WEEK_GRID_LEFT and lefts[-1] + g.WEEK_COL_W == g.SAFE_RIGHT
+    assert all(b - a == g.WEEK_COL_W for a, b in zip(lefts, lefts[1:]))
+
+
+def test_the_pill_area_of_a_column_shrinks_when_the_column_has_a_count_strip():
+    left, width = lay.week_area(3)
+    assert (left, width) == (lay.week_column_left(3) + g.WEEK_COL_INSET, g.WEEK_COL_W - 2 * g.WEEK_COL_INSET)
+    assert lay.week_area(3, True) == (left, width - g.WEEK_MORE_W)
+
+
+def test_a_week_day_plan_places_two_events_side_by_side_in_their_column():
+    thursday = date(2026, 11, 26)
+    a = event("A", "2026-11-26T10:00:00", "2026-11-26T11:00:00")
+    b = event("B", "2026-11-26T10:30:00", "2026-11-26T11:30:00")
+    plan = lay.week_day_plan([a, b], thursday, 480, 1080)
+    assert [(p.event["title"], p.column, p.columns, p.start, p.end) for p in plan.pills] == [
+        ("A", 0, 2, 120.0, 180.0), ("B", 1, 2, 150.0, 210.0)]
+    first, second = (lay.week_pill_rect(p, 3, 480, 1080) for p in plan.pills)
+    assert first == Rect(890, 323, 113, 67) and second == Rect(1007, 358, 113, 67)
+    assert second.left + second.width == lay.week_area(3)[0] + lay.week_area(3)[1]
+
+
+def test_a_third_overlapping_event_is_counted_at_its_hour_and_leaves_room_for_the_count():
+    thursday = date(2026, 11, 26)
+    evs = [event("A", "2026-11-26T10:00:00", "2026-11-26T11:00:00"), event("B", "2026-11-26T10:30:00", "2026-11-26T11:30:00"),
+           event("C", "2026-11-26T10:40:00", "2026-11-26T11:10:00")]
+    plan = lay.week_day_plan(evs, thursday, 480, 1080)
+    assert [p.event["title"] for p in plan.pills] == ["A", "B"] and plan.more == [(120.0, 1)]
+    rects = [lay.week_pill_rect(p, 3, 480, 1080, True) for p in plan.pills]
+    assert [r.width for r in rects] == [93, 93]
+    strip = lay.week_more_rect(3, 120.0, 480, 1080)
+    assert rects[1].left + rects[1].width <= strip.left and strip.left + strip.width <= lay.week_column_left(4)
+
+
+def test_a_week_day_plan_is_bounded_by_the_pool_and_counts_the_rest():
+    thursday = date(2026, 11, 26)
+    evs = [event("E%d" % i, "2026-11-26T%02d:00:00" % (8 + i), "2026-11-26T%02d:20:00" % (8 + i)) for i in range(10)]
+    plan = lay.week_day_plan(evs, thursday, 480, 1080)
+    assert len(plan.pills) == g.WEEK_DAY_POOL and sum(c for _, c in plan.more) == 2
+    assert len(plan.more) <= g.WEEK_MORE_PER_DAY
+
+
+def test_a_week_day_plan_ignores_all_day_events():
+    plan = lay.week_day_plan([all_day_event("Holiday", "2026-11-26"), event("A", "2026-11-26T10:00:00", "2026-11-26T11:00:00")],
+                             date(2026, 11, 26), 480, 1080)
+    assert [p.event["title"] for p in plan.pills] == ["A"]
+
+
+def test_a_24_hour_week_pill_is_never_shorter_than_a_line_of_text():
+    evs = [event("Q", "2026-11-26T10:00:00", "2026-11-26T10:05:00")]
+    (pill,) = lay.week_day_plan(evs, date(2026, 11, 26), 0, 1440).pills
+    assert lay.week_pill_rect(pill, 3, 0, 1440).height >= g.PILL_MIN_H
+
+
+def test_week_pills_never_overlap_and_stay_inside_their_column_for_random_days():
+    rng = random.Random(2611)
+    for _ in range(40):
+        lo, hi = rng.choice(((480, 1080), (0, 1440), (360, 840), (960, 1440)))
+        events = []
+        for i in range(rng.randrange(0, 25)):
+            start = datetime(2026, 11, 26) + timedelta(minutes=rng.randrange(-60, 1500))
+            events.append(event("E%d" % i, start.isoformat(),
+                                (start + timedelta(minutes=rng.choice((0, 15, 60, 240)))).isoformat()))
+        plan = lay.week_day_plan(events, date(2026, 11, 26), lo, hi)
+        rects = [lay.week_pill_rect(p, 3, lo, hi, bool(plan.more)) for p in plan.pills]
+        column = lay.week_column_left(3)
+        for rect in rects:
+            assert column <= rect.left and rect.left + rect.width <= column + g.WEEK_COL_W
+            assert g.WEEK_GRID_TOP <= rect.top and rect.top + rect.height <= g.WEEK_GRID_BOTTOM
+            assert rect.height >= g.PILL_MIN_H
+        for i, a in enumerate(rects):
+            for b in rects[i + 1:]:
+                assert (a.left + a.width <= b.left or b.left + b.width <= a.left
+                        or a.top + a.height <= b.top or b.top + b.height <= a.top), (a, b)
+        assert len(plan.pills) <= g.WEEK_DAY_POOL and len(plan.more) <= g.WEEK_MORE_PER_DAY
+
+
+def test_the_week_count_label_sits_in_the_strip_and_stays_inside_the_grid():
+    mid = lay.week_more_rect(3, 120.0, 480, 1080)
+    assert (mid.left, mid.width) == (lay.week_column_left(4) - g.WEEK_COL_INSET - g.WEEK_MORE_W, g.WEEK_MORE_W)
+    assert mid.top == g.WEEK_GRID_TOP + 138
+    bottom = lay.week_more_rect(3, 599.0, 480, 1080)
+    assert bottom.top + bottom.height == g.WEEK_GRID_BOTTOM
+
+
+def test_the_now_line_is_in_todays_column_at_the_current_minute():
+    rect = lay.week_now_rect(3, T(2026, 11, 26, 10, 7, 40), 480, 1080)
+    assert rect == Rect(lay.week_column_left(3), 329, g.WEEK_COL_W, g.NOW_HEIGHT)
+    later = lay.week_now_rect(3, T(2026, 11, 26, 10, 8), 480, 1080)
+    assert later.top > rect.top                                                   # it moves down once a minute
+
+
+def test_the_now_line_is_hidden_outside_the_visible_range_and_shown_at_its_ends():
+    assert lay.week_now_rect(3, T(2026, 11, 26, 7, 59), 480, 1080) is None
+    assert lay.week_now_rect(3, T(2026, 11, 26, 18, 1), 480, 1080) is None
+    assert lay.week_now_rect(3, T(2026, 11, 26, 8, 0), 480, 1080).top == g.WEEK_GRID_TOP - g.NOW_HEIGHT // 2
+    assert lay.week_now_rect(3, T(2026, 11, 26, 18, 0), 480, 1080) is not None
+
+
+def test_header_geometry_of_a_day_column():
+    head, today, marker = lay.week_head_rect(3), lay.week_today_rect(3), lay.week_marker_rect(3)
+    assert head == Rect(888, g.WEEK_HEAD_TOP, 234, g.WEEK_HEAD_H)
+    assert today.top == g.WEEK_HEAD_TOP and today.top + today.height == g.WEEK_GRID_BOTTOM
+    assert head.left <= today.left and today.left + today.width <= head.left + head.width
+    assert head.left <= marker.left and marker.left + marker.width <= head.left + head.width
+    assert head.top <= marker.top and marker.top + marker.height <= head.top + head.height
+
+
+def test_an_all_day_event_is_a_small_pill_in_its_column():
+    assert lay.week_all_day([], 2) == (None, 0)
+    item, extra = lay.week_all_day([all_day_event("Holiday", "2026-11-26")], 3)
+    assert extra == 0 and item.text == "Holiday"
+    assert item.pill == Rect(lay.week_area(3)[0], g.WEEK_ALLDAY_TOP, g.WEEK_COL_W - 2 * g.WEEK_COL_INSET, g.WEEK_ALLDAY_H)
+
+
+def test_more_all_day_events_leave_room_for_a_count_and_truncate_the_title():
+    evs = [all_day_event("A very long holiday title", "2026-11-26"), all_day_event("b", "2026-11-26"),
+           all_day_event("c", "2026-11-26")]
+    item, extra = lay.week_all_day(evs, 4)
+    assert extra == 2 and item.text == "A very long ho…"
+    strip = lay.week_all_day_more_rect(4)
+    assert item.pill.left + item.pill.width == strip.left and strip.left + strip.width <= lay.week_column_left(5)
+    assert lay.week_all_day([event("Timed", "2026-11-26T10:00:00", "2026-11-26T11:00:00")], 3) == (None, 0)
+    item, _ = lay.week_all_day([{"all_day": True, "title": ""}], 0)
+    assert item.text == lay.NO_TITLE
+
+
+def test_the_range_text_of_a_week_inside_one_month_and_across_two():
+    assert lay.week_range_text(WEEK, formats.ENGLISH) == "23 – 29 November"
+    nov30 = [date(2026, 11, 30) + timedelta(days=i) for i in range(7)]
+    assert lay.week_range_text(nov30, formats.ENGLISH) == "30 Nov – 6 Dec"
+    dec28 = [date(2026, 12, 28) + timedelta(days=i) for i in range(7)]
+    assert lay.week_range_text(dec28, formats.ENGLISH) == "28 Dec – 3 Jan"
+    sunday = [date(2026, 11, 22) + timedelta(days=i) for i in range(7)]
+    assert lay.week_range_text(sunday, formats.ENGLISH) == "22 – 28 November"
+
+
+def test_the_range_text_uses_the_localized_names():
+    class German:
+        def month_long(self, i):
+            return "Dezember" if i == 11 else "?"
+
+        def month_short(self, i):
+            return "Dez" if i == 11 else "?"
+
+    dec = [date(2026, 12, 7) + timedelta(days=i) for i in range(7)]
+    assert lay.week_range_text(dec, German()) == "7 – 13 Dezember"
+
+
+def test_the_title_adds_the_iso_week_number_only_for_monday_first_weeks_when_wanted():
+    assert lay.week_title(WEEK, formats.ENGLISH, "mon", True) == "23 – 29 November  ·  Week 48"
+    assert lay.week_title(WEEK, formats.ENGLISH, "mon", False) == "23 – 29 November"
+    assert lay.week_title(WEEK, formats.ENGLISH, "sun", True) == "23 – 29 November"
+    dec28 = [date(2026, 12, 28) + timedelta(days=i) for i in range(7)]
+    assert lay.week_title(dec28, formats.ENGLISH, "mon", True) == "28 Dec – 3 Jan  ·  Week 53"
+
+
+def test_the_day_header_text():
+    assert lay.week_head_text(date(2026, 11, 23), formats.ENGLISH) == "Mon 23"
+    assert lay.week_head_text(date(2026, 11, 29), formats.ENGLISH) == "Sun 29"
+
+
+def test_timed_events_filters_all_day_and_non_dicts():
+    timed = event("T", "2026-11-26T10:00:00", "2026-11-26T11:00:00")
+    assert lay.timed_events([all_day_event("H", "2026-11-26"), timed, None, 5]) == [timed]
+
+
+# --- :30 labels, the density rule and the dim maths (1.2.1) ------------------------------------------------------------------
+
+def test_half_label_24h_and_12h():
+    assert lay.half_label(T(2026, 11, 26, 9, 30), "24h") == "09:30"
+    assert lay.half_label(T(2026, 11, 26, 0, 30), "24h") == "00:30"
+    assert lay.half_label(T(2026, 11, 26, 9, 30), "12h") == "9:30am"
+    assert lay.half_label(T(2026, 11, 26, 0, 30), "12h") == "12:30am"
+    assert lay.half_label(T(2026, 11, 26, 12, 30), "12h") == "12:30pm"
+    assert lay.half_label(T(2026, 11, 26, 23, 30), "12h") == "11:30pm"
+    with pytest.raises(ValueError):
+        lay.half_label(T(2026, 11, 26, 9, 30), "x")
+
+
+def test_half_labels_follow_the_hour_label_style():
+    for hour in range(24):
+        when = T(2026, 11, 26, hour, 30)
+        assert lay.half_label(when, "24h").split(":")[0] == lay.hour_label(when, "24h").split(":")[0]
+        assert lay.half_label(when, "12h") == lay.hour_label(when, "12h")[:-2] + ":30" + lay.hour_label(when, "12h")[-2:]
+
+
+def test_the_day_view_always_shows_half_hour_labels():
+    assert g.PX_PER_MINUTE * 30 >= g.HALF_LABEL_MIN_PX and lay.half_labels_shown(g.PX_PER_MINUTE) is True
+
+
+def test_the_density_rule_is_28_px_per_half_hour():
+    assert g.HALF_LABEL_MIN_PX == 28
+    assert lay.half_labels_shown(28 / 30.0) is True and lay.half_labels_shown(27.9 / 30.0) is False
+    assert lay.half_labels_shown(0.0) is False
+
+
+def test_week_ranges_up_to_12_hours_show_half_hour_labels_and_longer_ones_do_not():
+    for minutes in range(g.WEEK_MIN_MINUTES, 1440 + 1, g.WEEK_STEP):
+        shown = lay.half_labels_shown(lay.week_scale(0, minutes))
+        assert shown == (minutes <= 720), minutes
+    assert lay.week_scale(0, 720) * 30 == pytest.approx(28.83, abs=0.01)
+    assert lay.week_scale(0, 750) * 30 == pytest.approx(27.68, abs=0.01)
+
+
+def test_the_label_pools_hold_every_label_the_rule_can_show():
+    most = 0
+    for start in (0, 30):
+        for minutes in range(g.WEEK_MIN_MINUTES, 721, g.WEEK_STEP):
+            marks = lay.half_marks(T(2026, 11, 26) + timedelta(minutes=start), minutes, 99, True)
+            most = max(most, len(marks))
+    assert most == g.WEEK_HALF_LABELS == 13
+    day_most = max(len(lay.half_marks(T(2026, 11, 26, 3, 0) + timedelta(minutes=m))) for m in range(60))
+    assert day_most == g.HALF_LABELS == 12
+
+
+def test_the_grid_tints_as_seen_under_the_dim_overlay():
+    assert lay.shown_level("FFFFFFFF", 0.0) == 255 and lay.shown_level("FFFFFFFF", 1.0) == 0
+    assert lay.shown_level("26FFFFFF", 0.6) == 15 and lay.shown_level("1AFFFFFF", 0.6) == 10         # 1.2.0, as measured
+    assert lay.shown_level(g.LINE_TINT, 0.6) == 32 and lay.shown_level(g.HALF_LINE_TINT, 0.6) == 19
+    assert lay.shown_level(g.SOFT, 0.6) == 82 and lay.shown_level(g.HALF_LABEL_COLOR, 0.6) == 64
+    assert lay.shown_level(g.LINE_TINT, "dark") == lay.shown_level(g.LINE_TINT, 0.0)                  # junk dim is 0
+
+
+def test_the_half_hour_line_is_at_least_as_visible_as_the_1_2_0_hour_line():
+    assert lay.shown_level(g.HALF_LINE_TINT, 0.6) >= lay.shown_level("26FFFFFF", 0.6)
+    assert lay.shown_level(g.LINE_TINT, 0.6) > lay.shown_level(g.HALF_LINE_TINT, 0.6)
+
+
+# --- room under descenders ---------------------------------------------------------------------------------------------------
+
+FONT_BOX_PX = 28          # 1.2.0 on the device: "y" touched the bottom of a 28 px pill (0 px clearance), i.e. the glyph box
+
+
+def descender_clearance(pill: Rect) -> int:
+    """Pixels between the lowest descender and the pill's bottom edge, if the glyphs fill FONT_BOX_PX centred in the label."""
+    label = lay.text_rect(pill)
+    bottom = label.top + (label.height - FONT_BOX_PX) // 2 + FONT_BOX_PX
+    return pill.top + pill.height - bottom
+
+
+def test_every_kind_of_pill_leaves_two_pixels_under_descenders():
+    month = lay.month_pill_rect(0, 0)
+    day_pill = lay.timed_pill_rect(lay.TimedPill({}, 0, 1, 60.0, 60.0 + g.MIN_PILL_MINUTES))
+    week_pill = lay.week_pill_rect(lay.TimedPill({}, 0, 1, 0.0, 30.0 / lay.week_scale(480, 1080)), 0, 480, 1080)
+    for pill in (month, day_pill, week_pill, Rect(0, 0, 200, g.ALLDAY_HEIGHT), Rect(0, 0, 200, g.WEEK_ALLDAY_H),
+                 Rect(0, 0, 200, g.KEY_HEIGHT)):
+        assert descender_clearance(pill) >= 2, pill
+    assert descender_clearance(Rect(0, 0, 200, 28)) == g.TEXT_NUDGE_Y                       # what 1.2.0's size would give
+
+
+def test_the_label_stays_mostly_inside_its_pill():
+    pill = lay.month_pill_rect(8, 1)
+    label = lay.text_rect(pill)
+    assert 0 < pill.top - label.top <= 2 and label.height == pill.height
+
+
+def test_the_shortest_timed_pill_is_a_full_pill_inside_its_own_extent():
+    for ppm in (1.0, 0.8, 0.48):
+        pill = lay.TimedPill({}, 0, 1, 100.0, 100.0 + g.MIN_EXTENT_PX / ppm)
+        rect = lay.timed_pill_rect(pill, px_per_minute=ppm)
+        assert rect.height == g.PILL_MIN_H
+        assert g.TL_TOP + round(100 * ppm) <= rect.top and rect.top + rect.height <= g.TL_TOP + round(pill.end * ppm)
+
+
+def test_longer_pills_keep_a_one_pixel_gap_above_and_below():
+    rect = lay.timed_pill_rect(lay.TimedPill({}, 0, 1, 60.0, 120.0))
+    assert (rect.top, rect.height) == (g.TL_TOP + 61, 58)
+
+
+def test_back_to_back_30_minute_events_stay_in_one_column_and_do_not_overlap():
+    plan = plan_of(ev_at("A", 10, 0, 30), ev_at("B", 10, 30, 30), ev_at("C", 11, 0, 30))
+    assert [p.column for p in plan.pills] == [0, 0, 0] and all(p.columns == 1 for p in plan.pills)
+    rects = [lay.timed_pill_rect(p) for p in plan.pills]
+    assert all(r.height == g.PILL_MIN_H for r in rects)
+    assert all(b.top - (a.top + a.height) >= 0 for a, b in zip(rects, rects[1:]))          # touching at worst
+
+
+def test_the_month_cell_still_holds_three_pills_and_the_plus_n_line():
+    from resources.lib.aod.calendar_grid import cell_rect
+    for index in (0, 20, 41):
+        box = cell_rect(index)
+        pills = [lay.month_pill_rect(index, slot) for slot in range(3)]
+        assert all(p.height == 30 for p in pills)
+        assert pills[0].top >= box.top + g.NUM_HEIGHT                                       # below the number / "+N" line
+        assert pills[-1].top + pills[-1].height <= box.top + box.height
+    assert cell_rect(41).top + cell_rect(41).height < g.KEY_TOP
+
+
+# --- the "Updated" stamp (1.2.2) -------------------------------------------------------------------------------------------
+
+STAMP_NOW = T(2026, 11, 26, 10, 5, 33)                 # a Thursday
+DOT = " · "
+
+
+def test_stamp_text_of_a_poll_today_is_just_the_clock_time():
+    assert lay.stamp_text(T(2026, 11, 26, 9, 29, 58), 0, STAMP_NOW, "24h", formats.ENGLISH) == ("Updated 09:29", "")
+
+
+def test_stamp_text_names_the_weekday_when_the_poll_was_not_today():
+    assert lay.stamp_text(T(2026, 11, 25, 9, 29), 0, STAMP_NOW, "24h", formats.ENGLISH) == ("Updated Wed 09:29", "")
+    assert lay.stamp_text(T(2026, 11, 22, 23, 59), 0, STAMP_NOW, "24h", formats.ENGLISH) == ("Updated Sun 23:59", "")
+
+
+def test_stamp_text_today_is_decided_by_the_date_not_by_24_hours():
+    just_before_midnight = T(2026, 11, 25, 23, 58)
+    assert lay.stamp_text(just_before_midnight, 0, T(2026, 11, 26, 0, 1), "24h", formats.ENGLISH)[0] == "Updated Wed 23:58"
+    assert lay.stamp_text(T(2026, 11, 26, 0, 0), 0, T(2026, 11, 26, 23, 59), "24h", formats.ENGLISH)[0] == "Updated 00:00"
+
+
+def test_stamp_text_follows_the_12_hour_setting():
+    assert lay.stamp_text(T(2026, 11, 26, 9, 29), 0, STAMP_NOW, "12h", formats.ENGLISH)[0] == "Updated 9:29 AM"
+    assert lay.stamp_text(T(2026, 11, 26, 0, 5), 0, STAMP_NOW, "12h", formats.ENGLISH)[0] == "Updated 12:05 AM"
+    assert lay.stamp_text(T(2026, 11, 26, 12, 0), 0, STAMP_NOW, "12h", formats.ENGLISH)[0] == "Updated 12:00 PM"
+    assert lay.stamp_text(T(2026, 11, 25, 21, 7), 0, STAMP_NOW, "12h", formats.ENGLISH)[0] == "Updated Wed 9:07 PM"
+
+
+def test_stamp_text_never_shows_seconds():
+    assert lay.stamp_text(T(2026, 11, 26, 9, 29, 58), 0, STAMP_NOW, "24h")[0] == "Updated 09:29"
+
+
+@pytest.mark.parametrize("failing,expect", [(0, ""), (1, DOT + "1 calendar not updating"),
+                                            (2, DOT + "2 calendars not updating"),
+                                            (8, DOT + "8 calendars not updating")])
+def test_stamp_text_counts_the_calendars_that_are_not_updating(failing, expect):
+    text, warn = lay.stamp_text(T(2026, 11, 26, 9, 29), failing, STAMP_NOW, "24h", formats.ENGLISH)
+    assert text == "Updated 09:29" and warn == expect
+
+
+def test_stamp_text_without_a_stamp_is_empty_even_when_calendars_fail():
+    assert lay.stamp_text(None, 0, STAMP_NOW, "24h", formats.ENGLISH) == ("", "")
+    assert lay.stamp_text(None, 3, STAMP_NOW, "24h", formats.ENGLISH) == ("", "")
+    assert lay.stamp_text("2026-11-26T09:29:00", 0, STAMP_NOW, "24h", formats.ENGLISH) == ("", "")      # not a datetime
+
+
+@pytest.mark.parametrize("bad", [-1, None, "2", 1.5, True])
+def test_stamp_text_ignores_a_bad_failing_count(bad):
+    assert lay.stamp_text(T(2026, 11, 26, 9, 29), bad, STAMP_NOW, "24h", formats.ENGLISH) == ("Updated 09:29", "")
+
+
+def test_stamp_text_uses_the_localized_short_weekday_and_keeps_markup_out_of_it():
+    class Names:
+        def weekday_short(self, i):
+            return "[B]Mi[/B]"
+
+    text, _ = lay.stamp_text(T(2026, 11, 25, 9, 29), 0, STAMP_NOW, "24h", Names())
+    assert text == "Updated (B)Mi(/B) 09:29"
+    assert "[" not in text and "]" not in text
+
+
+def test_stamp_text_without_names_falls_back_to_english():
+    assert lay.stamp_text(T(2026, 11, 25, 9, 29), 0, STAMP_NOW, "24h", None)[0] == "Updated Wed 09:29"
+
+
+def test_stamp_text_rejects_a_time_format_the_caller_did_not_validate():
+    with pytest.raises(ValueError):
+        lay.stamp_text(T(2026, 11, 26, 9, 29), 0, STAMP_NOW, "military", formats.ENGLISH)
+
+
+def test_stamp_markup_draws_only_the_warning_in_red():
+    assert lay.stamp_markup("Updated 09:29", "") == "Updated 09:29"
+    assert lay.stamp_markup("Updated 09:29", DOT + "1 calendar not updating") == (
+        "Updated 09:29[COLOR FFFF4D4D]" + DOT + "1 calendar not updating[/COLOR]")
+    assert lay.stamp_markup("", "") == "" and lay.stamp_markup("", DOT + "1 calendar not updating") == ""
+    assert g.STAMP_WARN_COLOR == "FFFF4D4D"
+
+
+def test_every_stamp_text_fits_the_stamp_box():
+    worst = []
+    for fmt in ("24h", "12h"):
+        for ok in (T(2026, 11, 26, 12, 59), T(2026, 11, 25, 12, 59)):
+            for failing in (0, 1, 8):
+                text, warn = lay.stamp_text(ok, failing, STAMP_NOW, fmt, formats.ENGLISH)
+                worst.append(len(text + warn))
+    assert max(worst) * g.CHAR_PX <= g.STAMP_RECT.width
+
+
+def test_parse_stamp_accepts_naive_iso_text_only():
+    assert lay.parse_stamp("2026-11-26T09:29:58") == T(2026, 11, 26, 9, 29, 58)
+    for bad in (None, "", "yesterday", 5, ["2026-11-26T09:29:58"], "2026-11-26T09:29:58+00:00"):
+        assert lay.parse_stamp(bad) is None
+
+
+def test_stamp_from_cache_takes_the_newest_last_ok_and_counts_the_failed_feeds():
+    feeds = [{"id": "a", "last_ok": "2026-11-26T09:00:00", "last_error": None},
+             {"id": "b", "last_ok": "2026-11-26T09:45:10", "last_error": "HTTP 500"},
+             {"id": "c", "last_ok": None, "last_error": "HTTP 404"}]
+    assert lay.stamp_from_cache({"feeds": feeds}) == (T(2026, 11, 26, 9, 45, 10), 2)
+
+
+@pytest.mark.parametrize("cache", [None, {}, {"feeds": None}, {"feeds": "x"}, {"feeds": []}, {"feeds": [None, 5, "x", {}]},
+                                   {"feeds": [{"last_ok": "garbage", "last_error": ""}]}, "cache", []])
+def test_stamp_from_cache_tolerates_anything(cache):
+    assert lay.stamp_from_cache(cache) == (None, 0)
