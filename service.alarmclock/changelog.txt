@@ -1,3 +1,15 @@
+v1.2.3 (2026-11-26)
+- On the TV, in the Calendar display (when it is open as a program, not as the screensaver, and no alarm is ringing), Left and Right on the remote switch the view: Right goes Day, Week, Month, Day; Left goes the other way
+- A small card in the middle of the screen names the new view ("Day", "Week" or "Month") for about 2 seconds
+- The choice is temporary: it is never saved and lasts until the clock closes; the next time it opens it uses the view saved in the web UI. If a new view is saved in the web UI meanwhile, or the web preview is showing, the saved view is used instead
+- All other keys work as before; while an alarm rings Left and Right do nothing
+
+v1.2.2 (2026-11-26)
+- The TV calendar (Month, Day and Week) shows when it last updated, small and dim at the right end of the colour key row: "Updated 09:29", or "Updated Wed 09:29" when that was not today, in the calendar's 12h or 24h format
+- If a calendar's latest attempt failed it adds "1 calendar not updating" (or "N calendars") in red; events keep showing the last good data
+- The time is the newest successful poll of any calendar, including "not modified" and "nothing changed"; it appears the moment a poll lands, and after a restart it comes back from the saved calendar cache
+- The colour key is a little narrower to make room
+
 v1.2.1 (2026-11-26)
 - The now-playing text scrolls instead of being cut off
 - A connection slot of the web server is released before the connection closes

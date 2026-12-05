@@ -26,6 +26,9 @@ def pools():
     """(name, first id, count) of every pool; the month pill pools reserve room for a cap of five."""
     yield "month weekdays", g.M_WEEKDAY_FIRST, 7
     yield "month weeks", g.M_WEEK_FIRST, g.ROWS
+    yield "month stamp", g.M_STAMP, 1
+    yield "day stamp", g.D_STAMP, 1
+    yield "week stamp", g.W_STAMP, 1
     for name, first in (("key img", g.M_KEY_IMG_FIRST), ("key lbl", g.M_KEY_LBL_FIRST)):
         yield "month " + name, first, g.KEY_MAX
     for name, first in (("box", g.M_BOX_FIRST), ("num", g.M_NUM_FIRST), ("plus", g.M_PLUS_FIRST), ("mark", g.M_MARK_FIRST)):
@@ -61,7 +64,7 @@ def pools():
 
 def test_the_id_pools_never_overlap_each_other_or_the_ids_of_other_groups():
     taken = {}
-    singles = [g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP, g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT,
+    singles = [g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP, g.ID_HINT_GROUP, g.ID_HINT_BG, g.ID_HINT, g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT,
                g.M_TODAY, g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE, g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW,
                g.W_TODAY]
     for cid in singles:
@@ -71,7 +74,7 @@ def test_the_id_pools_never_overlap_each_other_or_the_ids_of_other_groups():
         for cid in range(first, first + count):
             assert cid not in taken, (name, cid, taken.get(cid))
             taken[cid] = name
-    reserved = set(range(9000, 9200)) | set(range(9400, 9404))                 # window, analog, ringing and the music band
+    reserved = set(range(9000, 9200)) | set(range(9400, 9404)) | set(range(9410, 9413))   # window, analog, ringing, music band, Claude strip
     assert not reserved & set(taken)
 
 
@@ -181,3 +184,58 @@ def test_the_committed_texture_is_what_the_generator_makes():
 def test_the_generator_writes_the_texture_where_it_is_told(tmp_path):
     load_tool().main(tmp_path / "out")
     assert (tmp_path / "out" / g.PILL_FILE).is_file()
+
+
+# --- the "Updated" stamp on the key row (1.2.2) -----------------------------------------------------------------------------
+
+def test_the_stamp_has_its_own_free_id_in_each_view_block():
+    assert 9210 <= g.M_STAMP < 9250 and g.M_STAMP >= g.M_KEY_LBL_FIRST + g.KEY_MAX
+    assert 9300 <= g.D_STAMP < 9400 and g.D_STAMP >= g.D_KEY_LBL_FIRST + g.KEY_MAX
+    assert 11400 <= g.W_STAMP < 11500 and g.W_STAMP >= g.W_KEY_LBL_FIRST + g.KEY_MAX
+    assert len({g.M_STAMP, g.D_STAMP, g.W_STAMP}) == 3
+
+
+def test_the_stamp_sits_on_the_key_row_inside_the_safe_area():
+    r = g.STAMP_RECT
+    assert (r.top, r.height) == (g.KEY_TOP, g.KEY_HEIGHT)
+    assert r.left >= g.SAFE_LEFT and r.left + r.width <= g.SAFE_RIGHT
+    assert r.top >= g.SAFE_TOP and r.top + r.height <= g.SAFE_BOTTOM
+
+
+def test_the_key_ends_at_least_16_px_before_the_stamp():
+    assert g.KEY_LEFT + g.KEY_WIDTH <= g.STAMP_RECT.left - 16
+    assert g.KEY_LEFT + g.KEY_WIDTH + g.STAMP_GAP <= g.STAMP_RECT.left
+
+
+def test_the_key_and_the_stamp_never_overlap_however_many_calendars_there_are():
+    for count in range(2, g.KEY_MAX + 1):
+        plan = lay.plan_key([("A long calendar name %d" % i, "#4FC3F7") for i in range(count)])
+        assert plan.hidden == 0 and len(plan.items) == count
+        right = max(item.pill.left + item.pill.width for item in plan.items)
+        assert right <= g.STAMP_RECT.left - 16
+
+
+def test_the_stamp_box_holds_the_longest_text_the_label_can_show():
+    longest = "Updated Wed 12:29 PM \u00b7 8 calendars not updating"
+    assert len(longest) * g.CHAR_PX <= g.STAMP_RECT.width
+
+
+# --- the view-switch hint (1.2.3) -------------------------------------------------------------------------------------------
+
+def test_the_hint_ids_are_three_free_ids_after_the_view_groups_and_before_the_month_view():
+    ids = (g.ID_HINT_GROUP, g.ID_HINT_BG, g.ID_HINT)
+    assert ids == (9204, 9205, 9206)
+    assert g.ID_WEEK_GROUP < min(ids) and max(ids) < g.M_TITLE
+    assert not set(ids) & {first + i for _, first, count in pools() for i in range(count)}
+
+
+def test_the_hint_card_is_centred_and_clear_of_the_header_and_the_key_row():
+    left, top, width, height = g.HINT_RECT
+    assert (left * 2 + width, top * 2 + height) == (1920, 1080)
+    assert top > g.WEEK_HEAD_TOP + g.WEEK_HEAD_H > g.D_TIME_RECT.top + g.D_TIME_RECT.height     # under every header row
+    assert top + height < g.KEY_TOP
+    assert g.HINT_RECT.left >= g.SAFE_LEFT and g.HINT_RECT.left + g.HINT_RECT.width <= g.SAFE_RIGHT
+
+
+def test_the_hint_shows_for_about_two_seconds():
+    assert g.HINT_SECONDS == 2.0

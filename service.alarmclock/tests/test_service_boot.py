@@ -387,6 +387,7 @@ def test_run_clears_stale_aod_open_ringing_and_snooze_before_the_loop(monkeypatc
     monkeypatch.setattr(ipc, "publish_aod_open", lambda is_open: events.append(("aod_open", is_open)))
     monkeypatch.setattr(ipc, "publish_ringing", lambda info: events.append(("ringing", info)))
     monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
+    monkeypatch.setattr(ipc, "clear_calendar_polled", lambda: events.append(("calendar_polled", None)))
 
     class OneShotMonitor:
         def __init__(self, engine, on_settings_changed=None):
@@ -409,7 +410,7 @@ def test_run_clears_stale_aod_open_ringing_and_snooze_before_the_loop(monkeypatc
     monkeypatch.setattr(service, "build", lambda data_dir: NoopServices())
     monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
     service.run()
-    assert events == [("aod_open", False), ("ringing", None), ("snooze", None)]
+    assert events == [("aod_open", False), ("ringing", None), ("snooze", None), ("calendar_polled", None)]
 
 
 def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypatch, tmp_path):
@@ -423,6 +424,7 @@ def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypat
     monkeypatch.setattr(ipc, "publish_aod_open", boom)
     monkeypatch.setattr(ipc, "publish_ringing", lambda info: events.append(("ringing", info)))
     monkeypatch.setattr(ipc, "publish_snooze", lambda until: events.append(("snooze", until)))
+    monkeypatch.setattr(ipc, "clear_calendar_polled", lambda: events.append(("calendar_polled", None)))
 
     class OneShotMonitor:
         def __init__(self, engine, on_settings_changed=None):
@@ -445,7 +447,7 @@ def test_a_failing_stale_clear_does_not_stop_the_others_or_the_service(monkeypat
     monkeypatch.setattr(service, "build", lambda data_dir: NoopServices())
     monkeypatch.setattr(service, "AlarmMonitor", OneShotMonitor)
     service.run()
-    assert events == [("ringing", None), ("snooze", None)]
+    assert events == [("ringing", None), ("snooze", None), ("calendar_polled", None)]
 
 
 def test_build_provides_the_media_store_for_the_web_server(tmp_path):

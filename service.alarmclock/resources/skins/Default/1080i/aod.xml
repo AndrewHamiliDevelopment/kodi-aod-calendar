@@ -4539,6 +4539,17 @@
             <textcolor>FF000000</textcolor>
             <label></label>
           </control>
+          <control type="label" id="9248">
+            <left>1284</left>
+            <top>890</top>
+            <width>540</width>
+            <height>30</height>
+            <align>right</align>
+            <aligny>center</aligny>
+            <font>font10</font>
+            <textcolor>CCFFFFFF</textcolor>
+            <label></label>
+          </control>
         </control>
         <control type="group" id="9202">
           <visible>!String.IsEqual(Window.Property(calendar_view),month) + !String.IsEqual(Window.Property(calendar_view),week)</visible>
@@ -6086,6 +6097,17 @@
             <aligny>center</aligny>
             <font>font10</font>
             <textcolor>FF000000</textcolor>
+            <label></label>
+          </control>
+          <control type="label" id="9396">
+            <left>1284</left>
+            <top>890</top>
+            <width>540</width>
+            <height>30</height>
+            <align>right</align>
+            <aligny>center</aligny>
+            <font>font10</font>
+            <textcolor>CCFFFFFF</textcolor>
             <label></label>
           </control>
         </control>
@@ -8832,6 +8854,40 @@
             <textcolor>FF000000</textcolor>
             <label></label>
           </control>
+          <control type="label" id="11458">
+            <left>1284</left>
+            <top>890</top>
+            <width>540</width>
+            <height>30</height>
+            <align>right</align>
+            <aligny>center</aligny>
+            <font>font10</font>
+            <textcolor>CCFFFFFF</textcolor>
+            <label></label>
+          </control>
+        </control>
+        <control type="group" id="9204">
+          <visible>!String.IsEmpty(Window.Property(calendar_hint))</visible>
+          <control type="image" id="9205">
+            <left>760</left>
+            <top>495</top>
+            <width>400</width>
+            <height>90</height>
+            <aspectratio>stretch</aspectratio>
+            <texture border="10">pill.png</texture>
+            <colordiffuse>F0303030</colordiffuse>
+          </control>
+          <control type="label" id="9206">
+            <left>760</left>
+            <top>495</top>
+            <width>400</width>
+            <height>90</height>
+            <align>center</align>
+            <aligny>center</aligny>
+            <font>font45</font>
+            <textcolor>FFFFFFFF</textcolor>
+            <label>$INFO[Window.Property(calendar_hint)]</label>
+          </control>
         </control>
       </control>
       <!-- calendar:end -->
@@ -8871,6 +8927,31 @@
           <scroll>true</scroll>
           <scrollspeed>40</scrollspeed>
           <scrollsuffix>   •   </scrollsuffix>
+          <label></label>
+        </control>
+      </control>
+      <control type="group" id="9410">
+        <visible>String.IsEqual(Window.Property(claude_strip),true) + !String.IsEqual(Window.Property(ringing),true)</visible>
+        <control type="label" id="9411">
+          <left>1264</left>
+          <top>930</top>
+          <width>560</width>
+          <height>44</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <label></label>
+        </control>
+        <control type="label" id="9412">
+          <left>1264</left>
+          <top>974</top>
+          <width>560</width>
+          <height>44</height>
+          <align>right</align>
+          <aligny>center</aligny>
+          <font>font37</font>
+          <textcolor>99FFFFFF</textcolor>
           <label></label>
         </control>
       </control>

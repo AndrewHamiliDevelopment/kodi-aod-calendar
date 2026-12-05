@@ -65,6 +65,11 @@ ID_GROUP = 9200
 ID_MONTH_GROUP = 9201
 ID_DAY_GROUP = 9202
 ID_WEEK_GROUP = 9203
+# the view-switch hint (1.2.3): ONE group shared by the three views, a sibling of theirs inside group 9200 (so it is shown in
+# calendar mode only and shifted and dimmed with the rest), shown while the window property HINT_PROPERTY is not empty
+ID_HINT_GROUP, ID_HINT_BG, ID_HINT = 9204, 9205, 9206
+HINT_PROPERTY = "calendar_hint"         # set to "Day", "Week" or "Month" by CalendarMode for HINT_SECONDS, then ""
+HINT_SECONDS = 2.0
 
 # month view
 M_TITLE, M_TIME, M_DATE, M_NEXT = 9210, 9211, 9212, 9213
@@ -72,6 +77,7 @@ M_WEEKDAY_FIRST = 9214                  # 7
 M_WEEK_FIRST = 9221                     # 6
 M_TODAY = 9227
 M_KEY_IMG_FIRST, M_KEY_LBL_FIRST = 9230, 9240          # 8 each
+M_STAMP = 9248                          # "Updated 09:29" under the grid, right end of the color key row (9249 is free)
 M_BOX_FIRST = 9500                      # 42 each of the next four blocks
 M_NUM_FIRST = 9550
 M_PLUS_FIRST = 9600
@@ -86,6 +92,7 @@ D_LINE_FIRST, D_HOUR_FIRST = 9280, 9292                # 12 each
 D_MORE_FIRST = 9304                                    # 13
 D_PILL_IMG_FIRST, D_PILL_LBL_FIRST = 9320, 9350        # DAY_POOL each (at most 30)
 D_KEY_IMG_FIRST, D_KEY_LBL_FIRST = 9380, 9388          # 8 each
+D_STAMP = 9396                                         # the "Updated" label (9397-9399 are free, 9400-9403 are the music band)
 D_HALF_FIRST = 9700                                    # 12 half-hour lines (9400-9403 belong to the music band)
 D_HALF_LBL_FIRST = 9720                                # 12 half-hour labels (HALF_LABELS)
 
@@ -158,6 +165,7 @@ W_HALF_LBL_FIRST = 11150                # 13 half-hour labels (WEEK_HALF_LABELS)
 W_PILL_IMG_FIRST, W_PILL_LBL_FIRST = 11200, 11300       # WEEK_DAYS * WEEK_DAY_POOL each (56)
 W_MORE_FIRST = 11400                    # WEEK_DAYS * WEEK_MORE_PER_DAY (28)
 W_KEY_IMG_FIRST, W_KEY_LBL_FIRST = 11440, 11450         # 8 each
+W_STAMP = 11458                         # the "Updated" label
 
 WEEK_DAYS = 7
 WEEK_DAY_COLUMNS = 2                    # overlapping events side by side in a day column, more become "+N"
@@ -185,7 +193,17 @@ WEEK_MARKER_SIZE = 10
 
 # --- the color key (all views) ------------------------------------------------------------------------------------------------
 KEY_TOP, KEY_HEIGHT = 890, 30
-KEY_LEFT, KEY_WIDTH = 96, 1728
+KEY_LEFT = 96
+# The "Updated 09:29" label shares the key row, right-aligned at the safe edge, and the key gives way to it. The width
+# holds the longest text, "Updated Wed 12:29 PM · 8 calendars not updating" (47 characters at CHAR_PX), with a little to spare
+# for a longer localized weekday name. A name the key cannot fit is shortened by plan_key, never run into the label.
+STAMP_RECT = Rect(1284, KEY_TOP, 540, KEY_HEIGHT)
+STAMP_GAP = 16                          # the key ends at least this far before the label's box
+KEY_WIDTH = STAMP_RECT.left - STAMP_GAP - KEY_LEFT
+STAMP_WARN_COLOR = "FFFF4D4D"           # the "N calendars not updating" part (Kodi [COLOR] markup)
+HINT_FONT = FONT_TIME
+HINT_RECT = Rect(760, 495, 400, 90)     # a small centred card (screen centre 960,540): clear of the header and the key row
+HINT_TINT = "F0303030"                  # the card behind the hint text (the pill texture, tinted)
 KEY_MAX = 8                             # config.MAX_FEEDS
 KEY_MAX_CHARS = 24
 
@@ -196,6 +214,15 @@ assert DAY_POOL <= 30 and HOUR_LABELS <= 12 and MORE_LABELS <= 13
 assert GRID_LEFT + COLUMNS * CELL_WIDTH <= SAFE_RIGHT
 assert GRID_TOP + (ROWS - 1) * ROW_PITCH + CELL_HEIGHT < KEY_TOP
 assert WEEK_GRID_LEFT + WEEK_DAYS * WEEK_COL_W <= SAFE_RIGHT and WEEK_GRID_BOTTOM < KEY_TOP
+assert KEY_LEFT + KEY_WIDTH + STAMP_GAP <= STAMP_RECT.left and KEY_WIDTH >= KEY_MAX * (6 * CHAR_PX + 2 * PAD_X) + (KEY_MAX - 1) * ROW_GAP
+assert STAMP_RECT.left + STAMP_RECT.width <= SAFE_RIGHT and STAMP_RECT.top == KEY_TOP and STAMP_RECT.height == KEY_HEIGHT
+assert M_KEY_LBL_FIRST + KEY_MAX <= M_STAMP < D_TIME and D_KEY_LBL_FIRST + KEY_MAX <= D_STAMP < 9400
+assert W_KEY_LBL_FIRST + KEY_MAX <= W_STAMP < 11500
+assert ID_WEEK_GROUP < ID_HINT_GROUP < ID_HINT_BG < ID_HINT < M_TITLE       # 9204-9206: free ids between the groups and the month view
+assert HINT_RECT.left >= SAFE_LEFT and HINT_RECT.left + HINT_RECT.width <= SAFE_RIGHT
+assert HINT_RECT.top > WEEK_HEAD_TOP + WEEK_HEAD_H and HINT_RECT.top + HINT_RECT.height < KEY_TOP   # not on the header or the key row
+assert HINT_RECT.left * 2 + HINT_RECT.width == 1920 and HINT_RECT.top * 2 + HINT_RECT.height == 1080     # centred
+assert HINT_SECONDS > 0
 assert WEEK_HEAD_TOP + WEEK_HEAD_H <= WEEK_ALLDAY_TOP and WEEK_ALLDAY_TOP + WEEK_ALLDAY_H <= WEEK_GRID_TOP - 4
 assert WEEK_DAY_POOL * WEEK_DAYS <= 56 and WEEK_MORE_PER_DAY * WEEK_DAYS <= 28 and WEEK_HOUR_MARKS <= 25
 assert W_LINE_FIRST + WEEK_HOUR_MARKS <= W_HOUR_FIRST and W_HOUR_FIRST + WEEK_HOUR_MARKS <= W_HALF_FIRST

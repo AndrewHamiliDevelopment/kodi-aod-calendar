@@ -9,6 +9,8 @@
 import { h, applyStyle } from './dom.js';
 import { createMusicSample } from './music_sample.js';
 import { SAMPLE_CAPTION, bandPlacement } from './music_preview.js';
+import { createClaudeSample } from './claude_sample.js';
+import { STRIP_CAPTION } from './claude_strip_text.js';
 import {
   scaleFor, controlToCss, cssUrl, mediaUrl, normColor, localNaiveIso, nowParts, analogControls,
 } from './preview.js';
@@ -25,11 +27,14 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   const stage = h('div', { class: 'preview-stage' });
   const dim = h('div', { class: 'preview-dim' });
   const band = createMusicSample();          // the sample music band: above the clock (or under a covering picture), below the dim
+  const strip = createClaudeSample();         // the sample Claude status line: bottom edge, above the stage, below the dim
   const box = h('div', { class: 'preview-box', role: 'img', 'aria-label': 'Preview of the display' }, bg, stage, band.el, dim);
+  box.insertBefore(strip.el, band.el);
   const caption = h('p', { class: 'hint music-caption', hidden: true }, SAMPLE_CAPTION);   // under the box, never over it
   const coveredCaption = h('p', { class: 'hint music-caption', hidden: true });
   const eventsCaption = h('p', { class: 'hint music-caption', hidden: true }, EVENTS_CAPTION);   // the calendar's sample events
-  const el = h('div', { class: 'preview-wrap' }, box, caption, coveredCaption, eventsCaption);
+  const claudeCaption = h('p', { class: 'hint music-caption', hidden: true }, STRIP_CAPTION);
+  const el = h('div', { class: 'preview-wrap' }, box, caption, coveredCaption, eventsCaption, claudeCaption);
 
   let draft = null;
   let controls = [];
@@ -64,6 +69,11 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
     applyStyle(dim, { opacity: dimLevel() });
   }
 
+  function describeBox() {                     // the box's name says which samples it holds
+    const parts = [band.el.hidden ? '' : 'a sample of the music band', strip.el.hidden ? '' : 'a sample of the Claude status line'].filter(Boolean);
+    box.setAttribute('aria-label', parts.length ? `Preview of the display, with ${parts.join(' and ')}` : 'Preview of the display');
+  }
+
   /** Puts the sample band above or under the stage and shows the "a picture covers it" caption when it is under. */
   function placeBand() {
     const { under, caption: text } = bandPlacement(mode(), controls, { visible: !band.el.hidden });
@@ -76,6 +86,7 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
   function render() {
     scale = scaleFor(box.clientWidth);
     band.render(scale);
+    strip.render(scale);
     controls.forEach((control, index) => {
       let node = nodes[index];
       if (!node) {
@@ -163,7 +174,13 @@ export function createPreviewView({ fetchControls, getAlarms = () => [], getNext
       band.set(options, scaleFor(box.clientWidth));
       caption.hidden = band.el.hidden;
       placeBand();
-      box.setAttribute('aria-label', band.el.hidden ? 'Preview of the display' : 'Preview of the display, with a sample of the music band');
+      describeBox();
+    },
+    /** The sample id of the Claude status line (or null): shows or hides the sample line; no request is made. */
+    setClaude(sampleId) {
+      strip.set(sampleId, scaleFor(box.clientWidth));
+      claudeCaption.hidden = strip.el.hidden;
+      describeBox();
     },
     /** A new draft (a private copy): redraws at once, and refetches the planned controls for digital and custom. */
     setDraft(next) {

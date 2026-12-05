@@ -260,14 +260,14 @@ def test_next_palette_color_spreads_evenly_when_all_are_used():
 
 # --- migration v1 -> v2 -------------------------------------------------------------------------------
 
-def test_current_version_is_2():
-    assert config_mod.CURRENT_VERSION == 2 and DEFAULT_CONFIG["version"] == 2
+def test_current_version_is_3():
+    assert config_mod.CURRENT_VERSION == 3 and DEFAULT_CONFIG["version"] == 3
 
 
 def test_migration_adds_view_and_feeds_and_keeps_existing_calendar_keys():
     old = {"version": 1, "alarms": [], "aod": {"calendar": {"first_day": "sun", "week_numbers": True}}}
     out = migrate(old)
-    assert out["version"] == 2
+    assert out["version"] == config_mod.CURRENT_VERSION
     assert out["aod"]["calendar"] == {"first_day": "sun", "week_numbers": True, "view": "day", "feeds": []}
     assert "view" not in old["aod"]["calendar"]                       # the input is untouched
 
@@ -281,17 +281,17 @@ def test_migration_keeps_values_that_are_already_there():
 @pytest.mark.parametrize("old", [{"version": 1}, {"version": 1, "aod": None}, {"version": 1, "aod": {"calendar": 5}},
                                  {"version": 0}])
 def test_migration_tolerates_missing_or_odd_sections(old):
-    assert migrate(old)["version"] == 2
+    assert migrate(old)["version"] == config_mod.CURRENT_VERSION
 
 
-def test_a_stored_v1_file_loads_as_v2_without_feeds(tmp_path):
+def test_a_stored_v1_file_loads_as_the_current_version_without_feeds(tmp_path):
     path = tmp_path / "config.json"
     v1 = copy.deepcopy(DEFAULT_CONFIG)
     v1["version"] = 1
-    del v1["aod"]["calendar"]["view"], v1["aod"]["calendar"]["feeds"]
+    del v1["aod"]["calendar"]["view"], v1["aod"]["calendar"]["feeds"], v1["claude_bridge"]
     path.write_text(json.dumps(v1), encoding="utf-8")
     loaded = ConfigStore(str(path)).load()
-    assert loaded["version"] == 2
+    assert loaded["version"] == config_mod.CURRENT_VERSION
     assert loaded["aod"]["calendar"]["view"] == "day" and loaded["aod"]["calendar"]["feeds"] == []
     assert read_config(str(path)) == loaded
 

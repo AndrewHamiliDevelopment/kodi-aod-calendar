@@ -37,6 +37,15 @@ Conventions:
    through `ApiDeps.calendar`; without one they answer 503 `unavailable`. A feed URL is a secret: no error message and
    no log line of this module contains it, and the preview sent to the TV carries no feed URL.
 
+ * the Claude agent bridge settings live in the top-level `claude_bridge` section (not in `aod`, so `PUT /api/aod` can never
+   touch them) and have their own routes: `GET /api/claude-bridge` (the settings without the token, `has_token`, and the
+   poller's status), `PUT /api/claude-bridge` (a MERGE: only the fields sent change; `token` is write-only, omit it to keep
+   the saved one, `clear_token: true` removes it; enabling needs a url and a token; a changed `url` needs the `token` sent
+   again so the saved one is never sent to a new address; 422 messages name the field and never the token) and `POST
+   /api/claude-bridge/test` (one real fetch with the saved or the given url and token; 200 with `ok` true or false, one test
+   at a time (409) and at most one per 2 s (429)). The token is in no answer, no error message, no log line and not in `GET
+   /api/state`. Without `ApiDeps.claude` the status is `null` and the test route answers 503 `unavailable`.
+
 `register_routes` must run before the `ApiServer` is built (the server snapshots the router).
 """
 from __future__ import annotations
@@ -56,7 +65,7 @@ try:  # typing.Protocol exists from Python 3.8
 except ImportError:  # pragma: no cover
     Protocol = object  # type: ignore
 
-from resources.lib import config, log, scheduler
+from resources.lib import bridge_model, config, log, scheduler
 from resources.lib.aod import formats, modes_custom, templates
 from resources.lib.aod.music_settings import DEFAULTS as MUSIC_DEFAULTS, MusicSettings
 from resources.lib.config import ConfigError, ConfigStore
@@ -68,6 +77,9 @@ MAX_ALARMS = 50                 # the config validator has no cap of its own; th
 TEST_INTERVAL = 5.0             # seconds between two test alarms of the same alarm id
 MESSAGE_MAX = 200               # longest error message returned for a validation failure
 AOD_MAX_BODY = 262144
+CLAUDE_FIELDS = frozenset(("enabled", "url", "token", "clear_token", "poll_seconds", "stale_after_seconds"))
+CLAUDE_TEST_FIELDS = frozenset(("url", "token"))
+CLAUDE_TEST_GAP = 2.0           # seconds between the end of one bridge check and the start of the next
 ALARM_FIELDS = frozenset(config.new_alarm())
 ALARM_NESTED = {"volume": frozenset(("start", "end", "ramp_seconds")), "sound": frozenset(("type", "id"))}
 _MEDIA_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -94,6 +106,16 @@ class CalendarPort(Protocol):
     def config_changed(self) -> None: ...
 
 
+class ClaudePort(Protocol):
+    """The part of the Claude status poller the routes use."""
+
+    def status(self) -> dict: ...
+
+    def test(self, url: str, token: str) -> dict: ...
+
+    def config_changed(self) -> None: ...
+
+
 class MusicSettingsPort(Protocol):
     """The part of the service's SettingsPort the music routes use."""
 
@@ -115,6 +137,7 @@ class ApiDeps:
     now: Callable[[], datetime] = datetime.now             # default `now` of /api/aod/controls (naive local)
     settings: Optional[MusicSettingsPort] = None           # add-on settings for /api/music; None -> 503
     calendar: Optional[CalendarPort] = None                # the iCal feed poller for /api/calendar/*; None -> 503
+    claude: Optional[ClaudePort] = None                    # the Claude status poller for /api/claude-bridge*; None -> no status, test 503
 
 
 # --- small helpers ---------------------------------------------------------------------------------------
@@ -209,11 +232,76 @@ def _keep_calendar_extras(data: Any, current_aod: Dict[str, Any]) -> Any:
     return out
 
 
+def _public_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The config as the browser may see it: the Claude bridge token is write-only, so it is not in `GET /api/state` (the
+    dedicated `GET /api/claude-bridge` says only whether one is set)."""
+    out = dict(cfg)
+    section = dict(cfg.get("claude_bridge") or {})
+    section.pop("token", None)
+    out["claude_bridge"] = section
+    return out
+
+
 def _without_feed_urls(aod_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """The preview goes to the TV process through a window property that other add-ons can read: no feed URL in it."""
     for feed in (aod_cfg.get("calendar") or {}).get("feeds", []):
         feed.pop("url", None)
     return aod_cfg
+
+
+def _claude_view(section: Dict[str, Any], status: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The `claude_bridge` section as the browser may see it: no token, only whether one is set."""
+    return {"enabled": section["enabled"], "url": section["url"], "has_token": bool(section["token"]),
+            "poll_seconds": section["poll_seconds"], "stale_after_seconds": section["stale_after_seconds"], "status": status}
+
+
+def _merge_claude(current: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
+    """The new `claude_bridge` section for a PUT body: only the fields sent change. Raises 422 `invalid` (the message names the
+    field and never contains the url or the token)."""
+    _only(data, CLAUDE_FIELDS)
+    merged = dict(current)
+    for key in ("enabled", "url", "poll_seconds", "stale_after_seconds"):
+        if key in data:
+            merged[key] = data[key]
+    clear = data.get("clear_token", False)
+    if not isinstance(clear, bool):
+        raise _invalid("clear_token: must be true or false")
+    if clear and "token" in data:
+        raise _invalid("token: cannot be sent together with clear_token")
+    if "token" in data:
+        token = data["token"]
+        if not isinstance(token, str) or not token.strip():
+            raise _invalid("token: send a new token, omit it to keep the saved one, or use clear_token to remove it")
+        merged["token"] = token
+    elif clear:
+        merged["token"] = ""
+    checked = config.validate_claude_bridge(merged)
+    if ("url" in data and checked["url"] and checked["url"] != current["url"] and current["token"] and "token" not in data
+            and not clear):
+        raise _invalid("token: send the token again when the url changes (the saved token is never sent to a new address)")
+    if checked["enabled"] and not (checked["url"] and checked["token"]):
+        raise _invalid("enabled: set the url and the token first")
+    return checked
+
+
+def _claude_test_target(current: Dict[str, Any], data: Dict[str, Any]) -> Tuple[str, str]:
+    """The (url, token) a bridge check uses: the given ones, else the saved ones. The saved token is never sent to a url
+    that was not saved with it (422)."""
+    _only(data, CLAUDE_TEST_FIELDS)
+    url, token = current["url"], current["token"]
+    if "url" in data:
+        try:
+            url = config.normalize_bridge_url(data["url"])
+        except ValueError as exc:
+            raise _invalid("url: %s" % exc) from None
+    if "token" in data:
+        try:
+            token = config.normalize_bridge_token(data["token"])
+        except ValueError as exc:
+            raise _invalid("token: %s" % exc) from None
+    if "url" in data and url != current["url"] and "token" not in data and current["token"]:
+        raise _invalid("token: send the token too when you check a url that is not the saved one")
+    return url, token
 
 
 def _alarm_input(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -294,7 +382,7 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
     def get_state(req: Request) -> Response:
         upcoming = engine.next_alarm()
         return Response(body={
-            "config": store.get(),
+            "config": _public_config(store.get()),
             "next_alarm": {"id": upcoming[0], "fire_at": upcoming[1].isoformat()} if upcoming else None,
             "ringing": engine.status(),
             "playing": is_playing(),
@@ -561,6 +649,57 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
         queued = port.refresh(feed_id)
         return Response(202, {"ok": True, "queued": len(queued)})
 
+    # claude bridge ---------------------------------------------------------------------------------------------
+
+    claude_lock = threading.Lock()                 # one bridge check at a time
+    claude_ended: Dict[str, Optional[float]] = {"at": None}
+
+    def claude_status() -> Optional[Dict[str, Any]]:
+        if deps.claude is None:
+            return None
+        try:
+            return deps.claude.status()
+        except Exception as exc:  # noqa: BLE001  (the settings must stay readable when the poller misbehaves)
+            log.error("api: the Claude status failed: %s", type(exc).__name__)
+            return None
+
+    def get_claude(req: Request) -> Response:
+        return Response(body=_claude_view(store.get()["claude_bridge"], claude_status()))
+
+    def put_claude(req: Request) -> Response:
+        data = _body(req)
+        saved = store.update(lambda cfg: cfg.__setitem__("claude_bridge", _merge_claude(cfg["claude_bridge"], data)))
+        if deps.claude is not None:
+            port_call("claude.config_changed", deps.claude.config_changed)
+        return Response(body=_claude_view(saved["claude_bridge"], claude_status()))
+
+    def test_claude(req: Request) -> Response:
+        port = deps.claude
+        if port is None:
+            raise HttpError(503, "unavailable", "The Claude status is not available")
+        data = {} if req.content_length == 0 else _body(req)
+        url, token = _claude_test_target(store.get()["claude_bridge"], data)
+        if not url or not token:                   # nothing to ask: say so without a request
+            return Response(body={"ok": False, "reason": bridge_model.INVALID_CONFIG,
+                                  "message": bridge_model.explain(bridge_model.INVALID_CONFIG), "http_status": None,
+                                  "source": None, "source_code": None, "counts": None, "elapsed_ms": 0})
+        if not claude_lock.acquire(blocking=False):
+            raise HttpError(409, "busy", "A bridge check is already running")
+        try:
+            last = claude_ended["at"]
+            if last is not None:
+                elapsed = deps.clock() - last
+                if 0 <= elapsed < CLAUDE_TEST_GAP:
+                    raise HttpError(429, "rate_limited", "A bridge check just ended; wait a moment",
+                                    {"Retry-After": str(max(1, int(CLAUDE_TEST_GAP - elapsed + 0.999)))})
+            try:
+                result = port.test(url, token)
+            finally:
+                claude_ended["at"] = deps.clock()
+        finally:
+            claude_lock.release()
+        return Response(body=result)
+
     route("GET", "/api/state", get_state)
     route("GET", "/api/alarms", list_alarms)
     route("POST", "/api/alarms", create_alarm)
@@ -581,6 +720,9 @@ def register_routes(router: Router, deps: ApiDeps) -> None:
     route("PUT", "/api/playback", put_playback)
     route("GET", "/api/music", get_music)
     route("PUT", "/api/music", put_music)
+    route("GET", "/api/claude-bridge", get_claude)
+    route("PUT", "/api/claude-bridge", put_claude)
+    route("POST", "/api/claude-bridge/test", test_claude)
     route("GET", "/api/calendar/status", calendar_status)
     route("POST", "/api/calendar/refresh", calendar_refresh_all)
     route("POST", "/api/calendar/feeds/{id}/refresh", calendar_refresh_one)

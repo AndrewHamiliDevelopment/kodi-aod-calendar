@@ -18,6 +18,15 @@ all-day event and a multi-day trip, tagged with the host name). The host name pi
 every other host succeeds, and a repeated request with the ETag gets "not modified". `--calendar-fetch real` uses the
 device's own fetcher (`ical_fetch.fetch`, real HTTP) instead. `GET /api/calendar/status` and the two refresh routes are
 the real routes.
+Claude status: `GET/PUT /api/claude-bridge` and `POST /api/claude-bridge/test` are the real routes (real validation, real merge
+rules, 409/429 handling); only the poller behind them is a STUB (`FakeClaudePoller`, no network): it answers like the service
+would, from the saved settings. The scenario is picked by the HOST NAME of the bridge address (a keyword in it), by the token
+`wrong-token` (always "unauthorized"), or for the whole run by the environment variable `ALARMCLOCK_DEV_CLAUDE`
+(`ALARMCLOCK_DEV_CLAUDE=timeout python tools/dev_server.py`). Any other host is a healthy bridge (1 needs you, 2+ working, 3 idle).
+Keywords: unauthorized forbidden misdirected unreachable timeout tls redirect badresponse toolarge servererror ratelimited version
+(failures, with the real fixed sentences), sourceerror sourceoff degraded empty idle (a bridge that answers but its own source is
+down, degraded, or has no agents), slow (a check takes 2.5 s: try Check connection twice for the 409) and closed (the clock is
+not open on the TV, so the poller waits). The token is never printed.
 This file lives in tools/ and is not part of the add-on zip.
 """
 from __future__ import annotations
@@ -44,7 +53,7 @@ sys.path.insert(0, os.path.join(ADDON_DIR, "tests"))     # tests/fakes.py (and i
 
 import xbmc  # noqa: E402  (the Kodistubs package: dev environment only)
 
-from resources.lib import calendar_cache, ical_fetch  # noqa: E402
+from resources.lib import bridge_model, calendar_cache, ical_fetch  # noqa: E402
 from resources.lib import config as config_module  # noqa: E402
 from resources.lib.api import ApiDeps, register_routes  # noqa: E402
 from resources.lib.api_uploads import register_upload_routes  # noqa: E402
@@ -195,6 +204,152 @@ def stub_fetch(url, etag=None, last_modified=None, should_abort=None):
     return ical_fetch.FetchResult(ical_fetch.OK, stub_calendar_text(url), etag="stub-1")
 
 
+# --- the Claude status poller stub ---------------------------------------------------------------------------------------
+
+CLAUDE_ENV = "ALARMCLOCK_DEV_CLAUDE"
+CLAUDE_FAILURES = {                       # scenario keyword -> (reason code, HTTP status or None)
+    "unauthorized": (bridge_model.UNAUTHORIZED, 401),
+    "forbidden": (bridge_model.FORBIDDEN, 403),
+    "misdirected": (bridge_model.MISDIRECTED_HOST, 421),
+    "unreachable": (bridge_model.UNREACHABLE, None),
+    "timeout": (bridge_model.TIMEOUT, None),
+    "tls": (bridge_model.TLS_ERROR, None),
+    "redirect": (bridge_model.REDIRECT_REFUSED, 302),
+    "badresponse": (bridge_model.BAD_RESPONSE, 200),
+    "toolarge": (bridge_model.TOO_LARGE, 200),
+    "servererror": (bridge_model.SERVER_ERROR, 500),
+    "ratelimited": (bridge_model.RATE_LIMITED, 429),
+    "version": (bridge_model.UNSUPPORTED_VERSION, 200),
+}
+CLAUDE_TWISTS = ("sourceerror", "sourceoff", "degraded", "empty", "idle")      # the bridge answers, with a twist
+CLAUDE_SCENARIOS = tuple(CLAUDE_FAILURES) + CLAUDE_TWISTS + ("slow", "closed", "ok")
+CLAUDE_WRONG_TOKEN = "wrong-token"
+_ZERO_COUNTS = {"working": 0, "needs_you": 0, "idle": 0, "done": 0, "failed": 0, "stopped": 0}
+
+
+def claude_scenario(url: str, token: str, forced: str = "") -> str:
+    """The behaviour of the stub bridge for this address and token (see the module docstring)."""
+    if forced in CLAUDE_SCENARIOS:
+        return forced
+    if token == CLAUDE_WRONG_TOKEN:
+        return "unauthorized"
+    host = (urlsplit(url).hostname or "").lower()
+    return next((name for name in CLAUDE_SCENARIOS if name != "ok" and name in host), "ok")
+
+
+def claude_counts(scenario: str, now: float) -> dict:
+    """The agent counts of the stub bridge; `working` moves every 15 s so that a refresh of the page visibly changes."""
+    if scenario in ("empty", "sourceerror", "sourceoff"):
+        return dict(_ZERO_COUNTS)
+    if scenario == "idle":
+        return dict(_ZERO_COUNTS, idle=3)
+    return dict(_ZERO_COUNTS, needs_you=1, working=2 + int(now // 15) % 3, idle=3)
+
+
+def claude_answer(scenario: str, now: float) -> dict:
+    """What one fetch of the stub bridge gives: ok, reason, http_status, source, source_code, counts."""
+    if scenario in CLAUDE_FAILURES:
+        reason, http = CLAUDE_FAILURES[scenario]
+        return {"ok": False, "reason": reason, "http_status": http, "source": None, "source_code": None, "counts": None}
+    source, code = "ok", None
+    if scenario == "sourceerror":
+        source, code = "error", "command_timeout"
+    elif scenario == "sourceoff":
+        source = "off"
+    elif scenario == "degraded":
+        source, code = "degraded", "slow_source"
+    return {"ok": True, "reason": None, "http_status": 200, "source": source, "source_code": code,
+            "counts": claude_counts(scenario, now)}
+
+
+class FakeClaudePoller:
+    """Stands in for the Claude status poller (`api.ClaudePort`: status / test / config_changed) with no network and no thread.
+
+    It looks at the saved `claude_bridge` section like the service does (off, needs setup, waiting while the clock is closed,
+    active) and "asks" the stub bridge when the settings change and then every `poll_seconds` while active, whenever the status
+    is read. The token is only compared with the magic `wrong-token`: it is never kept here, printed or returned."""
+
+    def __init__(self, store: ConfigStore, clock=time.time, forced: str = "") -> None:
+        self._store = store
+        self._clock = clock
+        self._forced = forced if forced in CLAUDE_SCENARIOS else ""
+        self._lock = threading.Lock()
+        self._reset()
+        if forced and not self._forced:
+            say("[claude] %s=%r is not a scenario; use one of: %s" % (CLAUDE_ENV, forced, " ".join(CLAUDE_SCENARIOS)))
+
+    def _reset(self) -> None:
+        self._asked_at = None                              # type: Optional[float]
+        self._good_at = None                               # type: Optional[float]
+        self._answer = None                                # type: Optional[dict]
+        self._counts = None                                # type: Optional[dict]
+        self._source, self._source_code = "unknown", None  # of the last good answer
+
+    def config_changed(self) -> None:
+        with self._lock:
+            self._asked_at = None                          # the next read of the status asks the bridge again, at once
+
+    def _ask(self, cfg: dict, now: float, scenario: str) -> None:
+        self._answer = claude_answer(scenario, now)
+        self._asked_at = now
+        if self._answer["ok"]:
+            self._good_at, self._source, self._source_code = now, self._answer["source"], self._answer["source_code"]
+        if self._answer["counts"] is not None:
+            self._counts = self._answer["counts"]
+        say("[claude] asked %s: %s" % (urlsplit(cfg["url"]).netloc, self._answer["reason"] or "answered"))
+
+    @staticmethod
+    def _iso(when: Optional[float]) -> Optional[str]:
+        return None if when is None else datetime.fromtimestamp(when).replace(microsecond=0).isoformat()
+
+    def status(self) -> dict:
+        with self._lock:
+            cfg, now = self._store.get()["claude_bridge"], self._clock()
+            scenario = claude_scenario(cfg["url"], cfg["token"], self._forced)
+            if not cfg["enabled"]:
+                polling = "off"
+            elif not (cfg["url"] and cfg["token"]):
+                polling = "needs_setup"
+            else:
+                polling = "waiting" if scenario == "closed" else "active"
+            if polling in ("off", "needs_setup"):
+                self._reset()
+            elif self._asked_at is None or (polling == "active" and now - self._asked_at >= cfg["poll_seconds"]):
+                self._ask(cfg, now, scenario)
+            answer = self._answer
+            failed = answer is not None and not answer["ok"]
+            reason = answer["reason"] if failed else (bridge_model.INVALID_CONFIG if polling == "needs_setup" else None)
+            stale = self._good_at is not None and now - self._good_at > cfg["stale_after_seconds"]
+            if answer is None:
+                shown = None
+            elif failed:
+                shown = "offline" if (reason in bridge_model.CONFIG_REASONS or self._good_at is None or stale) else "ok"
+            else:
+                shown = "source" if answer["source"] in ("off", "error", "unknown") else "ok"
+            result = None if answer is None else "error" if failed else "source" if shown == "source" else "ok"
+            return {
+                "polling": polling, "display_open": polling == "active", "fetching": False,
+                "result": result, "reason": reason, "message": bridge_model.explain(reason, cfg["url"]) if reason else None,
+                "http_status": answer["http_status"] if answer else None,
+                "last_ok": self._iso(self._good_at), "last_attempt": self._iso(self._asked_at), "stale": stale,
+                "source": self._source, "source_code": self._source_code,
+                "counts": dict(self._counts) if self._counts is not None else None, "shows": shown,
+            }
+
+    def test(self, url: str, token: str) -> dict:
+        scenario = claude_scenario(url, token, self._forced)
+        started = time.monotonic()
+        if scenario == "slow":
+            time.sleep(2.5)
+        answer = claude_answer(scenario, self._clock())
+        reason = answer["reason"]
+        elapsed = int((time.monotonic() - started) * 1000) if scenario == "slow" else (3000 if reason == "timeout" else 38)
+        say("[claude] checked %s: %s" % (urlsplit(url).netloc, reason or "answered"))
+        return {"ok": answer["ok"], "reason": reason, "message": bridge_model.explain(reason, url) if reason else None,
+                "http_status": answer["http_status"], "source": answer["source"], "source_code": answer["source_code"],
+                "counts": answer["counts"], "elapsed_ms": elapsed}
+
+
 def build(args: argparse.Namespace, data_dir: str):
     store = ConfigStore(os.path.join(data_dir, "config.json"))
     store.load()
@@ -219,8 +374,10 @@ def build(args: argparse.Namespace, data_dir: str):
     calendar = CalendarPoller(lambda: store.get()["aod"]["calendar"]["feeds"], calendar_cache.cache_path(data_dir),
                               fetch=fetch)
     router = Router()
+    claude = FakeClaudePoller(store, forced=os.environ.get(CLAUDE_ENV, "").strip().lower())
     # the add-on settings (music options) live in memory: the same defaults as settings.xml, lost on exit
-    register_routes(router, ApiDeps(store, engine, aod, playback.reader(), settings=MemorySettings(), calendar=calendar))
+    register_routes(router, ApiDeps(store, engine, aod, playback.reader(), settings=MemorySettings(), calendar=calendar,
+                                    claude=claude))
     register_upload_routes(router, sounds, media)
     server = ApiServer(host=args.host, port=args.port, password=args.password, web_root=WEB_ROOT,
                        builtin_root=BUILTIN_ROOT, router=router)

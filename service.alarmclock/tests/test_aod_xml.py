@@ -74,7 +74,7 @@ def test_the_xml_holds_no_label_for_digital_or_custom_mode():
     calendar and the ringing banner."""
     root = by_id(9000)
     top_level = [c.get("id") for c in root.findall("control")]
-    assert top_level == ["9001", "9100", "9200", "9400", "9004", "9003"]
+    assert top_level == ["9001", "9100", "9200", "9400", "9410", "9004", "9003"]
 
 
 def test_analog_layers_are_centred_1080_squares():
@@ -175,8 +175,8 @@ def calendar_ids():
 
 def expected_calendar_ids():
     g = calendar_geometry
-    ids = {g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP}
-    ids |= {g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT, g.M_TODAY}
+    ids = {g.ID_GROUP, g.ID_MONTH_GROUP, g.ID_DAY_GROUP, g.ID_WEEK_GROUP, g.ID_HINT_GROUP, g.ID_HINT_BG, g.ID_HINT}
+    ids |= {g.M_TITLE, g.M_TIME, g.M_DATE, g.M_NEXT, g.M_TODAY, g.M_STAMP}
     ids |= set(range(g.M_WEEKDAY_FIRST, g.M_WEEKDAY_FIRST + 7)) | set(range(g.M_WEEK_FIRST, g.M_WEEK_FIRST + 6))
     for first in (g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST):
         ids |= set(range(first, first + g.KEY_MAX))
@@ -184,7 +184,7 @@ def expected_calendar_ids():
         ids |= set(range(first, first + g.CELLS))
     for first in (g.M_PILL_IMG_FIRST, g.M_PILL_LBL_FIRST):
         ids |= set(range(first, first + g.CELLS * g.MONTH_CAP))
-    ids |= {g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE}
+    ids |= {g.D_TIME, g.D_DATE, g.D_NEXT, g.D_NOW, g.D_ALLDAY_MORE, g.D_STAMP}
     for first in (g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST):
         ids |= set(range(first, first + g.ALLDAY_MAX))
     for first in (g.D_LINE_FIRST, g.D_HOUR_FIRST):
@@ -196,7 +196,7 @@ def expected_calendar_ids():
         ids |= set(range(first, first + g.KEY_MAX))
     ids |= set(range(g.D_HALF_FIRST, g.D_HALF_FIRST + g.HALF_LINES))
     ids |= set(range(g.D_HALF_LBL_FIRST, g.D_HALF_LBL_FIRST + g.HALF_LABELS))
-    ids |= {g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW, g.W_TODAY}
+    ids |= {g.W_TIME, g.W_DATE, g.W_NEXT, g.W_NOW, g.W_TODAY, g.W_STAMP}
     for first in (g.W_HEAD_FIRST, g.W_MARK_FIRST, g.W_ALLDAY_IMG_FIRST, g.W_ALLDAY_LBL_FIRST, g.W_ALLDAY_MORE_FIRST):
         ids |= set(range(first, first + g.WEEK_DAYS))
     for first in (g.W_LINE_FIRST, g.W_HOUR_FIRST):
@@ -225,7 +225,7 @@ def test_calendar_group_is_conditional_on_the_calendar_mode():
 
 def test_the_three_views_are_sibling_groups_chosen_by_the_calendar_view_property():
     group = by_id(9200)
-    assert [c.get("id") for c in group.findall("control")] == ["9201", "9202", "9203"]
+    assert [c.get("id") for c in group.findall("control")] == ["9201", "9202", "9203", "9204"]   # 9204: the shared hint
     assert by_id(9201).find("visible").text == "String.IsEqual(Window.Property(calendar_view),month)"
     assert by_id(9203).find("visible").text == "String.IsEqual(Window.Property(calendar_view),week)"
     # day is the default: shown for "day", for no value and for anything that is neither month nor week
@@ -257,7 +257,8 @@ def test_the_calendar_pools_are_bounded():
 def test_calendar_ids_do_not_clash_with_the_other_groups():
     everything = [c.get("id") for c in controls() if c.get("id")]
     assert len(everything) == len(set(everything))
-    assert {"9001", "9003", "9004", "9100", "9400", "9401", "9402", "9403"} <= set(everything) - set(calendar_ids())
+    assert {"9001", "9003", "9004", "9100", "9400", "9401", "9402", "9403", "9410", "9411", "9412"} \
+        <= set(everything) - set(calendar_ids())
 
 
 def test_calendar_id_constants_match_the_window_and_the_mode():
@@ -449,7 +450,9 @@ def test_the_week_grid_controls_stay_above_the_color_key_and_the_key_is_at_its_r
             continue
         left, top, width, height = rect(c)
         cid = int(c.get("id"))
-        if cid in key_ids:
+        if cid == g.W_STAMP:                                                            # shares the key row, at its right end
+            assert (left, top, width, height) == tuple(g.STAMP_RECT)
+        elif cid in key_ids:
             nudge = g.TEXT_NUDGE_Y if cid >= g.W_KEY_LBL_FIRST else 0                  # labels carry the text nudge
             assert top == g.KEY_TOP - nudge, cid
         else:
@@ -666,6 +669,118 @@ def test_text_does_not_run_into_the_cover():
     assert m.TEXT_LEFT_WITH_COVER >= m.COVER_LEFT + m.COVER_SIZE
 
 
+# --- Claude status strip (group 9410, spec 16.9) --------------------------------------------------------------------
+
+from resources.lib.aod import status_strip  # noqa: E402
+
+STRIP_IDS = (9410, 9411, 9412)
+STRIP_BOX = (status_strip.LEFT, status_strip.MAIN_TOP, status_strip.WIDTH,
+             status_strip.DETAIL_TOP + status_strip.LINE_HEIGHT - status_strip.MAIN_TOP)
+
+
+def test_strip_group_holds_two_labels_in_order_inside_the_root_group():
+    group = by_id(9410)
+    assert group.get("type") == "group"
+    assert [(c.get("id"), c.get("type")) for c in group.findall("control")] == [("9411", "label"), ("9412", "label")]
+    assert "9410" in [c.get("id") for c in by_id(9000).findall("control")]      # shifted with the root by burn-in
+
+
+def test_strip_ids_are_unique_match_the_constants_and_clash_with_no_reserved_range():
+    ids = [c.get("id") for c in controls() if c.get("id")]
+    assert len(ids) == len(set(ids))
+    assert (status_strip.ID_GROUP, status_strip.ID_MAIN, status_strip.ID_DETAIL) == STRIP_IDS
+    for cid in STRIP_IDS:
+        by_id(cid)
+    taken = set(calendar_ids()) | {str(i) for i in range(9000, 9200)} | {str(i) for i in BAND_IDS} \
+        | {str(i) for i in RINGING_IDS}
+    assert not {str(c) for c in STRIP_IDS} & taken
+
+
+def test_strip_sits_after_the_music_band_and_before_the_dim_overlay_and_the_ringing_group():
+    assert order(9403) < order(9410) < order(9411) < order(9412) < order(9004) < order(9003)
+
+
+def test_strip_is_in_the_group_that_is_hidden_while_ringing_like_the_band():
+    cond = by_id(9410).find("visible").text
+    assert "String.IsEqual(Window.Property(claude_strip),true)" in cond
+    assert "!String.IsEqual(Window.Property(ringing),true)" in cond
+    assert status_strip.PROPERTY == "claude_strip"
+    assert by_id(9411).find("visible") is None and by_id(9412).find("visible") is None      # the group decides
+    # the same ringing condition as the music band's group, so both bands go and return together
+    assert "!String.IsEqual(Window.Property(ringing),true)" in by_id(9400).find("visible").text
+
+
+def test_strip_is_outside_the_ringing_group_and_the_ringing_group_stays_the_last_control():
+    assert "9410" not in [c.get("id") for c in by_id(9003).iter("control")]
+    ids = [c.get("id") for c in controls()]
+    assert ids[-6:] == ["9003"] + [str(i) for i in RINGING_IDS]
+
+
+def test_strip_geometry_matches_the_module_constants():
+    s = status_strip
+    assert rect(by_id(9411)) == (s.LEFT, s.MAIN_TOP, s.WIDTH, s.LINE_HEIGHT)
+    assert rect(by_id(9412)) == (s.LEFT, s.DETAIL_TOP, s.WIDTH, s.LINE_HEIGHT)
+
+
+def test_strip_labels_are_right_aligned_unscrolled_font37_and_start_empty():
+    for cid in (9411, 9412):
+        c = by_id(cid)
+        assert c.find("align").text == "right" and c.find("aligny").text == "center"
+        assert c.find("font").text == "font37"
+        assert c.find("scroll") is None                      # text that does not fit is truncated, never scrolled
+        assert c.find("label").text in (None, "")
+        assert len(c.find("textcolor").text) == 8 and c.find("textcolor").text == c.find("textcolor").text.upper()
+    assert by_id(9411).find("textcolor").text == status_strip.WHITE
+    assert by_id(9412).find("textcolor").text == status_strip.DETAIL_DIM
+
+
+def test_strip_stays_inside_the_strict_safe_area_and_below_y_930():
+    for cid in (9411, 9412):
+        left, top, width, height = rect(by_id(cid))
+        assert left >= 96 and top >= 930, cid
+        assert left + width <= 1824 and top + height <= 1026, cid
+
+
+def test_strip_starts_below_the_calendar_grid_and_the_color_key():
+    leaves = [c for c in by_id(9200).iter("control") if c.get("type") != "group"]
+    assert max(rect(c)[1] + rect(c)[3] for c in leaves) <= status_strip.MAIN_TOP
+    g = calendar_geometry
+    assert g.KEY_TOP + g.KEY_HEIGHT <= status_strip.MAIN_TOP
+
+
+def test_strip_does_not_overlap_the_music_band_in_either_text_position():
+    sx0, sy0, sw, sh = STRIP_BOX
+    for left, top, width, height in band_rects():
+        apart = left + width <= sx0 or sx0 + sw <= left or top + height <= sy0 or sy0 + sh <= top
+        assert apart, (left, top, width, height)
+    assert music_band.TEXT_LEFT_WITH_COVER + music_band.TEXT_WIDTH < status_strip.LEFT
+
+
+def test_strip_does_not_overlap_the_opaque_pixels_of_the_analog_dial_for_the_shipped_faces():
+    faces = sorted(p.name for p in (MEDIA / "analog").iterdir() if (p / "dial.png").is_file())
+    assert {"classic", "minimal", "bold"} <= set(faces)
+    dial = rect(by_id(9101))
+    left, top, width, height = STRIP_BOX
+    for face in faces:
+        with Image.open(MEDIA / "analog" / face / "dial.png") as raw:
+            alpha = raw.convert("RGBA").getchannel("A")
+        scale = dial[2] / alpha.size[0]
+        x0, y0 = (left - dial[0]) / scale, (top - dial[1]) / scale
+        x1, y1 = x0 + width / scale, y0 + height / scale
+        box = (max(0, int(x0)), max(0, int(y0)), min(alpha.size[0], int(x1) + 1), min(alpha.size[1], int(y1) + 1))
+        assert box[0] < box[2] and box[1] < box[3]
+        assert alpha.crop(box).getbbox() is None, face
+
+
+def test_strip_text_budget_fits_the_label_width():
+    assert status_strip.MAX_CHARS * status_strip.CHAR_PX <= status_strip.WIDTH
+
+
+def test_strip_is_far_from_the_ringing_ui_which_hides_it_anyway():
+    panel = rect(by_id(9010))
+    assert panel[1] + panel[3] <= status_strip.MAIN_TOP
+
+
 # --- :30 labels and clearer lines (1.2.1) ---------------------------------------------------------------------------
 
 def test_the_half_hour_label_pools_have_the_sizes_the_density_rule_needs():
@@ -701,3 +816,73 @@ def test_everything_the_half_hour_grid_adds_stays_above_the_music_band():
         for i in range(count):
             _, top, _, height = rect(by_id(first + i))
             assert top + height <= g.KEY_TOP < 930
+
+
+# --- the "Updated" stamp (1.2.2) ----------------------------------------------------------------------------------------
+
+STAMPS = ((9201, "M_STAMP", "M_KEY_LBL_FIRST"), (9202, "D_STAMP", "D_KEY_LBL_FIRST"), (9203, "W_STAMP", "W_KEY_LBL_FIRST"))
+
+
+def test_every_view_has_an_empty_right_aligned_dim_stamp_label_on_the_key_row():
+    g = calendar_geometry
+    for group, name, _ in STAMPS:
+        label = by_id(getattr(g, name))
+        assert label.get("type") == "label"
+        assert rect(label) == tuple(g.STAMP_RECT) and g.STAMP_RECT.top == g.KEY_TOP
+        assert label.find("align").text == "right" and label.find("font").text == g.FONT_SMALL
+        assert label.find("textcolor").text == g.SOFT                                  # dim white like the other secondary labels
+        assert (label.find("label").text or "") == ""                                  # hidden until the mode sets a text
+        assert str(getattr(g, name)) in {c.get("id") for c in by_id(group).iter("control")}   # ids: by_id re-parses each call
+
+
+def test_the_stamp_label_is_drawn_after_the_color_key_and_in_the_view_of_its_own_id_block():
+    g = calendar_geometry
+    for _, name, key_lbl in STAMPS:
+        assert order(getattr(g, key_lbl) + g.KEY_MAX - 1) < order(getattr(g, name))
+
+
+def test_the_stamp_stays_inside_the_safe_area_and_above_the_music_band():
+    g = calendar_geometry
+    left, top, width, height = rect(by_id(g.M_STAMP))
+    assert left >= g.SAFE_LEFT and left + width <= g.SAFE_RIGHT and top >= g.SAFE_TOP
+    assert top + height <= g.SAFE_BOTTOM and top + height <= 930
+
+
+# --- the view-switch hint (1.2.3) ------------------------------------------------------------------------------------------
+
+def test_the_hint_is_one_group_after_the_three_views_and_outside_all_of_them():
+    g = calendar_geometry
+    assert (g.ID_HINT_GROUP, g.ID_HINT_BG, g.ID_HINT) == (9204, 9205, 9206)
+    assert g.ID_WEEK_GROUP < g.ID_HINT_GROUP < g.ID_HINT_BG < g.ID_HINT < g.M_TITLE
+    assert [c.get("id") for c in by_id(9200).findall("control")][-1] == str(g.ID_HINT_GROUP)    # drawn above the views
+    for view in (9201, 9202, 9203):
+        inside = {c.get("id") for c in by_id(view).iter("control")}
+        assert not inside & {"9204", "9205", "9206"}
+    assert [c.get("id") for c in by_id(9204).findall("control")] == ["9205", "9206"]           # the card, then the text on it
+
+
+def test_the_hint_shows_while_its_window_property_is_not_empty_and_reads_it_into_the_label():
+    g = calendar_geometry
+    assert g.HINT_PROPERTY == "calendar_hint"
+    assert by_id(9204).find("visible").text == "!String.IsEmpty(Window.Property(calendar_hint))"
+    label = by_id(g.ID_HINT)
+    assert label.get("type") == "label" and label.find("label").text == "$INFO[Window.Property(calendar_hint)]"
+    assert label.find("align").text == "center" and label.find("aligny").text == "center"
+    assert label.find("font").text == g.HINT_FONT and label.find("textcolor").text == g.WHITE
+    card = by_id(g.ID_HINT_BG)
+    assert card.get("type") == "image" and card.find("texture").text == g.PILL_FILE
+    assert card.find("texture").get("border") == str(g.PILL_RADIUS) and card.find("colordiffuse").text == g.HINT_TINT
+
+
+def test_the_hint_is_a_centred_card_clear_of_the_header_the_key_row_and_the_music_band():
+    g = calendar_geometry
+    assert rect(by_id(g.ID_HINT_BG)) == rect(by_id(g.ID_HINT)) == tuple(g.HINT_RECT)
+    left, top, width, height = g.HINT_RECT
+    assert (left + width // 2, top + height // 2) == (960, 540)
+    assert top > g.WEEK_HEAD_TOP + g.WEEK_HEAD_H and top + height < g.KEY_TOP < 930             # below every header, above the key
+    assert g.SAFE_LEFT <= left and left + width <= g.SAFE_RIGHT
+
+
+def test_the_hint_is_not_a_second_copy_of_the_generator_output():
+    text = XML.read_text(encoding="utf-8")
+    assert text.count('<control type="group" id="9204">') == 1 and text.count('id="9206"') == 1

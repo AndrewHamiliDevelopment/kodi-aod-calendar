@@ -3,7 +3,9 @@
 Runs in its own script process. It only READS player state, through PlaybackReader (is_playing, and with the
 opt-in music setting playing_kind and now_playing); it never starts, stops or changes anything that plays
 (rules 4/5, spec section 2). The music band (aod/music_band.py, XML group 9400) is updated every tick and lives
-inside root group 9000, so the burn-in shift moves it with the rest of the XML content.
+inside root group 9000, so the burn-in shift moves it with the rest of the XML content. The Claude status strip
+(aod/status_strip.py, XML group 9410) is the same kind of band on the right; it reads the one window property the service
+publishes (ipc.read_claude_status) on this window's own tick.
 """
 from __future__ import annotations
 
@@ -23,10 +25,12 @@ from resources.lib.aod import formats, ringing
 from resources.lib.aod.controller import AodController, TickResult, view_textures
 from resources.lib.aod.music_band import MusicBand
 from resources.lib.aod.music_settings import MusicSettingsReader
+from resources.lib.aod.status_strip import StatusStrip
 from resources.lib.aod.modes_analog import (AnalogMode, ID_CAP as ID_ANALOG_CAP, ID_DATE as ID_ANALOG_DATE,
                                             ID_DIAL as ID_ANALOG_DIAL, ID_HOUR as ID_ANALOG_HOUR,
                                             ID_MINUTE as ID_ANALOG_MINUTE, ID_SECOND as ID_ANALOG_SECOND)
-from resources.lib.aod.modes_calendar import CalendarMode, ID_GROUP as ID_CALENDAR
+from resources.lib.aod.modes_calendar import (CalendarMode, ID_GROUP as ID_CALENDAR, ViewOverride,
+                                              direction_for_action)
 from resources.lib.aod.modes_custom import LayerRenderer, RenderContext, make_resolver, select_layers
 from resources.lib.media import Media
 from resources.lib.playback import PlaybackReader
@@ -102,8 +106,10 @@ class AodWindow(xbmcgui.WindowXML):
         self._controller: Optional[AodController] = None
         self._monitor: Optional[_AodMonitor] = None
         self._band: Optional[MusicBand] = None         # now-playing text and cover art (group 9400)
+        self._strip: Optional[StatusStrip] = None      # the Claude agent status line (group 9410)
         self._analog: Optional[AnalogMode] = None
         self._calendar: Optional[CalendarMode] = None
+        self._view_override = ViewOverride()           # the calendar view chosen with the remote: lives and dies with this window
         self._layers: Optional[LayerRenderer] = None   # digital and custom modes
         self._layer_alarms: list = []                  # the alarms of the last view, for the next-alarm line
         self._names: Optional[formats.Names] = None
@@ -129,6 +135,9 @@ class AodWindow(xbmcgui.WindowXML):
                 band = self._band
                 if band is not None:            # the XML controls and window properties may have been rebuilt
                     self._safe("music band", band.reset, None)
+                strip = self._strip
+                if strip is not None:
+                    self._safe("claude strip", strip.reset, None)
                 self.setProperty("ringing", "true" if self._ringing else "")
                 x, y = self._controller.current_offset()
                 self.getControl(ID_ROOT).setPosition(x, y)
@@ -150,6 +159,7 @@ class AodWindow(xbmcgui.WindowXML):
                 playing_kind=reader.playing_kind, read_music=MusicSettingsReader().read,
                 screensaver=self._screensaver)
             self._band = MusicBand(self, reader.now_playing)
+            self._strip = StatusStrip(self, ipc.read_claude_status)
             self.apply_view()
             self._monitor = _AodMonitor(self)
             ipc.publish_aod_open(True)
@@ -183,8 +193,18 @@ class AodWindow(xbmcgui.WindowXML):
                 self._ringing_action(action_id)
             elif self._screensaver or action_id in CLOSE_ACTIONS:
                 self.close()          # as the screensaver, any input wakes (Kodi also stops the script, see _run)
+            else:
+                self._switch_calendar_view(action_id)     # Left/Right in the calendar; every other key does nothing
         except Exception:
             log.error("AOD action handler failed: %s", traceback.format_exc())
+
+    def _switch_calendar_view(self, action_id) -> None:
+        """Left/Right cycle the calendar view; only reached as a program (not the screensaver) and not ringing. Does
+        nothing outside calendar mode (no CalendarMode then) and while a web preview is up (CalendarMode refuses)."""
+        direction = direction_for_action(action_id)
+        calendar_mode = self._calendar
+        if direction is not None and calendar_mode is not None:
+            calendar_mode.switch(direction, datetime.now())
 
     def onClick(self, controlId):
         try:
@@ -328,9 +348,10 @@ class AodWindow(xbmcgui.WindowXML):
                 if self._calendar is None:
                     self._calendar = CalendarMode(self, view["calendar"], alarms=view["alarms"],
                                                   read_snooze=ipc.read_snooze, addon_dir=self._addon_path,
-                                                  reader=self._cache_reader(),
-                                                  dim_level=view["dim_level"])
-                self._calendar.apply(view["calendar"], view["alarms"], dim_level=view["dim_level"])
+                                                  reader=self._cache_reader(), read_polled=ipc.read_calendar_polled,
+                                                  dim_level=view["dim_level"], override=self._view_override)
+                self._calendar.apply(view["calendar"], view["alarms"], dim_level=view["dim_level"],
+                                     previewing=self._controller.preview_active())
         except Exception:
             log.error("AOD calendar mode failed: %s", traceback.format_exc())
         if mode in LAYER_MODES:
@@ -490,6 +511,9 @@ class AodWindow(xbmcgui.WindowXML):
         band = self._band
         if band is not None and result is not None and not result.close:
             self._safe("music band", lambda: band.tick(result.music, result.playing_kind, result.ringing), None)
+        strip = self._strip
+        if strip is not None and result is not None and not result.close:
+            self._safe("claude strip", lambda: strip.tick(bool(result.ringing)), None)
         analog = self._analog
         if analog is not None:
             try:

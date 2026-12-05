@@ -550,9 +550,9 @@ def test_build_writes_a_version_1_config_back_as_the_current_version(tmp_path):
     cfg["version"] = 1
     path.write_text(json.dumps(cfg))
     services = service.build(str(tmp_path), FakeKodi(), now=clock_at(6, 0), ui=FakeUi())
-    assert services.store.get()["version"] == 2
-    assert json.loads(path.read_text())["version"] == 2                  # on disk too, before any save
-    assert json.loads((tmp_path / "config.json.last_good").read_text())["version"] == 2
+    assert services.store.get()["version"] == config.CURRENT_VERSION
+    assert json.loads(path.read_text())["version"] == config.CURRENT_VERSION                  # on disk too, before any save
+    assert json.loads((tmp_path / "config.json.last_good").read_text())["version"] == config.CURRENT_VERSION
     assert len(json.loads(path.read_text())["alarms"]) == 1
 
 

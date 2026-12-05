@@ -7,7 +7,7 @@ import {
 } from './preview.js';
 import {
   SAMPLE_CAPTION, FIRST_DAYS, alpha, WHITE, NOW_LINE, ALARM, label, rect, pill, sampleFeeds, hasSamples, clockText, layoutColumns, hourLabel, halfHourLabel,
-  halfLabelsFit, gridLine, gridLabel,
+  halfLabelsFit, gridLine, gridLabel, sampleStamp,
 } from './calendar_draw.js';
 import { weekControls } from './calendar_week.js';
 
@@ -79,6 +79,7 @@ export function monthControls(cfg, now, alarms, nextAlarm, snoozeUntilIso, dim =
     });
     if (colors.length > MAX_PILLS) list.push(label(x + MONTH.cellW - 96, y + 4, 84, 40, `+${colors.length - MAX_PILLS}`, 26, 'right', alpha('CC')));
   });
+  list.push(...sampleStamp(cfg));
   return list;
 }
 
@@ -149,6 +150,7 @@ export function dayControls(cfg, now, nextAlarm, snoozeUntilIso, dim = 0) {
   const nowY = y(DAY.lead);
   list.push(rect(DAY.gridLeft - 8, nowY - 1, DAY.right - DAY.gridLeft + 8, 3, NOW_LINE, 1, 0));
   list.push(rect(DAY.gridLeft - 14, nowY - 7, 14, 14, NOW_LINE, 1, 7));
+  list.push(...sampleStamp(cfg));
   return list;
 }
 

@@ -73,6 +73,11 @@ class Surface:
     def label(self, cid: int, text: str) -> bool:
         return self.do("label %d" % cid, lambda: self.control(cid).setLabel(formats.neutralise_label(text)))
 
+    def markup_label(self, cid: int, text: str) -> bool:
+        """Set a label whose text is ALREADY safe markup (calendar_layout.stamp_markup). Everything else goes through
+        `label`, which strips `[` and `]`; this is the only caller that must keep them."""
+        return self.do("label %d" % cid, lambda: self.control(cid).setLabel(text if isinstance(text, str) else ""))
+
     def show(self, cid: int, flag: bool) -> bool:
         return self.do("visibility %d" % cid, lambda: self.control(cid).setVisible(bool(flag)))
 
@@ -161,6 +166,7 @@ def _prepare_key(surface: Surface, tex: Textures, img_first: int, lbl_first: int
 class MonthView:
     name = "month"
     header_ids = (g.M_TIME, g.M_DATE, g.M_NEXT)
+    stamp_id = g.M_STAMP
 
     def __init__(self, surface: Surface) -> None:
         self._s = surface
@@ -266,6 +272,7 @@ class MonthView:
 class DayView:
     name = "day"
     header_ids = (g.D_TIME, g.D_DATE, g.D_NEXT)
+    stamp_id = g.D_STAMP
 
     def __init__(self, surface: Surface) -> None:
         self._s = surface
@@ -387,6 +394,7 @@ class WeekView:
     """Seven day columns under one time axis fitted to the week's timed events (see calendar_layout, "the week view")."""
     name = "week"
     header_ids = (g.W_TIME, g.W_DATE, g.W_NEXT)
+    stamp_id = g.W_STAMP
 
     def __init__(self, surface: Surface) -> None:
         self._s = surface

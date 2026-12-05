@@ -360,6 +360,33 @@ def test_the_music_section_needs_no_change_to_index_html():
     assert "music-band" in css and "music-tag" not in css
 
 
+CLAUDE_MODULES = ("claude_model.js", "claude_errors.js", "claude_status_text.js", "claude_refresh.js", "claude_token.js",
+                  "claude_form.js", "claude_status_view.js", "claude_test.js", "claude_layout.js", "claude_panel.js",
+                  "claude_strip_text.js", "claude_preview.js", "claude_sample.js")
+
+
+def test_the_claude_modules_exist_are_small_and_display_js_only_hooks_in():
+    for name in CLAUDE_MODULES:
+        lines = (WEB / "js" / name).read_text(encoding="utf-8").count("\n")
+        assert lines <= 400, "%s has %d lines" % (name, lines)
+    display = (WEB / "js" / "display.js").read_text(encoding="utf-8")
+    assert "createClaudePanel" in display and "api/claude-bridge" not in display
+    assert display.count("\n") <= 480, "display.js must stay a thin hook, it has %d lines" % display.count("\n")
+    view = (WEB / "js" / "preview_view.js").read_text(encoding="utf-8")
+    assert "createClaudeSample" in view and "STRIP_CAPTION" in view
+    assert "/api/claude-bridge" in (WEB / "js" / "claude_panel.js").read_text(encoding="utf-8")
+
+
+def test_the_claude_panel_needs_no_change_to_index_html_and_never_stores_the_token():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert "claude" not in html.lower()          # it is built by js/claude_panel.js inside the Display tab
+    for name in CLAUDE_MODULES:
+        text = (WEB / "js" / name).read_text(encoding="utf-8")
+        assert not re.search(r"(?:local|session)Storage|document\.cookie|console\.", text), name
+    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
+    assert "claude-band" in css and "claude-status" in css
+
+
 def test_the_sample_is_marked_outside_the_preview_box():
     """No overlay element may sit on the preview (it hides clock digits in custom layouts and is not on the device):
     the box holds exactly stage, band, dim, and a caption under the box says the band is a sample."""
@@ -484,7 +511,7 @@ def test_server_serves_the_ui_with_types_and_csp(served):
     for rel in ("preview.js", "display.js", "api.js", "status.js", "tabs.js", "alarms.js", "alarm_form.js", "alarm_editor.js",
                 "sounds.js", "playback_options.js", "limits.js", "upload.js", "custom.js", "custom_form.js", "custom_model.js",
                 "ascii.js", "ascii_editor.js", "images.js", "media_model.js", "media_picker.js", "media_upload.js",
-                "music_model.js", "music_preview.js", "music_sample.js", "music_panel.js"):
+                "music_model.js", "music_preview.js", "music_sample.js", "music_panel.js", *CLAUDE_MODULES):
         status, headers, _ = fetch(served, "/js/" + rel)
         assert status == 200 and headers["Content-Type"].startswith("text/javascript"), rel
 

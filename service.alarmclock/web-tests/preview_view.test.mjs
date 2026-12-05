@@ -11,8 +11,8 @@ async function rig(fetchControls = async () => ({ controls: [] })) {
   const { createPreviewView } = await import('../resources/web/js/preview_view.js');
   const view = createPreviewView({ fetchControls, clock: () => new Date(2026, 10, 16, 6, 30, 5) });
   const box = view.el.childNodes[0];
-  const [bg, stage, band, dim] = box.childNodes;
-  return { view, box, bg, stage, band, dim, restore, caption: view.el.childNodes[1], covered: view.el.childNodes[2] };
+  const [bg, stage, strip, band, dim] = box.childNodes;
+  return { view, box, bg, stage, strip, band, dim, restore, caption: view.el.childNodes[1], covered: view.el.childNodes[2] };
 }
 
 const draftFor = (mode, background = { type: 'solid', value: '#102030' }, extra = {}) => ({
@@ -25,10 +25,10 @@ const draftFor = (mode, background = { type: 'solid', value: '#102030' }, extra 
   ...extra,
 });
 
-test('the box holds background, stage, band and dim, in that order', async () => {
+test('the box holds background, stage, the Claude line, the band and dim, in that order', async () => {
   const r = await rig();
   try {
-    assert.deepEqual(r.box.childNodes.map((n) => n.className), ['preview-bg', 'preview-stage', 'music-band', 'preview-dim']);
+    assert.deepEqual(r.box.childNodes.map((n) => n.className), ['preview-bg', 'preview-stage', 'claude-band', 'music-band', 'preview-dim']);
   } finally { r.restore(); }
 });
 
