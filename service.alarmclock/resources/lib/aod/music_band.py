@@ -3,7 +3,7 @@
 Two parts:
  * `plan_band` is pure: music settings, the playing kind and the track in, a `BandView` (what to show) out;
  * `MusicBand` applies a view to the window's XML controls (group 9400 of aod.xml) and only touches Kodi when
-   something changed, so a steady tick makes no control call. It reads the track through the injected
+   something changed, so a steady tick makes no control call (setting the same label again would restart its scroll). It reads the track through the injected
    `read_now_playing` (PlaybackReader.now_playing: read-only) at most once per `READ_SECONDS`, and only while the
    band is enabled, audio plays and no alarm rings.
 
@@ -35,13 +35,16 @@ TEXT_LEFT = COVER_LEFT                                  # the text moves left wh
 TEXT_WIDTH, LINE_HEIGHT = 460, 44                       # right edge 656: clear of the analog dial rim (x >= 661)
 TITLE_TOP, LINE_TOP = 930, 974
 
-TEXT_CHARS = 24       # longest text line handed to Kodi (about what fits TEXT_WIDTH at font37)
+TEXT_MAX_CHARS = 200  # safety cap on a text line handed to Kodi; normal text is passed whole and Kodi scrolls what does not fit
+SCROLL_SPEED = 40     # label scroll speed in px/s (aod.xml `<scrollspeed>` of labels 9402 and 9403)
+SCROLL_SUFFIX = "   \u2022   "   # gap between the end of a scrolling line and its restart (aod.xml `<scrollsuffix>`)
 READ_SECONDS = 2.0    # now_playing is read at most this often
 
 
-def _clip(text: str, limit: int = TEXT_CHARS) -> str:
-    """Single line for a Kodi label: brackets become parentheses (so a title can never inject label markup such
-    as $INFO[...] or [COLOR]), clipped with "..."."""
+def _clip(text: str, limit: int = TEXT_MAX_CHARS) -> str:
+    """Text for a Kodi label: brackets become parentheses (so a title can never inject label markup such as
+    $INFO[...] or [COLOR]). The text is NOT shortened to the label width: the label scrolls what does not fit. Only an
+    absurdly long value (above `limit`) is cut, with "..."."""
     text = formats.neutralise_label(text)
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 

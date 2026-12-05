@@ -683,3 +683,26 @@ def test_screensaver_mode_closes_on_video_but_not_while_ringing_and_reports_ring
 def test_screensaver_default_is_off_so_the_normal_cadence_is_unchanged():
     p = Ports()
     assert p.controller(auto_opened=True).tick().reset_screensaver is True
+
+
+def test_preview_active_follows_the_preview_laid_over_the_saved_config():
+    p = Ports()
+    c, state = preview_controller(p, {"mode": "calendar"})
+    assert c.preview_active() is True
+    state["preview"] = None
+    assert c.preview_active() is True                   # as of the last load: a reload (or the expiry check) updates it
+    c.reload()
+    assert c.preview_active() is False
+    state["preview"] = {}
+    c.reload()
+    assert c.preview_active() is False                  # an empty preview is none
+    state["preview"] = {"calendar": {"view": "week"}}
+    c.reload()
+    assert c.preview_active() is True
+
+
+def test_preview_active_is_false_without_a_preview_reader():
+    p = Ports()
+    c = AodController(auto_opened=False, is_playing=p.is_playing, read_ringing=p.read_ringing,
+                      read_config=p.read_config, now=p.clock)
+    assert c.preview_active() is False

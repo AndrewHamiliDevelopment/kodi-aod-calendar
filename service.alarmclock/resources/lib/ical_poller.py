@@ -11,6 +11,11 @@ Who does what
  * A feed that fails is retried after 60 s, 120 s, 240 s ... never later than its own poll interval, and keeps its last
    good events meanwhile. A 304 (not modified) counts as a success.
  * A manual refresh only makes a feed due now (at least MIN_REFRESH_GAP seconds after its previous fetch).
+ * After every step the poller summarizes the freshness for the TV ("Updated 09:29") and hands it to the injected
+   `publish(last_ok, failing)` callback, only when it changed: `last_ok` is the newest successful poll (a 304 and an
+   unchanged result count) across the enabled feeds, `failing` how many enabled feeds failed their latest attempt. The
+   cache file rewrites its stamps only hourly (TOUCH_SECONDS), so this callback is the live path. It is never called
+   with the lock held, and a callback that raises is logged once and tried again on the next step.
 
 Time: due times are monotonic seconds (`mono`); stamps shown to people (`last_ok`, `next_poll`, `generated_at`) are naive
 device-local ISO strings from `wall`.
@@ -84,7 +89,8 @@ class CalendarPoller:
                  mono: Callable[[], float] = time.monotonic,
                  wall: Callable[[], datetime] = datetime.now,
                  local_tz: Optional[tzinfo] = None,
-                 spawn: Optional[Spawn] = None) -> None:
+                 spawn: Optional[Spawn] = None,
+                 publish: Optional[Callable[[Optional[str], int], None]] = None) -> None:
         self._get_feeds = get_feeds
         self._cache_path = cache_path
         self._fetch = fetch
@@ -92,6 +98,9 @@ class CalendarPoller:
         self._wall = wall
         self._local_tz = local_tz
         self._spawn = spawn if spawn is not None else self._spawn_thread
+        self._publish = publish if publish is not None else (lambda last_ok, failing: None)
+        self._published = None              # type: Optional[Tuple[Optional[str], int]]   # what the callback last accepted
+        self._publish_failing = False
         self._cond = threading.Condition(threading.Lock())     # guards everything below
         self._cache_lock = threading.Lock()                    # one cache write at a time
         self._feeds = {}                    # type: Dict[str, _Feed]
@@ -233,9 +242,33 @@ class CalendarPoller:
             wait = min([MAX_WAIT] + [max(0.05, w) for w in waits])
             if self._touch_pending and self._last_write is not None:
                 wait = min(wait, max(0.05, self._last_write + TOUCH_SECONDS - now))
+            summary = self._summary()
         if document is not None:
             self._write(document, version, now)
+        self._publish_summary(summary)
         return wait
+
+    def _summary(self) -> Tuple[Optional[str], int]:
+        """(newest `last_ok` of the enabled feeds, how many of them failed their latest attempt), lock held. The feed
+        table holds enabled feeds only. A feed that never succeeded and failed counts as failing; a stamp that is not a
+        naive ISO time (a hand-edited cache) is ignored."""
+        stamps = [f.last_ok for f in self._feeds.values() if _naive_iso(f.last_ok)]
+        failing = sum(1 for f in self._feeds.values() if f.last_error is not None)
+        return (max(stamps) if stamps else None), failing
+
+    def _publish_summary(self, summary: Tuple[Optional[str], int]) -> None:
+        """Hand the summary to the callback when it differs from the one it last accepted. Never raises."""
+        if summary == self._published:
+            return
+        try:
+            self._publish(*summary)
+        except Exception:  # noqa: BLE001  (a broken sink must not stop the scheduler; it is tried again next step)
+            if not self._publish_failing:
+                self._publish_failing = True
+                log.error("cannot publish the calendar update stamp: %s", traceback.format_exc())
+            return
+        self._publish_failing = False
+        self._published = summary
 
     def _take_config_dirty(self) -> bool:
         with self._cond:
@@ -470,6 +503,15 @@ class CalendarPoller:
 
 def _iso(value: datetime) -> str:
     return value.replace(microsecond=0).isoformat()
+
+
+def _naive_iso(value: Any) -> bool:
+    """True for a naive ISO date-time string (what `_iso` writes); the stamps are compared as text, which is only
+    right for that one shape."""
+    try:
+        return isinstance(value, str) and datetime.fromisoformat(value).tzinfo is None and len(value) == 19
+    except ValueError:
+        return False
 
 
 def _short(message: str, url: str) -> str:

@@ -306,6 +306,38 @@ Small SPA built to static files committed under `resources/web/` (vanilla JS or 
 - **Display:** mode picker with thumbnails; per-mode settings panel; **live preview** in a 16:9 box scaled from 1920x1080
 - **Custom:** template picker and parameters; media upload; ASCII textarea with monospace preview; later, the drag-and-drop canvas with a numeric X/Y fallback for touch
 - **Status header:** next alarm, ringing state, connection state
+- **Display, Claude status card:** the settings of the Claude agent bridge (section 16), see 9.1
+
+### 9.1 Claude status card (Display tab)
+
+A card below "Music playback" with its own Save and Discard (like the music card, and counted by the Display tab's unsaved-changes
+question). It uses only the three routes of 16.3 and builds nothing server-side.
+
+- **Fields:** the on/off switch, the bridge address, the token, "ask every" (2 to 60 s) and "show offline after" (10 to 300 s, at least
+  twice the first). The page checks the same ranges and the same rules before it sends, and shows the server's 422 text on the field it
+  names. Project aliases are **not** edited here: they live in the bridge's own configuration (the card says so).
+- **Request body:** the PUT is a merge and the page sends only what changed. `token` is sent only when one was typed, `has_token` and
+  `status` never; so a Save that does not touch the token keeps the saved one.
+- **The token is write-only:** the field is never filled in, the page shows "A token is saved" with **Replace token** and **Clear token**,
+  reads the field only when a request is made, empties it after a successful Save and keeps it in no variable, storage, URL, attribute,
+  log or error text. A refused request leaves the typed text in the field so it need not be typed again.
+- **Order rules shown on the page:** changing the address asks for the token again (no way to keep the saved one while the address
+  differs; putting the old address back puts the field away again). Turning it off is what lets the address be cleared; **Clear token** on
+  a bridge that is on asks first and sends `clear_token: true` with `enabled: false` in one request.
+- **Check connection:** `POST /api/claude-bridge/test` with a changed address and a typed token only (nothing else; `{}` uses the saved
+  ones), so the form can be checked before it is saved. Off while a check runs and for 2 s after (409 and 429 are explained, 429 counts
+  down from `Retry-After`; 503 says the service is not running). It shows ok / the bridge's own source / the counts, or the reason with the
+  fixed sentence (a 421 names the `host:port` to list in `allowedHosts`; a TLS error says plain http on a trusted LAN is the supported mode).
+- **Status block:** polling state in words, last good answer, last check, the bridge's own source, the problem sentence, the six counts and
+  what the TV shows, from `GET /api/claude-bridge`. It is read when the card opens, then every 10 s (every 2 s while a fetch is in flight
+  and for a few looks after a Save), one request at a time, and not at all while the page is hidden or the Display tab is left. A refresh
+  changes the status block only, never what is being typed.
+- **Preview:** while the switch is on, the preview shows a **sample** of the TV's Claude line (a menu picks needs you, failed, working, idle,
+  status unknown or offline), with a caption under the box saying it is a sample. The wording and the position are an assumption about
+  the TV skin, kept in one table (`js/claude_strip_text.js`, `js/claude_preview.js`) so they can be aligned with it.
+- **Dev server:** `tools/dev_server.py` answers the three routes with a stub poller; the scenario comes from the host name of the address
+  (`unauthorized.bridge.local`, `misdirected.local`, `tls.local`, `sourceerror.local`, `slow.local`, `closed.local`, ...), the token
+  `wrong-token`, or `ALARMCLOCK_DEV_CLAUDE=<scenario>` for the whole run (list in the docstring of the tool).
 
 ---
 
@@ -575,7 +607,10 @@ start time and the title, `09:30 Standup` (12h: `9:30am Standup`); an all-day ev
 Text is cleaned of control characters, truncated with an ellipsis to what the pill's width holds (`CHAR_PX` pixels per character, a
 conservative estimate: the time is never cut, the title is) and has `[` and `]` replaced by `(` and `)` (`formats.neutralise_label`).
 The font is the smallest the active skin offers: `FONT_SMALL = "font10"` (Estuary; about 20 px, **assumed**, see the device checks).
-No pill is shorter than `PILL_MIN_H = 28` px (one text line plus its descenders, the label is vertically centred in its pill).
+No pill is shorter than `PILL_MIN_H = 30` px (one text line plus at least 2 px under the descenders). The label is vertically centred in its
+pill and then moved `TEXT_NUDGE_Y = 2` px up (`calendar_layout.text_rect`; the label has no background, so it may reach above the pill). On the
+device 1.2.0's 28 px pills had 0 px under the "y" of "Busy"; the model used by the tests is "glyphs fill a 28 px box centred in the label", which
+gives 3 px for a 30 px pill. The all-day pills, the week's all-day pills and the color key are 30 px as well.
 
 **Text color under the dim overlay (the exact rule; the web preview mirrors it).** The AOD dims everything with a black image drawn over
 the whole window (control 9004) whose alpha is the common `dim_level` *d* (0.0 to 1.0, default 0.6), so every channel on screen is
@@ -601,18 +636,19 @@ config default (0.6).
 
 **Month view** (`view: "month"`). Header row: the month name left; next alarm, date and time right (`font45`/`font37`, smaller than the old
 right pane). Weekday names, then a full-width grid of 7 columns of 240 px (x 144 to 1824; week numbers use the gutter at x 96 to 140) and
-6 rows (y 184 to 876, always 42 cells; padding cells have no box). Each day box: the day number small at the top left, a small `+N`
-right-aligned on the same line when there are more events than the cap, and up to `MONTH_CAP = 3` pills of 28 px (the number line is 22 px; all-day events first,
+6 rows (y 182 to 886 with a 118 px pitch, always 42 cells; padding cells have no box). Each day box: the day number small at the top left, a small `+N`
+right-aligned on the same line when there are more events than the cap, and up to `MONTH_CAP = 3` pills of 30 px (the number line is 20 px, the pill gap 2 px, the cell 114 px: 20 + 3 x 30 + 2 x 2 = 114; all-day events first,
 then by start time; with more events than the cap, `+N` counts the ones not shown). A multi-day event is a pill on every day it covers.
 Today's box is highlighted (`40FFFFFF`), `mark_alarm_days` puts a small amber (`#FFB000`, reserved) square after the day number,
 `week_numbers` (Monday-first only) and `first_day` work as before. Redrawn when the date, the config, the alarms or the cache change.
 
 **Day view** (`view: "day"`, the default). Header: time, date, next alarm. A row of small all-day pills (today's all-day events, at most
-8, `+N` after the last one that fits) at y 116. The timeline (y 156 to 876, 1 px per minute) covers **12 hours starting 1 hour before the
+8, `+N` after the last one that fits) at y 112 (30 px). The timeline (y 156 to 876, 1 px per minute) covers **12 hours starting 1 hour before the
 current minute**, so the window slides up one pixel a minute and "now" is always at y 216 (a 3 px red line, `NOW_TINT`). Hour lines and
-labels on the left (`09:00`, 12h `9am`) move with the window; a fainter line (`HALF_LINE_TINT`) marks every :30 between them (up to 12). A
-timed event is a pill from its start for its duration (height in
-proportion, never shorter than 30 minutes = a 28 px pill), clipped to the window; when the window reaches past midnight it shows the
+labels on the left (`09:00`, 12h `9am`) move with the window; between them every :30 has its own line (`HALF_LINE_TINT`, fainter than the
+hour line) and its own label (`09:30`, 12h `9:30am`, in `HALF_LABEL_COLOR`, dimmer than the hour labels; up to 12 of each; see "Half-hour grid"
+below). A timed event is a pill from its start for its duration (height in
+proportion, never shorter than 30 minutes = a 30 px pill with no gap, so back-to-back 30 minute events still share one column), clipped to the window; when the window reaches past midnight it shows the
 next day's events too (the all-day row and the date roll over at midnight). Events whose drawn extents overlap form a cluster and sit
 side by side in up to `DAY_COLUMNS = 3` columns (first free column in start order; a cluster's pills share the full width); events that
 would need a fourth column, and any beyond the pool of `DAY_POOL = 30` pills, are not drawn but counted: a `+N` per hour band at the right
@@ -624,15 +660,16 @@ the range is `23 – 29 November` inside a month and `30 Nov – 6 Dec` across t
 `  ·  Week 48` (ISO week) when `week_numbers` is on and `first_day` is `mon`. *Day header row* (y 114): `Mon 23` over each column of 234 px
 (x 186 to 1824; the hour labels use x 96 to 176); today's column is tinted from its header down to the bottom of the grid (`40FFFFFF`),
 and with `mark_alarm_days` a day on which an enabled alarm fires gets the amber (`#FFB000`) square at the right end of its header
-(`calendar_grid.alarm_dates`, which also feeds the month markers). *All-day row* (y 148, 28 px): one pill per day with that day's first
+(`calendar_grid.alarm_dates`, which also feeds the month markers). *All-day row* (y 148, 30 px): one pill per day with that day's first
 all-day event (the cache order); with more, the pill gets narrower and a right-aligned `+N` sits in the same column. A multi-day event
 is a pill on every day it covers. *Time grid* (y 184 to 876, so it ends above the color key at 890 and the music band at 930): an hour
-line and label (`08:00`, 12h `8am`) on every hour and a fainter line (`HALF_LINE_TINT`) at every :30, up to 25 and 24 of them.
+line and label (`08:00`, 12h `8am`) on every hour (up to 25) and a fainter line (`HALF_LINE_TINT`) at every :30 (up to 24), with a :30 label
+(`08:30`, 12h `8:30am`) next to each line **when the range is 12 hours or shorter** (up to 13 labels; see "Half-hour grid").
 **The visible range is fitted to the week's timed events** (`calendar_layout.week_range`): from the earliest start to the latest end of
 the week, each event clipped to its own day (an event over midnight counts to 24:00 on the first day and from 00:00 on the next),
 rounded out to the half hour; at least 8 hours (a shorter span is widened around the events, centred, then moved inside 00:00 to 24:00),
 at most 24, and 08:00 to 18:00 for a week without timed events. The scale is the grid's 692 px over the range (1.15 px a minute for
-10 hours, 0.48 for 24). *Pills* are placed by start with a height in proportion to the duration but never below 28 px
+10 hours, 0.48 for 24). *Pills* are placed by start with a height in proportion to the duration but never below 30 px
 (`MIN_EXTENT_PX` = 30 px on the axis; at 0.48 px a minute that is 62 minutes); the same `plan_timed` as the day view decides the columns,
 with each day planned on its own: up to `WEEK_DAY_COLUMNS = 2` overlapping events side by side, up to `WEEK_DAY_POOL = 8` pills a day;
 what does not fit becomes a `+N` at its hour in that day's column (up to 4 hour bands a day, the rest merge into the last), and a column
@@ -640,6 +677,26 @@ with a `+N` keeps a strip of 40 px free for it. The text is `09:30 Busy`, shorte
 the title would fit (two side by side), just the time. *Now line*: red, 3 px, in today's column only and only while now is inside the
 range, moved once a minute. The color key works as in the other views. Redrawn when the minute, the date (and so the week), the config,
 the alarms or the cache change; the header date text is written by the mode every tick.
+
+**Half-hour grid (tints and the label rule; the web preview mirrors both).** The lines and labels are under the dim overlay like everything
+else, so what reaches the eye on a black background is `alpha * 255 * (1 - dim)` per channel (`calendar_layout.shown_level`). At the default
+dim 0.6 (factor 0.4):
+
+| Element | Tint | Shown as RGB at dim 0.6 | 1.2.0 |
+|---|---|---|---|
+| hour line (`LINE_TINT`) | `50FFFFFF` | 32 | `26FFFFFF` = 15 |
+| half-hour line (`HALF_LINE_TINT`) | `30FFFFFF` | 19 | `1AFFFFFF` = 10 (invisible on the device) |
+| hour label (`SOFT`) | `CCFFFFFF` | 82 | unchanged |
+| :30 label (`HALF_LABEL_COLOR`) | `A0FFFFFF` | 64 (78 % of the hour label) | none |
+
+The :30 line is now clearer than 1.2.0's hour line (19 against 15) and the hour line stays clearly apart from it (32 against 19; labels differ
+too). The :30 label is `half_label(when, time_format)`: `09:30`, 12h `9:30am` (the hour label's style with the minutes). It sits in the hour
+label column (x 96 to 176, right-aligned, 24 px tall, centred on its line). **Density rule:** `:30` labels are drawn only when a half hour is at
+least `HALF_LABEL_MIN_PX = 28` px tall on the axis (`calendar_layout.half_labels_shown(px_per_minute)`: `px_per_minute * 30 >= 28`); otherwise
+only the :30 labels are hidden and the :30 lines stay. The day view (1 px a minute = 30 px) always shows them; the week view shows them for
+ranges up to 12 hours (692 / 720 x 30 = 28.8 px) and hides them from 12.5 hours (27.7 px), so 24 h ranges keep just the 25 hour labels.
+The pools hold the most that can be shown: 12 day labels (9720-9731, one per :30 mark of a 12 h window) and 13 week labels (11150-11162, a 12 h
+range that starts on a :30).
 
 **Color key.** With two or more enabled feeds a row under the grid or timeline (y 890, above the music band at 930) shows each calendar's
 name in a pill of its color, left to right (names are shortened step by step until all fit). The key is built from the config's enabled
@@ -650,7 +707,7 @@ reports a replaced file; a missing file is an empty calendar and both views rend
 control call is guarded, a failure is logged once per control until it works again, and a failed redraw is retried on the next tick.
 
 **Control ids** (group 9200 holds the month group 9201, the day group 9202 and the week group 9203; the rest are in `calendar_geometry.py`;
-9000 - 9199 and 9400 - 9403 belong to the window, the analog clock, the ringing UI and the music band):
+9000 - 9199, 9400 - 9403 and 9410 - 9412 belong to the window, the analog clock, the ringing UI, the music band and the Claude status strip):
 
 | Range | Month view | Day view | Week view |
 |---|---|---|---|
@@ -658,8 +715,9 @@ control call is guarded, a failure is logged once per control until it works aga
 | 9250 - 9395 | | time, date, next 9250-9252, now line 9253, all-day pill images 9260-9267, labels 9270-9277, all-day `+N` 9278, hour lines 9280-9291, hour labels 9292-9303, hour-band `+N` 9304-9316, timed pill images 9320-9349 and labels 9350-9379, color key images 9380-9387 and labels 9388-9395 | |
 | 9500 - 9691 | day boxes 9500-9541, day numbers 9550-9591, `+N` 9600-9641, alarm markers 9650-9691 | | |
 | 9700 - 9711 | | half-hour lines (`:30`) | |
+| 9720 - 9731 | | half-hour (`:30`) labels | |
 | 10100 - 10609 | pill images 10100+ and labels 10400+ (`cell * MONTH_CAP + slot`; room for a cap of 5) | | |
-| 11000 - 11459 | | | time, date, next 11000-11002, now line 11003, today highlight 11004, day headers 11010-11016, alarm markers 11020-11026, all-day pill images 11030-11036, labels 11040-11046, all-day `+N` 11050-11056, hour lines 11060-11084, hour labels 11090-11114, half-hour lines 11120-11143, timed pill images 11200-11255 and labels 11300-11355 (`day * 8 + slot`), per-day `+N` 11400-11427 (`day * 4 + n`), color key images 11440-11447 and labels 11450-11457 |
+| 11000 - 11459 | | | time, date, next 11000-11002, now line 11003, today highlight 11004, day headers 11010-11016, alarm markers 11020-11026, all-day pill images 11030-11036, labels 11040-11046, all-day `+N` 11050-11056, hour lines 11060-11084, hour labels 11090-11114, half-hour lines 11120-11143, `:30` labels 11150-11162, timed pill images 11200-11255 and labels 11300-11355 (`day * 8 + slot`), per-day `+N` 11400-11427 (`day * 4 + n`), color key images 11440-11447 and labels 11450-11457 |
 
 Device checks needed (none of this could be seen on a real screen when it was written):
 
@@ -674,14 +732,280 @@ Device checks needed (none of this could be seen on a real screen when it was wr
    and of a day pill never spills out; three pills and a `+N` fit a day box; 12h strings (`12:15pm Title`) fit.
 5. **Timeline.** The pills move once a minute without flicker; a window across midnight; three overlapping events; the `+N` at an hour; the 1 px hour lines.
 6. **Layout.** The grid and the color key stay above the music band (930) and inside the safe area with the burn-in shift (up to 8 px); the dim level.
-7. **Descenders.** A "y" or "g" must clear the bottom edge of a 28 px pill in all three views (month pills used to be 26 px). If the skin's
-   `FONT_SMALL` is taller than assumed, raise `PILL_MIN_H` (and `NUM_HEIGHT` / `PILL_GAP` for the month cell, 3 pills must still fit in 112 px).
+7. **Descenders.** A "y" or "g" must clear the bottom edge of a 30 px pill by at least 2 px in all three views, key and all-day rows included
+   (1.2.0's 28 px pills had 0 px). If it does not, raise `TEXT_NUDGE_Y` or `PILL_MIN_H` (the month cell is 114 px and holds 3 pills of 30 px
+   exactly: more height needs a smaller `NUM_HEIGHT` or `PILL_GAP`, or a taller `CELL_HEIGHT` / `ROW_PITCH` with the grid still ending above 890)
+   and look at the top of capital letters (the nudge moves the text up).
 8. **Dim-aware text.** At the device's dim level (0.6) check the black/white choice per palette color against the table in this section, and that
    the AOD window passes `dim_level` (an unchanged `window.py` falls back to the default 0.6 whatever the user set).
-9. **Half-hour lines.** Visible but clearly fainter than the hour lines at the device's dim level (`HALF_LINE_TINT` `1AFFFFFF` against `26FFFFFF`).
+9. **Half-hour grid.** At the device's dim level (0.6) measure on a screenshot: hour lines about RGB 32, :30 lines about 19 (1.2.0 measured 15
+   and 10 and was unreadable), hour labels about 82, :30 labels about 64; the :30 labels of the day view (30 px apart) and of a week range of up
+   to 12 h are readable and do not touch the hour labels, and a week with a range over 12 h shows the :30 lines without labels.
 10. **Week view.** The 7 columns of 234 px (headers, today's tint, the amber markers), the all-day row, pills of the minimum height on a 24 h range,
     two side by side with only the time, the `+N` strip, the red now line once a minute, the hour labels of a 24 h range (25 lines, 29 px apart) and
     the last label clear of the color key.
+
+## 16. Claude agent status (service side)
+
+The service can poll a **Claude agent bridge** (contract: `docs/claude-bridge-api.md`, revision 4) on the LAN and tell the
+display how many Claude agents are working, waiting for the user, failed or idle. This section is the service half: the
+settings, the API, the fetcher, the poller and the one window property the display reads. The TV layout that shows it and
+the web page that edits it are separate work and use only what is written here.
+The TV strip is described in 16.9.
+
+### 16.1 Config (`config.json`, version 3)
+
+`CURRENT_VERSION` is now `3`. The v2 to v3 migration adds a top-level `claude_bridge` section and keeps everything else. It is
+**outside `aod`** on purpose: `PUT /api/aod` replaces the whole display section and cannot touch it, and a body that carries a
+`claude_bridge` key inside `aod` has it dropped like any unknown key. Every writer edits only its own section through
+`ConfigStore.update`, so no route can reset it by omission.
+
+```json
+"claude_bridge": { "enabled": false, "url": "", "token": "", "poll_seconds": 5, "stale_after_seconds": 30 }
+```
+
+| Key | Rule |
+|---|---|
+| `enabled` | Boolean, default `false`. The API refuses `true` without a url and a token; a hand-edited file may hold it (the poller then reports `invalid_config`) so that the alarms in the same file are never invalidated. |
+| `url` | `""` (not set) or `scheme://host[:port]`: `http` or `https`, a host name or IP literal (IPv6 in brackets), nothing else (no user info, path, query or fragment), at most 200 characters. Stored lower case. The fetcher asks for the one fixed path `/v1/status` and sends the host and port written here as the `Host` header, so the bridge's `allowedHosts` must list **exactly that** `host[:port]`. |
+| `token` | `""` or 1 to 512 printable ASCII characters, no spaces (the bridge's rule), trimmed. |
+| `poll_seconds` | Integer 2 to 60, default 5. |
+| `stale_after_seconds` | Integer 10 to 300, default 30, and at least twice `poll_seconds`. |
+
+Errors are `claude_bridge.<field>: <rule>` and never contain the url or the token.
+
+### 16.2 The token is a secret
+
+The bridge token is stored in `config.json` (mode 0600, as is `config.json.last_good` and the `.corrupt` copy) as plain text,
+like the web password. It is **write-only**: no route returns it. It is not in `GET /api/state` (the section is returned
+without it), not in the preview sent to the TV, not in the cache, not in a window property, not in a notification, not in a log
+line and not in an exception message. Logs carry only `scheme://host[:port]`, a reason code and a fixed sentence. Window
+properties can be read by other add-ons, so the one property this feature publishes (16.6) holds counts, short cleaned
+aliases and fixed codes only. Plain `http` is for a trusted LAN: the token travels in the clear on it; use `https` when the bridge
+is behind a TLS proxy (certificates are verified).
+
+### 16.3 API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/claude-bridge` | The settings (no token) and the poller's status. |
+| PUT | `/api/claude-bridge` | Change settings. A **merge**: only the fields sent change. |
+| POST | `/api/claude-bridge/test` | One real check of the bridge with the saved or the given url and token. |
+
+`GET` and a successful `PUT` answer 200 with the same shape:
+
+```json
+{ "enabled": true, "url": "http://192.168.1.20:8787", "has_token": true, "poll_seconds": 5, "stale_after_seconds": 30,
+  "status": {
+    "polling": "active", "display_open": true, "fetching": false,
+    "result": "ok", "reason": null, "message": null, "http_status": 200,
+    "last_ok": "2026-12-02T10:15:04", "last_attempt": "2026-12-02T10:15:04", "stale": false,
+    "source": "ok", "source_code": null,
+    "counts": { "working": 2, "needs_you": 1, "idle": 3, "done": 0, "failed": 0, "stopped": 0 },
+    "shows": "ok" } }
+```
+
+`status` is `null` when the service has no poller. Its fields: `polling` is `off` (disabled), `needs_setup` (enabled without a
+url or token), `waiting` (display closed) or `active` (display open); `result` is `null` (no answer yet), `ok`, `source` (the
+bridge answered but its own source has nothing usable) or `error`; `reason` is one of the codes in 16.7 and `message` its fixed
+sentence; `last_ok` and `last_attempt` are naive device-local ISO times; `stale` is true when the last good answer is older than
+`stale_after_seconds`; `source` is `ok`, `degraded`, `off`, `error` or `unknown`; `shows` is what the TV shows (`ok`,
+`source`, `offline`, or `null` for nothing).
+
+`PUT` body: any of `enabled`, `url`, `token`, `poll_seconds`, `stale_after_seconds`, `clear_token`. Unknown fields are 422
+(`has_token` and `status` are read-only). Rules:
+
+ * omit `token` to keep the saved one; send a new one to replace it; `clear_token: true` removes it (it cannot be combined
+   with `token`); an empty or blank `token` is 422, not "no change";
+ * `enabled: true` needs a url and a token after the merge (422 `enabled: set the url and the token first`); so clearing the
+   token or the url of an enabled bridge needs `enabled: false` in the same request;
+ * a **changed `url` needs the `token` sent again** (422 `token: send the token again when the url changes`), so the saved
+   token is never sent to an address it was not saved with. The same address written differently, and clearing the url, need
+   nothing;
+ * 422 `invalid` messages name the field (`claude_bridge.url: must start with http:// or https://`) and never echo the value;
+ * a saved change wakes the poller; a refused one saves nothing and wakes nothing.
+
+`POST /api/claude-bridge/test` takes an optional body `{"url": ..., "token": ...}` (omitted fields use the saved ones; no body is
+fine); the same rule applies: a url that is not the saved one needs the token in the body. It always answers 200 once the values
+are valid:
+
+```json
+{ "ok": true, "reason": null, "message": null, "http_status": 200, "source": "ok", "source_code": null,
+  "counts": { "working": 2, "needs_you": 1, "idle": 0, "done": 0, "failed": 0, "stopped": 0 }, "elapsed_ms": 38 }
+```
+
+`ok` is true when the bridge answered with a valid document, even when its own source is down (`source` says so); otherwise `ok`
+is false and `reason` and `message` say why (a 421 names the `host:port` that was sent: copy that into the bridge's
+`allowedHosts`). With no url or token to use it answers `reason: "invalid_config"` without a request. One check runs at a time
+(409 `busy`) and at most one starts per 2 s (429 `rate_limited`, `Retry-After`); a check takes at most 3 s. Invalid values are 422.
+Without a poller it is 503 `unavailable`. Checking an address makes the device connect to it, so the answer can tell an open
+port from a closed one: the route needs auth like every other, and the limits above bound its use.
+
+### 16.4 The fetcher (`bridge_fetch.py`, `bridge_model.py`)
+
+One `GET /v1/status` (no query string: `detail=summary` is the default) with a hand-written request on a plain socket, so no
+proxy variable, redirect handler or cookie jar can change it. Headers: `Host`, `Authorization: Bearer`, `Accept: application/json`,
+`Accept-Encoding: identity`, `User-Agent`, `Connection: close` and `If-None-Match` when it has an ETag. Limits: **3 s for
+the whole exchange** (the socket timeout is set to the time that is left before every read, at most 0.25 s, and the abort flag is
+looked at each time, so a server that sends one byte a second cannot hold it and neither can a shutdown), 64 KiB of body (a bigger
+`Content-Length` is refused before a byte is read), about 16 KiB of headers. A redirect is never followed (the token cannot go
+elsewhere). Only a host name lookup cannot be interrupted from Python; the poller's watchdog covers it (16.5). The result is a
+small `Snapshot` (counts, up to 12 aliases cut to 24 characters, the source status); the body never leaves the module. Unknown
+fields and unknown states are ignored; a missing count or a wrong type is `bad_response`; a major version above 1 is
+`unsupported_version`. Failures are reduced to a stable code by their type, never by the text of an exception.
+
+Every text from the bridge that can reach the TV (aliases, the source code) goes through `bridge_model.clean_text`: control,
+zero-width, bidirectional and surrogate characters become spaces, `[` and `]` become `(` and `)` (they are Kodi label markup),
+whitespace collapses, and the text is cut to its limit.
+
+### 16.5 The poller (`claude_poller.py`)
+
+One scheduler thread (`alarmclock-claude`, daemon) and one short-lived daemon worker per fetch; the pattern of the calendar poller
+(injected clock, fetch and spawn; a generation counter drops late results). The service builds it with the other services, tells it
+when the config revision changes and stops it with a bounded join.
+
+ * **Display gate.** "Display open" is `ipc.is_aod_window_alive()`: an AOD window is up **and beating** (a flag left by a killed script
+   does not count). Only then is the bridge polled (every `poll_seconds`) and only then is anything published. Opening the
+   display polls at once; closing it clears the property. A disabled poller does nothing; an enabled one looks at the display once a
+   second. Enabling it, or saving a changed url or token, while the display is closed makes **one probe fetch** so the web page can
+   show whether the settings work; after that it waits for the display.
+ * **Backoff.** After a failure the next try is `poll_seconds * 2^(failures-1)` later, at most 60 s, stretched by up to 20 % jitter,
+   and not before a 429's `Retry-After` (at least 10 s without one). A problem that only a settings change fixes (`unauthorized`,
+   `forbidden`, `misdirected_host`, `unsupported_version`, `redirect_refused`, `invalid_config`) is retried **once a minute**: the bridge
+   locks a client out after 10 wrong tokens in 60 s. A changed config retries at once; reopening the display never fetches before the
+   retry time.
+ * **Stale and offline** (what the TV shows, 16.6): a transient failure keeps the last good summary for `stale_after_seconds` after
+   the last good answer, then `offline` with the reason and the time of that answer; a settings problem is `offline` at once; with no
+   answer and no failure yet nothing is published. A 304 counts as fresh. An empty agent list is never published as "idle" unless the
+   bridge's source is `ok` (a `degraded` source with agents is `ok` plus a hint; without agents it is `source`).
+ * **No pile-up.** A fetch is told to give up when the settings change or the service stops, and is written off as a timeout 2 s
+   after its own 3 s deadline; no new fetch starts while a worker is still alive, so a lookup that never returns costs one thread, not
+   one per poll. The scheduler is the only publisher, and publishes only when the summary changed.
+ * **Cost.** A fetch is one short-lived connection to a LAN host (`Connection: close`) and a document of a few hundred bytes to a few
+   KiB; a 304 is a few hundred bytes. The poll cost on the real device is a spike (12) and has not been measured.
+
+### 16.6 What the TV reads (`claude_summary.py`, `ipc.py`)
+
+One window property, `alarmclock.claude_status` (Window 10000), compact JSON, **at most 512 bytes** of UTF-8. Absent means "nothing to
+show": the feature is off or the display is not open. It is cleared at service start, when the display closes, when the feature is
+disabled and when the poller stops. The reader is `ipc.read_claude_status()`, which returns a `claude_summary.Summary` or `None`
+(oversize, not exactly what the writer produces, wrong version: all `None`); it never raises.
+
+```
+{"v":1,"s":"ok","c":[1,0,2,0,3,0],"a":[["Home Server","needs_you"],["Docs","working"]]}
+{"v":1,"s":"ok","c":[0,0,1,0,0,0],"a":[["Agent","working"]],"why":"degraded"}
+{"v":1,"s":"source","c":[0,0,0,0,0,0],"a":[],"why":"error","code":"command_timeout"}
+{"v":1,"s":"offline","c":[0,0,0,0,0,0],"a":[],"why":"unreachable","t":"2026-12-02T10:15"}
+```
+
+| Field | Meaning |
+|---|---|
+| `v` | Format version, `1`. |
+| `s` | What to show. `ok`: fresh data, show `c` and `a`. `source`: the bridge answered but its own source has nothing usable; show "unknown", **never "idle"** (`c` zeros, `a` empty). `offline`: no usable answer; show the reason (`c` zeros, `a` empty). |
+| `c` | Counts in the order `needs_you, failed, working, done, idle, stopped`, each 0 to 9999. |
+| `a` | Up to 12 `[alias, state]` rows, most urgent first (the order of `c`). Cut from the end until the line fits, so `sum(c) - len(a)` agents are not named (`Summary.unnamed`). An alias is 1 to 24 characters, printable, with no brackets or control characters: it can be used in a label as it is. |
+| `why` | `ok`: `"degraded"` (a hint, not an error). `source`: `error`, `off`, `degraded` or `unknown`. `offline`: a reason code (16.7). |
+| `code` | Only with `source`: the bridge's own failure code (for example `command_timeout`), at most 32 characters. |
+| `t` | Only with `offline`: the minute of the last good answer, naive local time, `YYYY-MM-DDTHH:MM`. Left out when there was none. |
+
+`ok` changes only when an agent changes state, so the property is written a few times an hour, not every poll. The reader accepts no
+other key.
+
+### 16.7 Failure codes
+
+| Code | Meaning | Retried |
+|---|---|---|
+| `unauthorized`, `forbidden` | HTTP 401 or 403: the token is wrong, or not allowed | every 60 s |
+| `misdirected_host` | HTTP 421: the bridge's `allowedHosts` does not list the `host:port` written in the url | every 60 s |
+| `unsupported_version` | the bridge's `v` is above 1 | every 60 s |
+| `redirect_refused` | the address answered with a redirect | every 60 s |
+| `invalid_config` | enabled without a url or token | when the config changes |
+| `rate_limited` | HTTP 429 | after its `Retry-After` |
+| `server_error` | HTTP 5xx | backoff |
+| `unreachable` | refused, no route, or the name does not resolve | backoff |
+| `timeout` | no answer within 3 s (or a fetch written off) | backoff |
+| `bad_response` | not a status document, a missing field, a status that is none of the above | backoff |
+| `too_large` | more than 64 KiB | backoff |
+| `tls_error` | `https` with an untrusted or mismatching certificate | backoff |
+| `aborted` | cancelled (shutdown, changed settings); never shown or counted as a failure | in 5 s |
+
+`bridge_model.explain(code, url)` has the fixed English sentence for each (no data from the bridge; a `misdirected_host` sentence
+names the `host:port` that was sent).
+
+### 16.8 Tests
+
+`test_config_claude_bridge.py` (the section, the migration, the file modes), `test_bridge_model.py`, `test_bridge_fetch.py` (against a
+real loopback server: redirects, oversize, slow-drip deadline, abort, proxy variables, no token anywhere), `test_claude_summary.py`,
+`test_ipc_claude.py`, `test_claude_poller.py` (fake clock: gate, backoff, stale, watchdog, secrecy), `test_api_claude_bridge.py` and
+`test_service_claude.py`.
+
+### 16.9 The TV strip (`aod/status_strip.py`, group 9410 of `aod.xml`)
+
+A thin strip at the **bottom right** of the AOD shows what the service published (16.6). It is the mirror of the music band
+(which holds the bottom left, x 96 to 656): the same two rows, y 930 to 974 and 974 to 1018, at **x 1264 to 1824** (560 px, the
+right edge of the safe area; 1264 is 1920 minus the band's 656). Nothing else lives there: the calendar's grid and color key end at
+930, the clock, the date and the alarm line of the built-in modes end at 855, the ringing UI is in the middle, and the opaque
+pixels of the shipped analog dials end at x 1259 in the first row and x 1216 in the second (a test measures all three faces).
+No existing element was moved or resized.
+
+ * **Build.** `plan_strip(summary, now)` is pure (the `Summary` of `ipc.read_claude_status()`, or `None`, and the time in; a
+   `StripView` of two lines and their colors out). `StatusStrip` is the thin driver: the window calls `tick` from its own once-a-second
+   tick, which reads the property (one property read and a parse of at most 512 bytes), plans, and **writes a label only when its
+   text or color changed**, so a steady tick makes no control call. No thread, no network, nothing that can block. Every Kodi call is
+   guarded and logged once; a failed write is retried on the next tick. The group is inside root group 9000, so it takes the
+   burn-in shift and the dim overlay like every XML control, and it is **hidden while an alarm rings** by the same condition as
+   the music band (`!String.IsEqual(Window.Property(ringing),true)`); it is not read at all while ringing. Its window property is
+   `claude_strip` (on the AOD window, not the service's `alarmclock.claude_status`). Control ids: group 9410, main line 9411,
+   detail line 9412 (the label is `font37`, right aligned, never scrolling).
+ * **Absent property: hidden.** The feature is off, the display is not open yet, or nothing has been published.
+ * **Colors.** Amber `FFFFD000` when something needs you (the amber of the focused ringing button), red `FFFF5A4F` when something
+   failed and nothing needs you, white while agents are working, `B3FFFFFF` (dimmer) when nothing needs attention, `80FFFFFF`
+   (dimmest) for "unknown" and "offline". The second line is `99FFFFFF`, except the names of agents that need you, which take the
+   urgent color. The quiet states are the only lines that stay up for hours; they are the dimmest, they move with the burn-in
+   shift, and no other text is added to the band: no icon, no border, no background.
+ * **Text budget.** Both lines are cut to 32 characters (560 px at about 17 px per character of `font37`, an estimate, see the
+   device check below). Whole segments are dropped from the end, never half of one, so the most urgent part is always shown; a
+   line that still did not fit would be shortened by the label itself.
+
+| Published | Main line | Second line |
+|---|---|---|
+| none | hidden | hidden |
+| `ok`, 1 needs you, 2 working | `Claude: 1 needs you · 2 working` (amber) | the names that need you: `Docs` or `Docs, Home Server +1` |
+| `ok`, counts | `Claude: ` and the non-zero counts, most urgent first: `N needs you`, `N failed`, `N working`, `N done`, `N idle`, joined with ` · `, as many as fit | the names of the agents that need you (as many as fit, then `+N`); empty when none needs you |
+| `ok`, only stopped agents | `Claude: N stopped` (stopped agents are left out when anything else is counted) | |
+| `ok`, no agent at all | `Claude: idle` (the source is ok, so the empty list is real) | |
+| `ok` with `why: degraded` | as above | `bridge source degraded` when there are no names to show |
+| `source` | `Claude: status unknown` (never idle, never counts) | `bridge source error`, `bridge source is off`, `bridge source degraded` or `no data from the bridge` |
+| `offline`, `unauthorized`, `forbidden`, `misdirected_host`, `unsupported_version`, `invalid_config`, `redirect_refused`, `tls_error` | `Claude: offline` | `check bridge settings` |
+| `offline`, `unreachable` | `Claude: offline` | `unreachable` |
+| `offline`, `timeout` | `Claude: offline` | `no answer` |
+| `offline`, `server_error`, `rate_limited`, `bad_response`, `too_large` | `Claude: offline` | `bridge error`, `rate limited`, `unexpected answer`, `answer too large` |
+| `offline` with a last good answer `t` | `Claude: offline` | the phrase above and, when it fits, ` · last ok 10:15` (today), `last ok yesterday` or `last ok N days ago` (2 to 99; a time in the future or older is left out) |
+
+The short phrases are the strip's own fixed table (the sentences of `bridge_model.explain` are too long for a line and one of them
+names a host); a test requires a phrase for every code in `bridge_model.REASONS` and `check bridge settings` for all of
+`CONFIG_REASONS`. The time is 24 hour, whatever the clock shows. The strings are fixed English text like the other XML text; there
+is no `strings.po` entry.
+
+**What never appears on the TV:** the token, the URL or host, the bridge's own failure text (`Summary.code`, for example
+`command_timeout`), agent ids, session text, or any text of the bridge other than the agent aliases. An alias is shown only after
+`bridge_model.clean_text` (control, zero-width and bidirectional characters become spaces, at most 24 characters) and
+`formats.neutralise_label` (`[` and `]` become parentheses, so `$INFO[...]` and `[COLOR]` cannot be injected); every other part of a
+line is a fixed template or an integer. The strip reads the property only through `ipc.read_claude_status()`.
+
+**Known limit.** In custom mode the user places the layers, so a clock or text at a bottom position (`bl`, `bc` or `br`, or a
+freeform layer over the lower right) is drawn above the strip, as it already is above the music band at the lower left. The built-in
+digital layout, the analog dial and the calendar never reach it.
+
+**Device checks needed** (none of this could be seen on a real screen): (1) that `font37` is about 17 px per character, so 32
+characters fit 560 px (if it is wider, lower `CHAR_PX` in `status_strip.py`; the label truncates meanwhile); (2) that
+`setLabel(text, textColor=...)` recolors the XML label (the calendar relies on the same call); (3) the legibility of the dimmest
+color at the device's dim level; (4) the cost of polling every 5 s, which is spike 5 and is still open.
+
+Tests: `test_status_strip.py` (every state and wording, zero, one and many, source never idle, the offline reasons and the last good
+time, hostile aliases, the size budget, no redraw of an unchanged summary, retries), and the layout and wiring tests in
+`test_aod_xml.py` (ids, safe area, below the calendar, clear of the band and of the dial pixels, hidden while ringing, ringing group
+still last) and `test_aod_window.py`.
 
 ---
 
@@ -697,9 +1021,14 @@ The text above is the original plan and is kept as written. Where the shipped ad
 - **Auth scope:** all API routes require auth except `POST /api/login`; the static page shell and `GET /builtin/*.png` are public, because the login page itself must load without credentials and they hold no user data.
 - **Storage caps:** images are 5 MB each and 50 MB in total (the plan's figure for the total was 100 MB); sounds are 20 MB each and 100 MB in total (`media.py`, `sounds.py`). A full device disk or OS quota answers 507 `storage_full`.
 - **Extra routes beyond section 8** (from `register_routes` in `api.py`, `register_upload_routes` in `api_uploads.py` and `ApiServer`): `POST /api/login`, `POST /api/logout`, `GET /api/ping`, `POST /api/aod/expand`, `POST /api/aod/controls`, `GET /api/aod/templates`, `GET, PUT /api/playback`, `GET, PUT /api/music`, `PATCH /api/sounds/{id}` (rename), `GET /api/media` (list), `GET /api/media/{id}` and the public `GET /builtin/*.png`; `POST /api/alarms/{id}/test` is rate-limited to one per 5 s per alarm. They back the web UI (sign-in, the custom-mode editor and its preview, the playback and music options).
+- **Music band text scrolls instead of being cut:** the title and the "artist - album" line are handed to Kodi whole (brackets neutralised, a 200-character safety cap), and the two 460 px wide labels (9402, 9403) of the band have `scroll` on, so Kodi scrolls only a line that does not fit; the label is set only when the track changes, so a steady tick never restarts the scroll.
 - **Phases 5c and 5d (drag-and-drop, resize handles, layer ordering) are deferred**: they were optional and are not built; the template-first editor ships instead.
 - **Extra add-on settings:** `cec_wake` (also ask the TV to switch input), `debug_logging`, `web_ui_allowed_hosts`, and the music options (`aod_during_music`, `music_show_now_playing`, `music_show_cover_art`); they were not in the original settings list.
 - **Playback reason "recovery":** rule 3's reason set `{"scheduled", "test"}` gained a third reason, `recovery`, accepted for restore and stop only (never for starting a sound or raising the volume): after a Kodi crash or service stop during an alarm, the service puts back the volume and mute state at the next start and stops a leftover alarm sound.
 - **Calendar feeds (config version 2):** `aod.calendar` gained `view` and `feeds`, `CURRENT_VERSION` is 2 (the migration fills the new keys), `config.atomic_write_json` takes an `indent` (the cache is compact), and three routes were added (`GET /api/calendar/status`, `POST /api/calendar/refresh`, `POST /api/calendar/feeds/{id}/refresh`). The service owns a background poller and a cache file, `calendar_cache.json`; section 15 describes all of it. The original table in section 4 shows the v1 calendar block.
 - **Calendar TV views (day and month):** `aod.calendar.view` selects a day timeline (default) or a redesigned full-width month grid, both drawn from the feed cache as colored pills in fixed XML control pools (section 15.6); the window property `calendar_view` shows one of two groups. The old right pane and the 9201-9332 control ids are gone; `modes_calendar.py` keeps the Kodi class and re-exports the pure grid functions that moved to `calendar_grid.py`. New files: `calendar_geometry.py`, `calendar_layout.py`, `calendar_views.py`, `tools/generate_pill.py` and `resources/skins/Default/media/pill.png`.
+- **Half-hour labels and descender room (1.2.1):** the Day and Week views label every :30 (`HALF_LABEL_COLOR`, dimmer than the hour labels; week ranges over 12 h keep the lines and drop the labels), the grid tints are brighter (hour `50FFFFFF`, :30 `30FFFFFF`; 1.2.0's were 15 and 10 on screen at dim 0.6 and unreadable), pills are at least 30 px with their text 2 px higher (`TEXT_NUDGE_Y`), and the month grid is `GRID_TOP` 182, pitch 118, cell 114 (number line 20 px). New ids: 9720-9731 and 11150-11162. See 15.6.
+- **"Updated" stamp under the calendar (1.2.2):** a small right-aligned label on the colour key row (`STAMP_RECT`, ids 9248, 9396, 11458; the key is narrower by `KEY_WIDTH`) shows the newest successful poll of any enabled calendar ("Updated 09:29", "Updated Wed 09:29" when not today, in the calendar's 12h/24h format), plus a red " · N calendars not updating" when a feed's latest attempt failed (`calendar_layout.stamp_text`). The cache file only rewrites `last_ok` hourly, so the poller publishes `{"last_ok": naive local ISO | null, "failing": N}` through the window property `alarmclock.calendar_polled` (`ipc.publish_calendar_polled`, only on change; cleared at service start); the TV reads it every tick and falls back to the cache's feeds until the first publish. The label is not part of the body key.
+- **Switching the calendar view with the remote (1.2.3):** as a program (not the screensaver), in calendar mode and not ringing, `ACTION_MOVE_LEFT`/`ACTION_MOVE_RIGHT` cycle day, week, month (`modes_calendar.next_view`). The choice is a `ViewOverride` owned by the window, never written to `config.json`; it ends with the window, is dropped when the saved `aod.calendar.view` changes (hot reload) or while a web preview is up (`AodController.preview_active`), and survives other config changes. `CalendarMode.switch` redraws the header and rebuilds the body once; a shared hint group (ids 9204-9206, outside the three view groups, visible while the window property `calendar_hint` is not empty) shows the view's name for `HINT_SECONDS` (2 s, hidden by the 1 Hz tick, so 2 to 3 s on screen). No API change.
 - **Calendar week view and readability (after 1.1.0):** `aod.calendar.view` also accepts `week` (a third group 9203 with its own id block 11000-11459, a time grid fitted to the week's events, hour and half-hour lines), the day view gained half-hour lines (9700-9711), pill text colors are chosen as seen under the dim overlay (formula in 15.6; `text_color_for(fill, dim=0.0)`), and pills are never shorter than 28 px (month pills were 26 px). New code: `calendar_grid.week_dates`/`alarm_dates`, the week functions of `calendar_layout.py`, `WeekView`.
+- **Claude agent status (config version 3):** a top-level `claude_bridge` section (outside `aod`), `CURRENT_VERSION` is 3 (the migration adds it), and three routes (`GET, PUT /api/claude-bridge`, `POST /api/claude-bridge/test`). The service owns a second background poller (`claude_poller.py`) that polls a Claude agent bridge only while the AOD window is up and beating and publishes one window property, `alarmclock.claude_status` (at most 512 bytes, `ipc.publish_claude_status`, cleared at service start). The bridge token is write-only (never returned, logged or published). Validation errors are 422 `invalid`, like every other route in this API (the bridge contract's own errors are 400). Section 16 describes all of it.

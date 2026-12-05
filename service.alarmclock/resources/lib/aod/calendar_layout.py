@@ -128,6 +128,28 @@ def hour_label(when: datetime, time_format: str) -> str:
     raise ValueError("unknown time_format: %r" % (time_format,))
 
 
+def half_label(when: datetime, time_format: str) -> str:
+    """The label of a half-hour line: "09:30" (24h) or "9:30am" (12h), the hour label's style with the minutes."""
+    if time_format == "12h":
+        return "%d:30%s" % (when.hour % 12 or 12, "am" if when.hour < 12 else "pm")
+    if time_format == "24h":
+        return "%02d:30" % when.hour
+    raise ValueError("unknown time_format: %r" % (time_format,))
+
+
+def half_labels_shown(px_per_minute: float) -> bool:
+    """Whether the :30 labels are drawn at this scale: only when a half hour is at least HALF_LABEL_MIN_PX tall
+    (otherwise they would crowd the hour labels). The :30 LINES are always drawn. The day view (1 px/min = 30 px) always
+    shows them; the week view shows them for ranges up to 12 h (692 px / 720 min * 30 = 28.8 px) and not from 12.5 h."""
+    return px_per_minute * 30.0 >= g.HALF_LABEL_MIN_PX - 1e-9
+
+
+def shown_level(tint: str, dim: Any = 0.0) -> int:
+    """The grey level (0-255) a white AARRGGBB tint reaches on a black background under the dim overlay: the tint's
+    alpha times (1 - dim). Used to choose and test the grid tints (at dim 0.6, 26FFFFFF shows as 15)."""
+    return int(round(int(tint[:2], 16) * (1.0 - clamp_dim(dim))))
+
+
 def parse_local(text: Any) -> Optional[datetime]:
     """A naive local datetime from the cache's ISO text, or None."""
     if not isinstance(text, str):
@@ -200,8 +222,9 @@ def month_pill_rect(index: int, slot: int) -> Rect:
 
 
 def text_rect(pill: Rect) -> Rect:
-    """The label rectangle inside a pill (inset on both sides)."""
-    return Rect(pill.left + g.PAD_X, pill.top, max(0, pill.width - 2 * g.PAD_X), pill.height)
+    """The label rectangle of a pill: inset on both sides and TEXT_NUDGE_Y higher than the pill, so the centred line
+    leaves room under descenders (the label has no background, so it may reach above the pill)."""
+    return Rect(pill.left + g.PAD_X, pill.top - g.TEXT_NUDGE_Y, max(0, pill.width - 2 * g.PAD_X), pill.height)
 
 
 # --- rows of pills (all-day events, color key) --------------------------------------------------------------------------------
@@ -270,6 +293,66 @@ def key_entries(feeds: Any) -> List[Tuple[str, str]]:
         color = feed.get("color")
         out.append((name, color if isinstance(color, str) else "#FFFFFF"))
     return out[:g.KEY_MAX] if len(out) >= 2 else []
+
+
+# --- the "Updated" stamp ---------------------------------------------------------------------------------------------------
+
+def parse_stamp(value: Any) -> Optional[datetime]:
+    """A feed's `last_ok` (naive local ISO text) as a datetime; None for anything else, a time zone included."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is None else None
+
+
+def stamp_from_cache(cache: Any) -> Tuple[Optional[datetime], int]:
+    """(newest `last_ok`, feeds whose latest attempt failed) from the cache document's feed list: what the TV shows
+    after a restart, until the service publishes its first live summary. Anything unreadable counts as nothing."""
+    feeds = cache.get("feeds") if isinstance(cache, dict) else None
+    newest, failing = None, 0               # type: Optional[datetime], int
+    for feed in feeds if isinstance(feeds, list) else []:
+        if not isinstance(feed, dict):
+            continue
+        stamp = parse_stamp(feed.get("last_ok"))
+        if stamp is not None and (newest is None or stamp > newest):
+            newest = stamp
+        if feed.get("last_error"):
+            failing += 1
+    return newest, failing
+
+
+def stamp_text(last_ok: Optional[datetime], failing: int, now: datetime, time_format: str,
+               names: Optional[formats.Names] = None) -> Tuple[str, str]:
+    """(text, warn_text) of the "Updated" label under the calendar: "Updated 09:29", or "Updated Wed 09:29" when the poll
+    was not today, in the calendar's 12h/24h format; and, when `failing` feeds failed their latest attempt, " · 1 calendar
+    not updating" (" · N calendars not updating") as the second part, which the driver draws in red. ("", "") when
+    there is no stamp yet, which hides the label (the warning is not shown alone). Neither part can hold Kodi label
+    markup: `stamp_markup` is the one place that adds it."""
+    if not isinstance(last_ok, datetime):
+        return "", ""
+    digits, suffix = formats.format_time(last_ok, time_format, False)
+    clock = digits + (" " + suffix if suffix else "")
+    if last_ok.date() == now.date():
+        text = "Updated " + clock
+    else:
+        weekday = formats.neutralise_label((names or formats.ENGLISH).weekday_short(last_ok.weekday()))
+        text = "Updated %s %s" % (weekday, clock)
+    count = failing if isinstance(failing, int) and not isinstance(failing, bool) else 0
+    if count <= 0:
+        return text, ""
+    return text, " \u00b7 %d calendar%s not updating" % (count, "" if count == 1 else "s")
+
+
+def stamp_markup(text: str, warn_text: str) -> str:
+    """The label string for the two parts: the warning in red. "" when there is no text."""
+    if not text:
+        return ""
+    if not warn_text:
+        return text
+    return "%s[COLOR %s]%s[/COLOR]" % (text, g.STAMP_WARN_COLOR, warn_text)
 
 
 # --- the day view -------------------------------------------------------------------------------------------------------------
@@ -437,11 +520,15 @@ def plan_timed(events: Iterable[Any], win_start: datetime, *, minutes: float = g
 def timed_pill_rect(pill: TimedPill, *, left: int = g.PILLS_LEFT, width: int = g.PILLS_WIDTH, top: int = g.TL_TOP,
                     px_per_minute: float = g.PX_PER_MINUTE) -> Rect:
     """Pixel rectangle of a timed pill in an area `width` wide whose time axis starts at `top` (a 1 px gap above and
-    below separates neighbours). Defaults are the day view's; the week view passes its day column and scale."""
+    below separates neighbours; a pill at the minimum height, PILL_MIN_H, fills its extent and has no gap).
+    Defaults are the day view's; the week view passes its day column and scale."""
     cols = max(1, pill.columns)
     each = (width - g.COLUMN_GAP * (cols - 1)) // cols
-    y = top + int(round(pill.start * px_per_minute)) + 1
-    height = max(1, int(round((pill.end - pill.start) * px_per_minute)) - 2)
+    first = top + int(round(pill.start * px_per_minute))
+    extent = int(round((pill.end - pill.start) * px_per_minute))
+    floor = min(g.PILL_MIN_H, extent) if extent >= g.PILL_MIN_H - 1 else 0          # a minimum pill is a full PILL_MIN_H
+    height = max(1, extent - 2, floor)
+    y = min(first + 1, first + extent - height)         # a minimum-height pill has no gap (it must not pass its end)
     return Rect(left + pill.column * (each + g.COLUMN_GAP), y, each, height)
 
 

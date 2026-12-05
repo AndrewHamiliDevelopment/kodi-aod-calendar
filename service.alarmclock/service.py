@@ -27,6 +27,7 @@ from resources.lib.api import ApiDeps, register_routes
 from resources.lib.api_uploads import register_upload_routes
 from resources.lib.aod.auto_open import AutoOpener, RingingOpener
 from resources.lib.aod.music_settings import MusicSettingsReader
+from resources.lib.claude_poller import ClaudePoller
 from resources.lib.config import ConfigStore
 from resources.lib.engine import AlarmEngine, UiPort
 from resources.lib.httpcore import MAX_EXTRA_HOSTS, Router, parse_host_list
@@ -133,6 +134,8 @@ class Services:
     media: Optional[Media] = None    # uploaded images; the one Media object the web server serves and stores through
     calendar: Optional[CalendarPoller] = None    # the iCal feed poller (its own thread, started by run())
     calendar_revision: int = field(default=-1, repr=False)   # the config revision the poller was last told about
+    claude: Optional[ClaudePoller] = None        # the Claude status poller (its own thread, started by run())
+    claude_revision: int = field(default=-1, repr=False)     # the config revision that poller was last told about
 
     def _notify(self, message: str) -> None:
         try:
@@ -167,6 +170,7 @@ class Services:
             log.error("config reload failed: %s", traceback.format_exc())
         self._notice_config_problem()
         self._calendar_tick()
+        self._claude_tick()
         try:
             self.engine.tick()
         except Exception:
@@ -191,6 +195,17 @@ class Services:
                 self.calendar.config_changed()
         except Exception:
             log.error("calendar config notice failed: %s", traceback.format_exc())
+
+
+    def _claude_tick(self) -> None:
+        """Tell the Claude status poller when the config changed (an integer compare; the poller reads the new section on its
+        own thread). Never raises, never blocks."""
+        try:
+            if self.claude is not None and self.store.revision != self.claude_revision:
+                self.claude_revision = self.store.revision
+                self.claude.config_changed()
+        except Exception:
+            log.error("claude config notice failed: %s", traceback.format_exc())
 
 
 def read_auto_open_minutes() -> int:
@@ -251,9 +266,13 @@ def build(data_dir: str, kodi_port=None, now: Optional[Callable[[], datetime]] =
             blobs()
         except Exception:
             log.error("cannot load an upload store at start: %s", traceback.format_exc())
-    calendar = CalendarPoller(lambda: store.get()["aod"]["calendar"]["feeds"], calendar_cache.cache_path(data_dir))
+    calendar = CalendarPoller(lambda: store.get()["aod"]["calendar"]["feeds"], calendar_cache.cache_path(data_dir),
+                              publish=ipc.publish_calendar_polled)
+    # polls the bridge only while an AOD window is up and beating; publishes the summary the TV shows (never the token)
+    claude = ClaudePoller(lambda: store.get()["claude_bridge"], ipc.is_aod_window_alive, ipc.publish_claude_status)
     services = Services(store=store, sounds=sounds, engine=engine, playback=playback, ui=ui,
-                        auto_opener=auto_opener, ringing_opener=ringing_opener, media=media, calendar=calendar)
+                        auto_opener=auto_opener, ringing_opener=ringing_opener, media=media, calendar=calendar,
+                        claude=claude)
     if store.last_error is not None:  # the file was already invalid at startup
         services.notified_error = store.last_error
         services._notify("config.json is invalid: using the last saved copy" if store.using_last_good
@@ -386,7 +405,8 @@ def api_deps(services: Services, settings: SettingsPort) -> ApiDeps:
     """What the web API may use. Its player access is a read-only `PlaybackReader`, never the `Playback` that
     owns take_over, restore and stop_alarm_sound."""
     return ApiDeps(store=services.store, engine=services.engine, aod=KodiAodPort(),
-                   reader=services.playback.reader(), settings=settings, calendar=services.calendar)
+                   reader=services.playback.reader(), settings=settings, calendar=services.calendar,
+                   claude=services.claude)
 
 
 def _start_web(services: Services, settings: SettingsPort,
@@ -714,7 +734,9 @@ def run() -> None:
         # second window on top (seen on the device). A window beats every second (ipc.is_aod_window_alive); one that does
         # not (killed script, or a window of a version before the heartbeat) leaves a stale flag that is cleared as before.
         stale = [("ringing property", lambda: ipc.publish_ringing(None)),
-                 ("snooze property", lambda: ipc.publish_snooze(None))]
+                 ("snooze property", lambda: ipc.publish_snooze(None)),
+                 ("calendar polled property", ipc.clear_calendar_polled),
+                 ("claude status property", ipc.clear_claude_status)]
         try:
             window_up = ipc.is_aod_window_alive()
         except Exception:
@@ -737,6 +759,9 @@ def run() -> None:
         calendar = getattr(services, "calendar", None)
         if calendar is not None:
             calendar.start()                     # its own thread; never raises
+        claude = getattr(services, "claude", None)
+        if claude is not None:
+            claude.start()                       # its own thread; never raises; polls only while the display is open
         monitor = AlarmMonitor(services.engine, web.on_settings_changed)
         log.info("service started with %d alarms", len(services.store.get()["alarms"]))
         while not monitor.waitForAbort(1):
@@ -758,6 +783,12 @@ def run() -> None:
                 calendar.stop()                  # bounded; running fetches are told to give up
             except Exception:
                 log.error("cannot stop the calendar poller: %s", traceback.format_exc())
+        claude = getattr(services, "claude", None)
+        if claude is not None:
+            try:
+                claude.stop()                    # bounded; a running fetch is told to give up; clears the TV's property
+            except Exception:
+                log.error("cannot stop the Claude status poller: %s", traceback.format_exc())
         if web is not None:
             try:
                 web.stop()

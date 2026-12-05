@@ -73,6 +73,11 @@ class Surface:
     def label(self, cid: int, text: str) -> bool:
         return self.do("label %d" % cid, lambda: self.control(cid).setLabel(formats.neutralise_label(text)))
 
+    def markup_label(self, cid: int, text: str) -> bool:
+        """Set a label whose text is ALREADY safe markup (calendar_layout.stamp_markup). Everything else goes through
+        `label`, which strips `[` and `]`; this is the only caller that must keep them."""
+        return self.do("label %d" % cid, lambda: self.control(cid).setLabel(text if isinstance(text, str) else ""))
+
     def show(self, cid: int, flag: bool) -> bool:
         return self.do("visibility %d" % cid, lambda: self.control(cid).setVisible(bool(flag)))
 
@@ -109,6 +114,15 @@ class Surface:
         ok &= self.do("text %d" % lbl, lambda: self.control(lbl).setLabel(
             formats.neutralise_label(text), font=g.FONT_SMALL, textColor=text_color))
         return bool(ok & self.show(img, True) & self.show(lbl, True))
+
+    def half_label(self, label: int, y: int, when: datetime, time_format: str, labelled: bool) -> bool:
+        """The :30 label next to the half-hour line at `y` (the same column as the hour labels), or hidden when the
+        scale is too tight for it (`labelled` False): the line stays either way."""
+        if not labelled:
+            return bool(self.show(label, False))
+        text = self.call("half label", lambda: lay.half_label(when, time_format), "")
+        return bool(self.move(label, g.HOUR_LABEL_LEFT, y - g.LINE_H // 2) & self.label(label, text)
+                    & self.show(label, True))
 
     def hide_pill(self, img: int, lbl: int) -> bool:
         return bool(self.show(img, False) & self.show(lbl, False))
@@ -152,6 +166,7 @@ def _prepare_key(surface: Surface, tex: Textures, img_first: int, lbl_first: int
 class MonthView:
     name = "month"
     header_ids = (g.M_TIME, g.M_DATE, g.M_NEXT)
+    stamp_id = g.M_STAMP
 
     def __init__(self, surface: Surface) -> None:
         self._s = surface
@@ -257,6 +272,7 @@ class MonthView:
 class DayView:
     name = "day"
     header_ids = (g.D_TIME, g.D_DATE, g.D_NEXT)
+    stamp_id = g.D_STAMP
 
     def __init__(self, surface: Surface) -> None:
         self._s = surface
@@ -272,6 +288,8 @@ class DayView:
         for i in range(g.HALF_LINES):
             s.texture(g.D_HALF_FIRST + i, tex.white, g.HALF_LINE_TINT)
             s.show(g.D_HALF_FIRST + i, False)
+        for i in range(g.HALF_LABELS):
+            s.show(g.D_HALF_LBL_FIRST + i, False)
         for i in range(g.ALLDAY_MAX):
             s.texture(g.D_ALLDAY_IMG_FIRST + i, tex.pill, None)
         s.hide_row(g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST, g.ALLDAY_MAX)
@@ -314,13 +332,18 @@ class DayView:
             ok &= s.move(line, g.LINE_LEFT, y) & s.move(label, g.HOUR_LABEL_LEFT, y - g.LINE_H // 2)
             ok &= s.label(label, text) & s.show(line, True) & s.show(label, True)
         halves = s.call("half marks", lambda: lay.half_marks(start), [])
+        labelled = lay.half_labels_shown(g.PX_PER_MINUTE)
         for i in range(g.HALF_LINES):
-            line = g.D_HALF_FIRST + i
+            line, label = g.D_HALF_FIRST + i, g.D_HALF_LBL_FIRST + i
             if i < len(halves):
-                ok &= s.move(line, g.LINE_LEFT, lay.line_y(halves[i][1])) & s.show(line, True)
+                when, minutes = halves[i]
+                y = lay.line_y(minutes)
+                ok &= s.move(line, g.LINE_LEFT, y) & s.show(line, True)
+                ok &= self._s.half_label(label, y, when, time_format, labelled)
             else:
-                ok &= s.show(line, False)
+                ok &= s.show(line, False) & s.show(label, False)
         return bool(ok)
+
 
     def _all_day(self, body: Body) -> bool:
         s = self._s
@@ -371,6 +394,7 @@ class WeekView:
     """Seven day columns under one time axis fitted to the week's timed events (see calendar_layout, "the week view")."""
     name = "week"
     header_ids = (g.W_TIME, g.W_DATE, g.W_NEXT)
+    stamp_id = g.W_STAMP
 
     def __init__(self, surface: Surface) -> None:
         self._s = surface
@@ -388,6 +412,8 @@ class WeekView:
         for i in range(g.WEEK_HALF_MARKS):
             s.texture(g.W_HALF_FIRST + i, tex.white, g.HALF_LINE_TINT)
             s.show(g.W_HALF_FIRST + i, False)
+        for i in range(g.WEEK_HALF_LABELS):
+            s.show(g.W_HALF_LBL_FIRST + i, False)
         for i in range(g.WEEK_DAYS):
             s.texture(g.W_MARK_FIRST + i, tex.white, g.MARKER_TINT)
             s.show(g.W_MARK_FIRST + i, False)
@@ -458,13 +484,25 @@ class WeekView:
             text = s.call("hour label", lambda when=when: lay.hour_label(when, time_format), "")
             ok &= s.move(line, g.WEEK_GRID_LEFT, y) & s.move(label, g.HOUR_LABEL_LEFT, y - g.LINE_H // 2)
             ok &= s.label(label, text) & s.show(line, True) & s.show(label, True)
+        labelled = lay.half_labels_shown(lay.week_scale(lo, hi))
         for i in range(g.WEEK_HALF_MARKS):
             line = g.W_HALF_FIRST + i
             if i < len(halves):
-                ok &= s.move(line, g.WEEK_GRID_LEFT, lay.week_line_y(halves[i][1], lo, hi)) & s.show(line, True)
+                when, minutes = halves[i]
+                y = lay.week_line_y(minutes, lo, hi)
+                ok &= s.move(line, g.WEEK_GRID_LEFT, y) & s.show(line, True)
             else:
                 ok &= s.show(line, False)
+        for i in range(g.WEEK_HALF_LABELS):
+            label = g.W_HALF_LBL_FIRST + i
+            if i < len(halves):
+                when, minutes = halves[i]
+                y = lay.week_line_y(minutes, lo, hi)
+                ok &= self._s.half_label(label, y, when, time_format, labelled)
+            else:
+                ok &= s.show(label, False)
         return bool(ok)
+
 
     def _all_day(self, per_day: List[Any]) -> bool:
         s = self._s

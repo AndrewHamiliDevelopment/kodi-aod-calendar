@@ -13,6 +13,35 @@ from resources.lib.aod.calendar_views import Body, DayView, MonthView, Surface, 
 from tests.calendar_fakes import FakeWindow, all_day_event, cache_of, day_pill, event, month_pill, week_pill
 from tests.helpers import T, make_alarm
 
+def test_every_view_names_its_own_stamp_control():
+    s = Surface(FakeWindow())
+    assert (MonthView(s).stamp_id, DayView(s).stamp_id, WeekView(s).stamp_id) == (g.M_STAMP, g.D_STAMP, g.W_STAMP)
+
+
+def test_markup_label_keeps_the_color_markup_that_label_strips():
+    w = FakeWindow()
+    s = Surface(w)
+    s.markup_label(g.D_STAMP, "Updated 09:29[COLOR FFFF4D4D] · 1 calendar not updating[/COLOR]")
+    assert w.getControl(g.D_STAMP).label == "Updated 09:29[COLOR FFFF4D4D] · 1 calendar not updating[/COLOR]"
+    s.label(g.D_NEXT, "[COLOR red]x[/COLOR]")
+    assert w.getControl(g.D_NEXT).label == "(COLOR red)x(/COLOR)"                        # everything else stays neutralised
+
+
+def test_markup_label_failure_is_reported_and_never_raised(monkeypatch):
+    errors = []
+    monkeypatch.setattr(log, "error", lambda *a: errors.append(a))
+    s = Surface(FakeWindow({g.D_STAMP: ("setLabel",)}))
+    assert s.markup_label(g.D_STAMP, "Updated 09:29") is False
+    assert s.markup_label(g.D_STAMP, "Updated 09:30") is False
+    assert len(errors) == 1                                                              # logged once per control
+
+
+def test_markup_label_of_a_non_string_clears_the_label():
+    w = FakeWindow()
+    Surface(w).markup_label(g.D_STAMP, None)
+    assert w.getControl(g.D_STAMP).label == ""
+
+
 TEX = Textures(white="/a/white.png", pill="/a/pill.png")
 BLACK, WHITE = "FF000000", "FFFFFFFF"
 BLUE = "#4FC3F7"
@@ -66,7 +95,7 @@ def test_a_pill_with_a_rect_moves_both_controls_and_insets_the_label():
     w = FakeWindow()
     Surface(w).pill(1, 2, "x", BLUE, Rect(300, 400, 200, 26))
     assert w.pill(1, 2)[4] == (300, 400, 200, 26)
-    assert (w.getControl(2).position, w.getControl(2).size) == ((300 + g.PAD_X, 400), [200 - 2 * g.PAD_X, 26])
+    assert (w.getControl(2).position, w.getControl(2).size) == ((300 + g.PAD_X, 400 - g.TEXT_NUDGE_Y), [200 - 2 * g.PAD_X, 26])
 
 
 def test_pill_text_cannot_inject_label_markup():
@@ -315,7 +344,7 @@ def test_day_a_timed_event_is_a_pill_at_its_start_with_a_height_for_its_duration
     label, tint, text_color, visible, rect = day_pill(w, 0)
     assert (label, tint, text_color, visible) == ("11:00 Meeting", "FF1565C0", WHITE, True)
     assert rect == (g.PILLS_LEFT, g.TL_TOP + 115 + 1, g.PILLS_WIDTH, 90 - 2)
-    assert w.getControl(g.D_PILL_LBL_FIRST).position == (g.PILLS_LEFT + g.PAD_X, g.TL_TOP + 116)
+    assert w.getControl(g.D_PILL_LBL_FIRST).position == (g.PILLS_LEFT + g.PAD_X, g.TL_TOP + 116 - g.TEXT_NUDGE_Y)
     assert w.getControl(g.D_PILL_LBL_FIRST).size == [g.PILLS_WIDTH - 2 * g.PAD_X, 88]
     assert day_pill(w, 1)[3] is False
 
@@ -323,7 +352,7 @@ def test_day_a_timed_event_is_a_pill_at_its_start_with_a_height_for_its_duration
 def test_day_a_short_event_gets_the_minimum_height():
     view, w = day()
     view.rebuild(body(cache=cache_of(event("Quick", "2026-11-26T11:00:00", "2026-11-26T11:05:00"))))
-    assert day_pill(w, 0)[4][3] == g.MIN_PILL_MINUTES - 2
+    assert day_pill(w, 0)[4][3] == g.PILL_MIN_H
 
 
 def test_day_overlapping_events_sit_side_by_side():
@@ -710,7 +739,7 @@ def test_week_a_timed_event_is_a_pill_in_its_day_column_at_its_start():
     scale = lay.week_scale(lo, hi)
     assert rect == (lay.week_area(THU)[0], g.WEEK_GRID_TOP + int(round((660 - lo) * scale)) + 1, lay.week_area(THU)[1],
                     int(round(90 * scale)) - 2)
-    assert w.getControl(g.W_PILL_LBL_FIRST + THU * g.WEEK_DAY_POOL).position == (rect[0] + g.PAD_X, rect[1])
+    assert w.getControl(g.W_PILL_LBL_FIRST + THU * g.WEEK_DAY_POOL).position == (rect[0] + g.PAD_X, rect[1] - g.TEXT_NUDGE_Y)
     assert not any(shown_pills(w, i) for i in range(7) if i != THU)
     assert more_labels(w, THU) == [""] * g.WEEK_MORE_PER_DAY
 
@@ -884,3 +913,160 @@ def test_week_malformed_events_do_not_break_the_week():
                                                     thu("Fine", "10:00", "11:00")]}
     assert view.rebuild(body(cache=cache)) is True
     assert [p[0] for p in shown_pills(w, THU)] == ["10:00 Fine"]
+
+
+# --- :30 labels and clearer lines (1.2.1) ------------------------------------------------------------------------------------
+
+def half_labels(w, first, count):
+    """(text, visible, y) of a pool of :30 labels; y is None for a label that was hidden and never placed."""
+    out = []
+    for i in range(count):
+        c = w.getControl(first + i)
+        out.append((c.label, c.visible, c.position[1] if c.position else None))
+    return out
+
+
+def week_half(w):
+    return half_labels(w, g.W_HALF_LBL_FIRST, g.WEEK_HALF_LABELS)
+
+
+def week_half_lines_visible(w):
+    return sum(1 for i in range(g.WEEK_HALF_MARKS) if w.getControl(g.W_HALF_FIRST + i).visible)
+
+
+def week_with_range(start, end):
+    """A rebuilt week view whose single timed event fixes the visible range to start..end (hh:mm on Tuesday)."""
+    view, w = week()
+    view.rebuild(body(cache=cache_of(event("Span", "2026-11-24T%s:00" % start, "2026-11-24T%s:00" % end))))
+    return w
+
+
+def test_day_apply_hides_the_half_hour_labels_until_the_first_rebuild():
+    view, w = day()
+    assert [w.getControl(g.D_HALF_LBL_FIRST + i).visible for i in range(g.HALF_LABELS)] == [False] * g.HALF_LABELS
+
+
+def test_day_every_half_hour_gets_a_label_next_to_its_line():
+    view, w = day()
+    view.rebuild(body())                                                                 # window 09:05 .. 21:05
+    got = half_labels(w, g.D_HALF_LBL_FIRST, g.HALF_LABELS)
+    assert [text for text, _, _ in got] == ["%02d:30" % h for h in range(9, 21)]          # 09:30 ... 20:30
+    assert all(visible for _, visible, _ in got)
+    for i, (_, _, y) in enumerate(got):
+        assert y == w.getControl(g.D_HALF_FIRST + i).position[1] - g.LINE_H // 2
+        assert w.getControl(g.D_HALF_LBL_FIRST + i).position[0] == g.HOUR_LABEL_LEFT
+
+
+def test_day_half_hour_labels_never_crowd_the_hour_labels():
+    view, w = day()
+    view.rebuild(body())
+    ys = sorted([w.getControl(g.D_HOUR_FIRST + i).position[1] for i in range(g.HOUR_LABELS)]
+                + [y for _, _, y in half_labels(w, g.D_HALF_LBL_FIRST, g.HALF_LABELS)])
+    assert all(b - a >= g.HALF_LABEL_MIN_PX for a, b in zip(ys, ys[1:]))
+    assert lay.half_labels_shown(g.PX_PER_MINUTE) is True                                # 30 px per half hour
+
+
+def test_day_half_hour_labels_in_12_hour_format():
+    view, w = day()
+    view.rebuild(body(time_format="12h", now=T(2026, 11, 26, 11, 5)))                  # window 10:05 .. 22:05
+    texts = [text for text, visible, _ in half_labels(w, g.D_HALF_LBL_FIRST, g.HALF_LABELS) if visible]
+    assert texts[:3] == ["10:30am", "11:30am", "12:30pm"] and texts[-1] == "9:30pm"
+
+
+def test_day_half_hour_labels_follow_the_window_and_hide_with_their_line():
+    view, w = day()
+    view.rebuild(body(now=T(2026, 11, 26, 10, 5)))
+    first = w.getControl(g.D_HALF_LBL_FIRST).position[1]
+    view.rebuild(body(now=T(2026, 11, 26, 10, 6)))
+    assert w.getControl(g.D_HALF_LBL_FIRST).position[1] == first - 1
+    view.rebuild(body(now=T(2026, 11, 26, 10, 30)))                                    # window starts on :30
+    assert w.getControl(g.D_HALF_LBL_FIRST).label == "09:30"
+    for minute in range(0, 60, 7):
+        view.rebuild(body(now=T(2026, 11, 26, 10, minute)))
+        for i in range(g.HALF_LABELS):
+            assert w.getControl(g.D_HALF_LBL_FIRST + i).visible == w.getControl(g.D_HALF_FIRST + i).visible
+
+
+def test_day_labels_stay_inside_the_timeline_band():
+    view, w = day()
+    for minute in (0, 30, 59):
+        view.rebuild(body(now=T(2026, 11, 26, 10, minute)))
+        for _, visible, y in half_labels(w, g.D_HALF_LBL_FIRST, g.HALF_LABELS):
+            if visible:
+                assert y + g.LINE_H <= g.TL_BOTTOM + g.LINE_H // 2 < g.KEY_TOP
+
+
+def test_week_apply_hides_the_half_hour_labels_until_the_first_rebuild():
+    view, w = week()
+    assert [v for _, v, _ in week_half(w)] == [False] * g.WEEK_HALF_LABELS
+
+
+def test_week_default_range_labels_every_half_hour():
+    view, w = week()
+    view.rebuild(body())                                                                 # 08:00 .. 18:00
+    got = week_half(w)
+    assert [t for t, v, _ in got if v] == ["%02d:30" % h for h in range(8, 18)]
+    assert [v for _, v, _ in got] == [True] * 10 + [False] * 3
+    for i in range(10):
+        assert got[i][2] == w.getControl(g.W_HALF_FIRST + i).position[1] - g.LINE_H // 2
+        assert w.getControl(g.W_HALF_LBL_FIRST + i).position[0] == g.HOUR_LABEL_LEFT
+
+
+def test_week_half_hour_labels_in_12_hour_format():
+    view, w = week()
+    view.rebuild(body(time_format="12h"))
+    assert [t for t, v, _ in week_half(w) if v][:4] == ["8:30am", "9:30am", "10:30am", "11:30am"]
+    assert week_half(w)[4][0] == "12:30pm" and week_half(w)[9][0] == "5:30pm"
+
+
+def test_week_a_12_hour_range_still_labels_every_half_hour():
+    w = week_with_range("08:00", "20:00")                                                # 720 min: 28.8 px per half hour
+    assert [t for t, v, _ in week_half(w) if v] == ["%02d:30" % h for h in range(8, 20)]
+    assert lay.half_labels_shown(lay.week_scale(480, 1200)) is True
+
+
+def test_week_a_12_hour_range_from_a_half_hour_uses_all_13_labels():
+    w = week_with_range("08:30", "20:30")
+    assert [t for t, v, _ in week_half(w)] == ["%02d:30" % h for h in range(8, 21)]
+    assert all(v for _, v, _ in week_half(w))
+    last_y = week_half(w)[-1][2]
+    assert last_y + g.LINE_H <= g.KEY_TOP                                                # the :30 at the grid's bottom edge
+
+
+def test_week_beyond_12_hours_drops_the_half_hour_labels_and_keeps_the_lines():
+    w = week_with_range("08:00", "20:30")                                                # 750 min: 27.7 px per half hour
+    assert [v for _, v, _ in week_half(w)] == [False] * g.WEEK_HALF_LABELS
+    assert week_half_lines_visible(w) == 12 + 1                                          # 08:30 .. 20:30
+    assert lay.half_labels_shown(lay.week_scale(480, 1230)) is False
+
+
+def test_week_a_24_hour_range_has_all_lines_and_hour_labels_but_no_half_hour_labels():
+    w = week_with_range("00:00", "23:59")
+    assert week_half_lines_visible(w) == g.WEEK_HALF_MARKS
+    assert [v for _, v, _ in week_half(w)] == [False] * g.WEEK_HALF_LABELS
+    assert all(w.getControl(g.W_HOUR_FIRST + i).visible for i in range(g.WEEK_HOUR_MARKS))
+
+
+def test_week_labels_return_when_the_range_shrinks_again():
+    view, w = week()
+    view.rebuild(body(cache=cache_of(event("Long", "2026-11-24T06:00:00", "2026-11-24T22:00:00"))))
+    assert not any(v for _, v, _ in week_half(w))
+    view.rebuild(body(cache=cache_of(event("Short", "2026-11-24T09:00:00", "2026-11-24T10:00:00"))))   # 8 h minimum
+    assert sum(1 for _, v, _ in week_half(w) if v) == 9                                    # 05:30 .. 13:30
+
+
+def test_week_visible_half_hour_labels_never_crowd_the_hour_labels():
+    for start, end in (("08:00", "16:00"), ("07:30", "18:00"), ("08:00", "20:00"), ("08:30", "20:30")):
+        w = week_with_range(start, end)
+        ys = sorted([w.getControl(g.W_HOUR_FIRST + i).position[1] for i in range(g.WEEK_HOUR_MARKS)
+                     if w.getControl(g.W_HOUR_FIRST + i).visible]
+                    + [y for _, v, y in week_half(w) if v])
+        assert all(b - a >= g.HALF_LABEL_MIN_PX for a, b in zip(ys, ys[1:])), (start, end)
+
+
+def test_the_time_format_change_relabels_the_half_hour_labels():
+    view, w = day()
+    view.rebuild(body(time_format="24h"))
+    assert w.getControl(g.D_HALF_LBL_FIRST + 4).label == "13:30"
+    view.rebuild(body(time_format="12h"))
+    assert w.getControl(g.D_HALF_LBL_FIRST + 4).label == "1:30pm"

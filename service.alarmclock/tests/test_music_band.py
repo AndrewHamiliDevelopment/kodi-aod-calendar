@@ -57,11 +57,29 @@ def test_artist_line_pieces():
     assert line("A", "B") == "A - B" and line("A", "") == "A" and line("", "B") == "B" and line("", "") == ""
 
 
-def test_long_strings_are_clipped_and_markup_is_neutralised():
-    v = plan_band(ON, "audio", NowPlaying("t" * 200, "[B]a[/B] $INFO[System.Time]", "z" * 200, "x"))
-    assert len(v.title) == music_band.TEXT_CHARS and v.title.endswith("...")
-    assert len(v.artist_line) <= music_band.TEXT_CHARS
+def test_markup_is_neutralised():
+    v = plan_band(ON, "audio", NowPlaying("[B]t[/B]", "[B]a[/B] $INFO[System.Time]", "z", "x"))
+    assert v.title == "(B)t(/B)"
     assert "[" not in v.artist_line and "]" not in v.artist_line
+
+
+def test_normal_long_text_is_passed_whole_not_clipped():
+    title = "Everybody Wants To Rule The World (Extended Remix)"
+    v = plan_band(ON, "audio", NowPlaying(title, "Tears For Fears", "Songs From The Big Chair (Deluxe Edition)", ""))
+    assert v.title == title and "..." not in v.title
+    assert v.artist_line == "Tears For Fears - Songs From The Big Chair (Deluxe Edition)"
+
+
+def test_text_is_not_cut_at_the_cap_but_above_it():
+    at_cap = plan_band(ON, "audio", NowPlaying("t" * music_band.TEXT_MAX_CHARS, "a" * music_band.TEXT_MAX_CHARS, "", ""))
+    assert at_cap.title == "t" * music_band.TEXT_MAX_CHARS and at_cap.artist_line == "a" * music_band.TEXT_MAX_CHARS
+
+
+def test_an_absurdly_long_text_is_capped_with_an_ellipsis():
+    v = plan_band(ON, "audio", NowPlaying("t" * 5000, "[x]" + "a" * 500, "z" * 500, "x"))
+    assert len(v.title) == music_band.TEXT_MAX_CHARS and v.title.endswith("...")
+    assert len(v.artist_line) == music_band.TEXT_MAX_CHARS and v.artist_line.endswith("...")
+    assert "[" not in v.artist_line
 
 
 def test_cover_path_is_passed_through_as_given():
@@ -295,10 +313,31 @@ def test_with_a_title_the_second_line_is_still_artist_and_album():
     assert plan_band(ON, "audio", NowPlaying("T", "Band", "Record", "")).artist_line == "Band - Record"
 
 
-def test_promoted_lines_are_clipped_and_cleaned_too():
+def test_promoted_lines_are_cleaned_and_only_capped_when_absurd():
     v = plan_band(ON, "audio", NowPlaying("", "[x]" + "a" * 100, "b" * 100, ""))
-    assert len(v.title) == music_band.TEXT_CHARS and "[" not in v.title and len(v.artist_line) == music_band.TEXT_CHARS
+    assert v.title == "(x)" + "a" * 100 and v.artist_line == "b" * 100
+    v = plan_band(ON, "audio", NowPlaying("", "a" * 500, "b" * 500, ""))
+    assert len(v.title) == music_band.TEXT_MAX_CHARS and len(v.artist_line) == music_band.TEXT_MAX_CHARS
 
 
-def test_the_clip_is_24_characters():
-    assert music_band.TEXT_CHARS == 24
+def test_the_safety_cap_is_generous():
+    assert music_band.TEXT_MAX_CHARS == 200
+
+
+def test_a_long_title_is_written_once_and_a_steady_tick_does_not_restart_its_scroll():
+    long_np = NowPlaying("Everybody Wants To Rule The World (Extended Remix)", "Tears For Fears", "Songs From The Big Chair", "")
+    r = Rig(long_np)
+    r.tick()
+    title, line = r.win.controls[music_band.ID_TITLE], r.win.controls[music_band.ID_LINE]
+    def labels(c):                                      # setPosition from move() is not a label write
+        return [x for x in c.calls if x[0] == "setLabel"]
+    assert labels(title) == [("setLabel", "[B]Everybody Wants To Rule The World (Extended Remix)[/B]")]
+    assert labels(line) == [("setLabel", "Tears For Fears - Songs From The Big Chair")]
+    for _ in range(5):                                  # several ticks and re-reads of the same track
+        r.clock.t += music_band.READ_SECONDS + 1
+        r.tick()
+    assert len(labels(title)) == 1 and len(labels(line)) == 1
+    r.np = NowPlaying("Another Very Long Title Than The Last One Was", "Tears For Fears", "Songs From The Big Chair", "")
+    r.clock.t += music_band.READ_SECONDS + 1
+    r.tick()
+    assert len(labels(title)) == 2 and len(labels(line)) == 1       # only the changed label is set again

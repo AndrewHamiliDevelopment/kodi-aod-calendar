@@ -3,7 +3,8 @@
 // with today highlighted, an all-day row, and a time grid whose range is fitted to the SAMPLE events. No DOM.
 import { nextAlarmText, firesOn, isoWeek, WEEKDAY_SHORT, MONTH_LONG } from './preview.js';
 import {
-  FIRST_DAYS, alpha, WHITE, NOW_LINE, ALARM, label, rect, pill, sampleFeeds, clockText, layoutColumns, hourLabel,
+  FIRST_DAYS, alpha, WHITE, NOW_LINE, ALARM, label, rect, pill, sampleFeeds, clockText, layoutColumns, hourLabel, halfHourLabel,
+  halfLabelsFit, gridLine, gridLabel, sampleStamp, GRID,
 } from './calendar_draw.js';
 
 const DAY_MS = 86400000;
@@ -127,18 +128,18 @@ function allDayRow(feeds, dates, dim) {
   return list;
 }
 
-function timeGrid(cfg, range, y) {
+export function timeGrid(cfg, range, y) {
   const list = [];
   const hourH = (WEEK.gridBottom - WEEK.gridTop) / (range.end - range.start);
   const every = Math.max(1, Math.ceil(40 / hourH));
   const width = WEEK.right - WEEK.gridLeft;
+  const labelW = WEEK.gridLeft - WEEK.left - 10;
+  const halfLabels = every === 1 && halfLabelsFit(GRID.tvGridH / ((range.end - range.start) * 60));
   for (let t = range.start; t <= range.end; t += RANGE.step) {
-    if (Number.isInteger(t)) {
-      list.push(rect(WEEK.gridLeft, y(t), width, 2, WHITE, alpha('30')));
-      if (t % every === 0) list.push(label(WEEK.left, y(t) - 18, WEEK.gridLeft - WEEK.left - 10, 36, hourLabel(t % 24, cfg.time_format), 22, 'right', alpha('99')));
-    } else {
-      list.push(rect(WEEK.gridLeft, y(t), width, 2, WHITE, alpha('14')));
-    }
+    const whole = Number.isInteger(t);
+    list.push(gridLine(WEEK.gridLeft, y(t), width, !whole));
+    if (whole && t % every === 0) list.push(gridLabel(WEEK.left, y(t), labelW, hourLabel(t % 24, cfg.time_format), 22, false));
+    if (!whole && halfLabels) list.push(gridLabel(WEEK.left, y(t), labelW, halfHourLabel(Math.floor(t) % 24, cfg.time_format), 22, true));
   }
   return list;
 }
@@ -192,5 +193,6 @@ export function weekControls(cfg, now, alarms, nextAlarm, snoozeUntilIso, dim = 
     list.push(rect(x, y(nowH) - 1, COL_W, 3, NOW_LINE, 1, 0));
     list.push(rect(x - 6, y(nowH) - 7, 14, 14, NOW_LINE, 1, 7));
   }
+  list.push(...sampleStamp(cfg));
   return list;
 }

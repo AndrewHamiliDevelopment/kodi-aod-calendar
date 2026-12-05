@@ -33,6 +33,17 @@ export function clockText(now, timeFormat, showSeconds) {
   return `${pad2(now.hour)}:${pad2(now.minute)}${seconds}`;
 }
 
+// The "Updated 09:29" stamp, where the TV puts it (calendar_geometry.STAMP_RECT): right-aligned on the colour key row, small
+// and dim like the other secondary labels (FONT_SMALL, SOFT = white at CC). The preview has no real poll: it shows a sample
+// time and never the red "calendar not updating" part, because sample calendars do not fail.
+export const STAMP = Object.freeze({ x: 1284, y: 890, w: 540, h: 30, size: 22, opacity: alpha('CC'), sample: Object.freeze({ hour: 9, minute: 29 }) });
+
+/** "Updated 09:29", or "Updated 9:29 AM": the sample stamp in the preview's clock format (no seconds, as on the TV). */
+export const stampText = (timeFormat) => `Updated ${clockText(STAMP.sample, timeFormat, false)}`;
+
+/** The stamp as a list of controls (to spread into a view): one label while the section has sample calendars, else none (the TV hides it before the first poll). */
+export const sampleStamp = (cfg) => (hasSamples(cfg) ? [label(STAMP.x, STAMP.y, STAMP.w, STAMP.h, stampText(cfg.time_format), STAMP.size, 'right', STAMP.opacity)] : []);
+
 export function pill(x, y, w, h, color, text, size, dim = 0) {
   const textColor = pillTextColor(color, dim);
   return [rect(x, y, w, h, color, 1, Math.min(8, h / 2)), label(x + 10, y, w - 20, h, text, size, 'left', 1, textColor)];
@@ -68,6 +79,35 @@ export function layoutColumns(events) {
 }
 
 export function hourLabel(hour, timeFormat) {
-  if (timeFormat === '12h') return `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
+  if (timeFormat === '12h') return `${hour % 12 || 12}${hour < 12 ? 'am' : 'pm'}`;
   return `${pad2(hour)}:00`;
+}
+
+/** "09:30", "9:30am": the label of a half hour, in the same format as `hourLabel`. */
+export function halfHourLabel(hour, timeFormat) {
+  if (timeFormat === '12h') return `${hour % 12 || 12}:30${hour < 12 ? 'am' : 'pm'}`;
+  return `${pad2(hour)}:30`;
+}
+
+// The time grid of the Week and Day views ("label + clear line"). Opacities of white; keep in step with the TV skin's tints.
+export const GRID = Object.freeze({
+  hourLine: 0.314,      // :00 line
+  halfLine: 0.188,      // :30 line: clearly visible, but below the hour line
+  hourLabel: 0.8,       // :00 label
+  halfLabel: 0.627,     // :30 label: a little dimmer than the hour label
+  minHalfLabelPx: 28,   // TV px a half hour must span for its :30 label; below this only the labels go, the lines stay
+  tvGridH: 692,         // the TV week grid's height in px: ranges are judged at this scale, not the sketch's stage scale
+});
+
+/** True when the :30 labels fit, as on the TV: `pxPerMinute` (TV pixels) x 30 >= 28. Week: 692 / range minutes (12 h yes, 12.5 h no); day: 1. */
+export const halfLabelsFit = (pxPerMinute) => pxPerMinute * 30 >= GRID.minHalfLabelPx - 1e-9;
+
+/** A grid line across the time grid: the hour line, or the dimmer half-hour line. */
+export const gridLine = (x, y, w, half) => rect(x, y, w, 2, WHITE, half ? GRID.halfLine : GRID.hourLine);
+
+/** A right-aligned label of the time grid, centred on `y`; `half` picks the dimmer, smaller :30 label. */
+export function gridLabel(x, y, w, text, size, half) {
+  return half
+    ? label(x, y - 15, w, 30, text, size - 4, 'right', GRID.halfLabel)
+    : label(x, y - (size + 14) / 2, w, size + 14, text, size, 'right', GRID.hourLabel);
 }

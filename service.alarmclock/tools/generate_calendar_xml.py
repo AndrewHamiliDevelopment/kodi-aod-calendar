@@ -2,7 +2,7 @@
 """Generate the calendar control group (id 9200) of the AOD skin and write it into aod.xml.
 
 The group is ~900 near-identical controls: the month view (42 day boxes with a number, a "+N" label, an alarm marker
-and MONTH_CAP pills each), the day view (hour and half-hour lines, hour labels, all-day pills, the timed-pill pool, "+N"
+and MONTH_CAP pills each), the day view (hour and half-hour lines, hour and :30 labels, all-day pills, the timed-pill pool, "+N"
 labels) and the week view (seven day columns: headers, all-day pills, hour and half-hour lines, a timed-pill pool per
 day, "+N" labels), all as fixed pools that Python only repositions, tints and fills. It is rendered from the ids and geometry in
 resources/lib/aod/calendar_geometry.py (and calendar_layout.month_pill_rect), so the pill cap, the day view's pool and
@@ -39,6 +39,7 @@ INDENT = "      "                      # the group is a child of the root group 
 MODE_CONDITION = "String.IsEqual(Window.Property(mode),calendar)"
 MONTH_CONDITION = "String.IsEqual(Window.Property(calendar_view),month)"
 WEEK_CONDITION = "String.IsEqual(Window.Property(calendar_view),week)"
+HINT_CONDITION = "!String.IsEmpty(Window.Property(%s))" % g.HINT_PROPERTY
 # the default view when unset (or anything else)
 DAY_CONDITION = ("!String.IsEqual(Window.Property(calendar_view),month) + "
                  "!String.IsEqual(Window.Property(calendar_view),week)")
@@ -64,12 +65,12 @@ def _label(cid: int, rect: Rect, font: str, color: str, align: str, depth: int) 
         "<textcolor>%s</textcolor>" % color, "<label></label>"], depth)
 
 
-def _image(cid: int, rect: Rect, depth: int, rounded: bool = False) -> List[str]:
-    """An image control. `rounded`: the pill texture with its unscaled corners, transparent until tinted."""
+def _image(cid: int, rect: Rect, depth: int, rounded: bool = False, tint: str = g.INVISIBLE) -> List[str]:
+    """An image control. `rounded`: the pill texture with its unscaled corners, transparent (`tint`) until tinted."""
     fields = ["<aspectratio>stretch</aspectratio>"]
     if rounded:
         fields += ['<texture border="%d">%s</texture>' % (g.PILL_RADIUS, g.PILL_FILE),
-                   "<colordiffuse>%s</colordiffuse>" % g.INVISIBLE]
+                   "<colordiffuse>%s</colordiffuse>" % tint]
     return _control("image", cid, rect, fields, depth)
 
 
@@ -91,6 +92,22 @@ def _pill_pool(img_first: int, lbl_first: int, rects: List[Rect], depth: int) ->
 
 def _key_pool(img_first: int, lbl_first: int, depth: int) -> List[str]:
     return _pill_pool(img_first, lbl_first, [Rect(g.KEY_LEFT, g.KEY_TOP, 120, g.KEY_HEIGHT)] * g.KEY_MAX, depth)
+
+
+def _stamp(cid: int, depth: int) -> List[str]:
+    """The "Updated 09:29" label at the right end of the color key row (empty until the mode sets it)."""
+    return _label(cid, g.STAMP_RECT, g.FONT_SMALL, g.SOFT, "right", depth)
+
+
+def hint_group(depth: int) -> List[str]:
+    """The view-switch hint: a dark card and a centred label that shows Window.Property(calendar_hint). The group is
+    visible only while that property is not empty (CalendarMode sets it for g.HINT_SECONDS), so no control is touched to
+    show or hide it. One group for all views, outside their groups."""
+    body = _image(g.ID_HINT_BG, g.HINT_RECT, depth + 1, rounded=True, tint=g.HINT_TINT)
+    body += _control("label", g.ID_HINT, g.HINT_RECT, [
+        "<align>center</align>", "<aligny>center</aligny>", "<font>%s</font>" % g.HINT_FONT,
+        "<textcolor>%s</textcolor>" % g.WHITE, "<label>$INFO[Window.Property(%s)]</label>" % g.HINT_PROPERTY], depth + 1)
+    return _group(g.ID_HINT_GROUP, HINT_CONDITION, body, depth)
 
 
 # --- month view ------------------------------------------------------------------------------------------------------------
@@ -123,6 +140,7 @@ def month_body(depth: int) -> List[str]:
     cells = [lay.month_pill_rect(i, slot) for i in range(g.CELLS) for slot in range(g.MONTH_CAP)]
     lines += _pill_pool(g.M_PILL_IMG_FIRST, g.M_PILL_LBL_FIRST, cells, depth)
     lines += _key_pool(g.M_KEY_IMG_FIRST, g.M_KEY_LBL_FIRST, depth)
+    lines += _stamp(g.M_STAMP, depth)
     return lines
 
 
@@ -141,11 +159,15 @@ def day_body(depth: int) -> List[str]:
         lines += _label(g.D_HOUR_FIRST + i,
                         Rect(g.HOUR_LABEL_LEFT, g.TL_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
                         g.FONT_SMALL, g.SOFT, "right", depth)
+    for i in range(g.HALF_LABELS):
+        lines += _label(g.D_HALF_LBL_FIRST + i,
+                        Rect(g.HOUR_LABEL_LEFT, g.TL_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
+                        g.FONT_SMALL, g.HALF_LABEL_COLOR, "right", depth)
     allday = [Rect(g.ALLDAY_LEFT, g.ALLDAY_TOP, 120, g.ALLDAY_HEIGHT)] * g.ALLDAY_MAX
     lines += _pill_pool(g.D_ALLDAY_IMG_FIRST, g.D_ALLDAY_LBL_FIRST, allday, depth)
     lines += _label(g.D_ALLDAY_MORE, Rect(g.ALLDAY_LEFT, g.ALLDAY_TOP, g.ALLDAY_MORE_WIDTH, g.ALLDAY_HEIGHT),
                     g.FONT_SMALL, g.SOFT, "left", depth)
-    timed = [Rect(g.PILLS_LEFT, g.TL_TOP, g.PILLS_WIDTH, g.MIN_PILL_MINUTES - 2)] * g.DAY_POOL
+    timed = [Rect(g.PILLS_LEFT, g.TL_TOP, g.PILLS_WIDTH, g.PILL_MIN_H)] * g.DAY_POOL
     lines += _pill_pool(g.D_PILL_IMG_FIRST, g.D_PILL_LBL_FIRST, timed, depth)
     lines += _image(g.D_NOW, Rect(g.LINE_LEFT, lay.line_y(g.WINDOW_BEFORE) - g.NOW_HEIGHT // 2,
                                   g.SAFE_RIGHT - g.LINE_LEFT, g.NOW_HEIGHT), depth)
@@ -153,6 +175,7 @@ def day_body(depth: int) -> List[str]:
         lines += _label(g.D_MORE_FIRST + i, Rect(g.PILLS_RIGHT, g.TL_TOP, g.MORE_WIDTH, g.LINE_H), g.FONT_SMALL,
                         g.SOFT, "right", depth)
     lines += _key_pool(g.D_KEY_IMG_FIRST, g.D_KEY_LBL_FIRST, depth)
+    lines += _stamp(g.D_STAMP, depth)
     return lines
 
 
@@ -170,6 +193,10 @@ def week_body(depth: int) -> List[str]:
         lines += _label(g.W_HOUR_FIRST + i,
                         Rect(g.HOUR_LABEL_LEFT, g.WEEK_GRID_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
                         g.FONT_SMALL, g.SOFT, "right", depth)
+    for i in range(g.WEEK_HALF_LABELS):
+        lines += _label(g.W_HALF_LBL_FIRST + i,
+                        Rect(g.HOUR_LABEL_LEFT, g.WEEK_GRID_TOP - g.LINE_H // 2, g.HOUR_LABEL_WIDTH, g.LINE_H),
+                        g.FONT_SMALL, g.HALF_LABEL_COLOR, "right", depth)
     lines += _label(g.W_TIME, g.W_TIME_RECT, g.FONT_TIME, g.WHITE, "left", depth)
     lines += _label(g.W_DATE, g.W_DATE_RECT, g.FONT_INFO, g.WHITE, "left", depth)
     lines += _label(g.W_NEXT, g.W_NEXT_RECT, g.FONT_INFO, g.SOFT, "right", depth)
@@ -190,6 +217,7 @@ def week_body(depth: int) -> List[str]:
         strip = lay.week_more_rect(i // g.WEEK_MORE_PER_DAY, 0, *g.WEEK_DEFAULT_RANGE)
         lines += _label(g.W_MORE_FIRST + i, strip, g.FONT_SMALL, g.SOFT, "right", depth)
     lines += _key_pool(g.W_KEY_IMG_FIRST, g.W_KEY_LBL_FIRST, depth)
+    lines += _stamp(g.W_STAMP, depth)
     return lines
 
 
@@ -199,6 +227,7 @@ def render_group() -> str:
     lines += _group(g.ID_MONTH_GROUP, MONTH_CONDITION, month_body(2), 1)
     lines += _group(g.ID_DAY_GROUP, DAY_CONDITION, day_body(2), 1)
     lines += _group(g.ID_WEEK_GROUP, WEEK_CONDITION, week_body(2), 1)
+    lines += hint_group(1)
     lines.append(INDENT + "</control>")
     return "\n".join(lines)
 

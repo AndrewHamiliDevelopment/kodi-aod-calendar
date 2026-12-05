@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from resources.lib import calendar_cache, log
+from resources.lib import calendar_cache, ipc, log
 from resources.lib.aod import calendar_geometry as g
 from resources.lib.aod import formats, modes_calendar
 from resources.lib.aod.modes_calendar import CalendarMode, pill_texture_path, view_name, white_texture_path
@@ -740,3 +740,187 @@ def test_the_dim_level_reaches_every_view():
         mode.apply(cfg, [], dim_level=0.0)
         mode.tick(NOW)
         assert pill(w)[2] == "FF000000", view
+
+
+# --- the "Updated" stamp on the key row (1.2.2) ----------------------------------------------------------------------------
+
+STAMP_IDS = {"day": g.D_STAMP, "month": g.M_STAMP, "week": g.W_STAMP}
+RED = "[COLOR FFFF4D4D]"
+STAMP_NOW = T(2026, 11, 26, 10, 5, 33)                                 # a Thursday
+
+
+def polled(last_ok, failing=0):
+    return ipc.CalendarPolled(last_ok, failing)
+
+
+def stamp_mode(view="day", live=None, cache=None, time_format="24h", live_reader=True):
+    """A calendar mode whose `read_polled` answers `mode.holder["polled"]` (or is not given at all)."""
+    w = FakeWindow()
+    cfg = cal_cfg(view=view, time_format=time_format)
+    holder = {"polled": live}
+    mode = CalendarMode(w, cfg, alarms=[], names=formats.ENGLISH, addon_dir="/a",
+                        reader=FakeReader(cache) if cache is not None else None,
+                        read_polled=(lambda: holder["polled"]) if live_reader else None)
+    mode.apply(cfg, [])
+    mode.holder = holder
+    return mode, w
+
+
+def stamp_of(w, view="day"):
+    return w.getControl(STAMP_IDS[view]).label
+
+
+@pytest.mark.parametrize("view", ["day", "month", "week"])
+def test_each_view_shows_the_live_stamp_in_its_own_label(view):
+    mode, w = stamp_mode(view, live=polled(T(2026, 11, 26, 9, 29, 58)))
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w, view) == "Updated 09:29"
+    others = [cid for name, cid in STAMP_IDS.items() if name != view]
+    assert not any(c in w.controls and w.controls[c].calls for c in others)
+
+
+def test_there_is_no_label_text_before_the_first_poll():
+    mode, w = stamp_mode(live=polled(None, 0))
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == ""
+    mode2, w2 = stamp_mode(live=None, live_reader=False)                       # no property reader and no cache
+    mode2.tick(STAMP_NOW)
+    assert stamp_of(w2) == ""
+
+
+def test_failing_calendars_without_any_success_still_hide_the_label():
+    mode, w = stamp_mode(live=polled(None, 2))
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == ""
+
+
+def test_the_stamp_follows_the_calendars_12_hour_setting():
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 9, 29)), time_format="12h")
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == "Updated 9:29 AM"
+
+
+def test_an_unknown_time_format_falls_back_to_24_hours():
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 21, 5)), time_format="military")
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == "Updated 21:05"
+
+
+def test_a_poll_from_another_day_names_the_weekday_and_the_label_flips_at_midnight():
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 23, 50)))
+    mode.tick(T(2026, 11, 26, 23, 59, 59))
+    assert stamp_of(w) == "Updated 23:50"
+    mode.tick(T(2026, 11, 27, 0, 0, 0))
+    assert stamp_of(w) == "Updated Thu 23:50"
+
+
+def test_failing_calendars_are_appended_in_red():
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 9, 29), 1))
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == "Updated 09:29" + RED + " · 1 calendar not updating[/COLOR]"
+    mode.holder["polled"] = polled(T(2026, 11, 26, 9, 29), 3)
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == "Updated 09:29" + RED + " · 3 calendars not updating[/COLOR]"
+    mode.holder["polled"] = polled(T(2026, 11, 26, 9, 29), 0)
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == "Updated 09:29"                                       # recovered: no warning, no leftover markup
+
+
+def test_the_cache_file_is_the_fallback_until_the_service_has_published():
+    feeds = [{"id": "a", "last_ok": "2026-11-26T08:15:00", "last_error": None},
+             {"id": "b", "last_ok": "2026-11-26T09:40:00", "last_error": "HTTP 503"}]
+    cache = cache_of(feeds=feeds)
+    mode, w = stamp_mode(live=None, cache=cache)
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == "Updated 09:40" + RED + " · 1 calendar not updating[/COLOR]"
+    mode2, w2 = stamp_mode(cache=cache, live_reader=False)                      # a window without the property reader
+    mode2.tick(STAMP_NOW)
+    assert stamp_of(w2) == stamp_of(w)
+
+
+def test_the_live_summary_wins_over_the_cache_and_an_empty_one_hides_the_label():
+    cache = cache_of(feeds=[{"id": "a", "last_ok": "2026-11-26T08:15:00", "last_error": None}])
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 9, 55)), cache=cache)
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == "Updated 09:55"
+    mode.holder["polled"] = polled(None, 0)                                     # every feed disabled: the service says so
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == ""
+
+
+def test_a_property_reader_that_raises_falls_back_to_the_cache_and_is_logged_once(monkeypatch):
+    errors = []
+    monkeypatch.setattr(log, "error", lambda *a: errors.append(a))
+    cache = cache_of(feeds=[{"id": "a", "last_ok": "2026-11-26T08:15:00", "last_error": None}])
+    w = FakeWindow()
+    cfg = cal_cfg()
+
+    def broken():
+        raise RuntimeError("no window")
+
+    mode = CalendarMode(w, cfg, alarms=[], names=formats.ENGLISH, addon_dir="/a", reader=FakeReader(cache),
+                        read_polled=broken)
+    mode.apply(cfg, [])
+    mode.tick(STAMP_NOW)
+    mode.tick(T(2026, 11, 26, 10, 5, 34))
+    assert stamp_of(w) == "Updated 08:15" and len(errors) == 1
+
+
+def test_the_label_is_set_only_when_its_text_changes():
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 9, 29)))
+    for second in range(5):
+        mode.tick(T(2026, 11, 26, 10, 5, second))
+    assert w.getControl(g.D_STAMP).named("setLabel") == [("Updated 09:29",)]
+    mode.holder["polled"] = polled(T(2026, 11, 26, 9, 59))
+    mode.tick(T(2026, 11, 26, 10, 5, 6))
+    mode.tick(T(2026, 11, 26, 10, 5, 7))
+    assert w.getControl(g.D_STAMP).named("setLabel") == [("Updated 09:29",), ("Updated 09:59",)]
+
+
+def test_a_poll_never_rebuilds_the_grid():
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 9, 29)))
+    mode.tick(STAMP_NOW)
+    built, generation = body_calls(w), mode._generation
+    mode.holder["polled"] = polled(T(2026, 11, 26, 10, 0), 2)
+    mode.tick(T(2026, 11, 26, 10, 5, 34))                                       # same minute: only the stamp changes
+    assert stamp_of(w).startswith("Updated 10:00") and body_calls(w) == built and mode._generation == generation
+    key_before = mode._body_key(STAMP_NOW)
+    mode.holder["polled"] = polled(T(2026, 11, 26, 10, 1), 0)
+    assert mode._body_key(STAMP_NOW) == key_before                              # the stamp is not part of the body key
+
+
+def test_switching_the_view_sets_the_label_of_the_new_view():
+    mode, w = stamp_mode("day", live=polled(T(2026, 11, 26, 9, 29)))
+    mode.tick(STAMP_NOW)
+    mode.apply(cal_cfg(view="week"), [])
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w, "week") == "Updated 09:29"
+    mode.apply(cal_cfg(view="day"), [])                                         # back: the day label is set again
+    mode.tick(STAMP_NOW)
+    assert w.getControl(g.D_STAMP).named("setLabel")[-1] == ("Updated 09:29",)
+
+
+def test_a_label_that_failed_is_set_again_on_the_next_tick(monkeypatch):
+    monkeypatch.setattr(log, "error", lambda *a: None)
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 9, 29)))
+    w.getControl(g.D_STAMP).fail.add("setLabel")
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) is None
+    w.getControl(g.D_STAMP).fail.clear()
+    mode.tick(STAMP_NOW)
+    assert stamp_of(w) == "Updated 09:29"
+
+
+def test_the_rest_of_the_header_is_unaffected_by_a_failing_stamp(monkeypatch):
+    monkeypatch.setattr(log, "error", lambda *a: None)
+    mode, w = stamp_mode(live=polled(T(2026, 11, 26, 9, 29)))
+    w.getControl(g.D_STAMP).fail.add("setLabel")
+    mode.tick(STAMP_NOW)
+    assert w.getControl(g.D_TIME).label == "10:05:33"
+
+
+def test_a_feed_url_never_reaches_the_stamp():
+    cache = cache_of(feeds=[{"id": "a", "last_ok": "2026-11-26T08:15:00", "last_error": "<url>"}])
+    mode, w = stamp_mode(cache=cache, live=None)
+    mode.tick(STAMP_NOW)
+    assert "http" not in stamp_of(w) and "<url>" not in stamp_of(w)

@@ -23,7 +23,7 @@ playback is never touched except when an alarm fires: the alarm takes over, then
    python service.alarmclock/tools/build_zip.py
    ```
 
-   It writes `dist/service.alarmclock-<version>.zip` (for example `dist/service.alarmclock-1.2.0.zip`) and prints its path, size and file count.
+   It writes `dist/service.alarmclock-<version>.zip` (for example `dist/service.alarmclock-1.2.3.zip`) and prints its path, size and file count.
    It never overwrites an existing zip, so older versions stay in `dist/`.
 2. Copy the zip to the box (or to a USB stick or a network share Kodi can see).
 3. In Kodi: Settings > Add-ons > Install from zip file, pick the zip. If Kodi asks, allow installing from unknown sources
@@ -105,6 +105,9 @@ screen is woken automatically when an alarm rings; with `cec_wake` on it also as
 - **Idle auto-open:** set "Open the clock after this many idle minutes" (0 = never). It opens only when nothing is playing (with the music mode on, audio does not count) and nobody
   has used the device for that long. With the add-on chosen as the screensaver you can leave it at 0.
 - **While an alarm rings:** OK snoozes and Back or Stop dismisses (both can be swapped in the settings).
+- **Calendar view on the remote:** with the Calendar display open as a program (not as the screensaver) and no alarm ringing, Right switches Day, Week, Month, Day
+  and Left goes the other way; a small card names the new view for 2 seconds. The choice lasts until the clock closes and is never saved (the web UI's view is
+  used the next time it opens, or at once if you save another one).
 - **Music mode:** by default the clock does not open during music. Turn on "Keep the clock on screen while music plays" to let it
   open and stay while audio plays (it still closes when a video starts); it shows the song title, artist and optionally the cover
   art, and only reads what is playing. While the clock is open during audio it also holds the screensaver off.
@@ -176,7 +179,7 @@ Settings > Add-ons > My add-ons > Services > Alarm Clock and Always-On Display >
 | Alarm screen | Also wake the TV over HDMI-CEC when an alarm rings (`cec_wake`) | Asks the TV to switch to this device. |
 | Display | Open the clock after this many idle minutes (`auto_open_idle_minutes`) | Idle auto-open, 0 = never. |
 | Music playback | Keep the clock on screen while music plays (`aod_during_music`) | Lets the clock open and stay during audio. |
-| Music playback | Show the song title and artist (`music_show_now_playing`) | Now-playing text at the bottom left. |
+| Music playback | Show the song title and artist (`music_show_now_playing`) | Now-playing text at the bottom left; a title or artist line too long for the band scrolls. |
 | Music playback | Show the cover art (`music_show_cover_art`) | Cover image next to the title. |
 | Troubleshooting | Write debug lines to the Kodi log (`debug_logging`) | Extra DEBUG detail in `kodi.log`; no passwords. |
 

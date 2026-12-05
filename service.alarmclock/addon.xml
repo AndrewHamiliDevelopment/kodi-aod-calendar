@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="service.alarmclock" name="Alarm Clock and Always-On Display" version="1.2.0" provider-name="Kodi AOD Alarm">
+<addon id="service.alarmclock" name="Alarm Clock and Always-On Display" version="1.2.3" provider-name="Kodi AOD Alarm">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
   </requires>
@@ -17,11 +17,10 @@
       <fanart>fanart.jpg</fanart>
     </assets>
     <license>GPL-2.0-or-later</license>
-    <news>v1.2.0 (2026-11-26)
-- Calendar Week view: the current week as seven day columns, with the hours fitted to the events, half-hour lines and 2 pills side by side
-- Day view: half-hour lines on the timeline
-- Taller pills, and pill text that follows the dim level
-- The AOD window closes itself when the add-on is disabled or upgraded, and no second window stacks
-- A migrated config is written to disk at start</news>
+    <news>v1.2.3 (2026-11-26)
+- On the TV, in the Calendar display (when it is open as a program, not as the screensaver, and no alarm is ringing), Left and Right on the remote switch the view: Right goes Day, Week, Month, Day; Left goes the other way
+- A small card in the middle of the screen names the new view ("Day", "Week" or "Month") for about 2 seconds
+- The choice is temporary: it is never saved and lasts until the clock closes; the next time it opens it uses the view saved in the web UI. If a new view is saved in the web UI meanwhile, or the web preview is showing, the saved view is used instead
+- All other keys work as before; while an alarm rings Left and Right do nothing</news>
   </extension>
 </addon>
